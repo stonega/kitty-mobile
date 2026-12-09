@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  BackHandler,
   KeyboardAvoidingView,
   Modal,
   Platform,
@@ -99,6 +100,47 @@ export function TerminalScreen({
   useEffect(() => {
     scrollbackModeRef.current = scrollbackMode;
   }, [scrollbackMode]);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (renameOpen) {
+        setRenameOpen(false);
+        return true;
+      }
+      if (templatesOpen) {
+        setTemplatesOpen(false);
+        return true;
+      }
+      if (historyOpen) {
+        setHistoryOpen(false);
+        return true;
+      }
+      if (switcherOpen) {
+        setSwitcherOpen(false);
+        return true;
+      }
+      if (readerMode) {
+        setReaderMode(false);
+        return true;
+      }
+      if (scrollbackMode) {
+        setScrollbackMode(false);
+        return true;
+      }
+      onBack();
+      return true;
+    });
+    return () => sub.remove();
+  }, [
+    renameOpen,
+    templatesOpen,
+    historyOpen,
+    switcherOpen,
+    readerMode,
+    scrollbackMode,
+    onBack,
+  ]);
 
   const connect = useCallback(() => {
     if (reconnectTimer.current) {

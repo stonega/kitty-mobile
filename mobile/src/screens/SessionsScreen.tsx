@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  BackHandler,
   Modal,
   Platform,
   RefreshControl,
@@ -98,6 +99,34 @@ export function SessionsScreen({
 
   // Per-window busy key for focus/close actions
   const [busyWindowKey, setBusyWindowKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (switcherOpen) {
+        setSwitcherOpen(false);
+        return true;
+      }
+      if (launchTarget) {
+        setLaunchTarget(null);
+        return true;
+      }
+      if (renameTarget) {
+        setRenameTarget(null);
+        return true;
+      }
+      if (searchQuery.trim().length > 0) {
+        setSearchQuery('');
+        return true;
+      }
+      if (filterMode !== 'all') {
+        setFilterMode('all');
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [switcherOpen, launchTarget, renameTarget, searchQuery, filterMode]);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);

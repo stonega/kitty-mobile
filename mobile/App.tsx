@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { StyleSheet } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { loadServerProfiles, saveServerProfiles } from './src/lib/storage';
@@ -16,6 +16,25 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
+  const lastBackPressRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (route !== 'sessions') {
+        setRoute('sessions');
+        return true;
+      }
+      const now = Date.now();
+      if (now - lastBackPressRef.current < 2000) {
+        return false;
+      }
+      lastBackPressRef.current = now;
+      ToastAndroid.show('再按一次退出 Kitty Mobile', ToastAndroid.SHORT);
+      return true;
+    });
+    return () => sub.remove();
+  }, [route]);
 
   useEffect(() => {
     loadServerProfiles()
