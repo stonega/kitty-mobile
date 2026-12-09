@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+
+      - name: Run Go tests
+        working-directory: server
+        run: |
+          go vet ./...
+          go test -race ./...
+
+      - name: Build release binaries
+        working-directory: server
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          DIST_DIR="${GITHUB_WORKSPACE}/dist"
+          mkdir -p "${DIST_DIR}"
+
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+            STAGE_DIR="${DIST_DIR}/stage_${GOOS}_${GOARCH}"
+            ARCHIVE="kitty-bridge_${TAG}_${GOOS}_${GOARCH}.tar.gz"
+
+            mkdir -p "${STAGE_DIR}"
+            echo "Building ${GOOS}/${GOARCH} (${TAG})..."
+            CGO_ENABLED=0 GOOS="${GOOS}" GOARCH="${GOARCH}" \
+              go build -trimpath \
+              -ldflags "-s -w -X main.version=${TAG}" \
+              -o "${STAGE_DIR}/kitty-bridge" \
+              ./cmd/kitty-bridge
+
+            tar -C "${STAGE_DIR}" -czf "${DIST_DIR}/${ARCHIVE}" kitty-bridge
+            rm -rf "${STAGE_DIR}"
+          done
+
+      - name: Generate checksums
+        working-directory: dist
+        run: |
+          sha256sum kitty-bridge_*.tar.gz > checksums.txt
+          cat checksums.txt
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/kitty-bridge_*.tar.gz
+            dist/checksums.txt

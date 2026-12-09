@@ -1,0 +1,124 @@
+import type { ServerConfig, SessionsResponse } from '../types/kitty';
+
+function normalizeBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, '');
+}
+
+export async function checkHealth(url: string): Promise<{ ok: boolean; version?: string }> {
+  const base = normalizeBaseUrl(url);
+  const res = await fetch(`${base}/api/health`);
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchSessions(cfg: ServerConfig): Promise<SessionsResponse> {
+  const base = normalizeBaseUrl(cfg.url);
+  const res = await fetch(`${base}/api/sessions`, {
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+    },
+  });
+  if (res.status === 401) {
+    throw new Error('Unauthorized: invalid token');
+  }
+  if (!res.ok) {
+    throw new Error(`Failed to fetch sessions (HTTP ${res.status})`);
+  }
+  return res.json();
+}
+
+export interface LaunchWindowOptions {
+  cwd?: string;
+  title?: string;
+  type?: 'tab' | 'window';
+}
+
+export interface LaunchWindowResponse {
+  ok: boolean;
+  id?: number;
+}
+
+async function parseErrorMessage(res: Response, fallback: string): Promise<string> {
+  if (res.status === 401) {
+    return 'Unauthorized: invalid token';
+  }
+  try {
+    const body = (await res.json()) as { error?: string };
+    if (body?.error) return body.error;
+  } catch {
+    // ignore JSON parse errors
+  }
+  return `${fallback} (HTTP ${res.status})`;
+}
+
+export async function launchWindow(
+  cfg: ServerConfig,
+  socket: string,
+  opts: LaunchWindowOptions = {}
+): Promise<LaunchWindowResponse> {
+  const base = normalizeBaseUrl(cfg.url);
+  const payload: Record<string, unknown> = { socket };
+  if (opts.cwd) payload.cwd = opts.cwd;
+  if (opts.title) payload.title = opts.title;
+  if (opts.type) payload.type = opts.type;
+
+  const res = await fetch(`${base}/api/window/launch`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to launch window'));
+  }
+  return res.json();
+}
+
+export async function closeWindow(
+  cfg: ServerConfig,
+  socket: string,
+  id: number
+): Promise<{ ok: boolean }> {
+  const base = normalizeBaseUrl(cfg.url);
+  const res = await fetch(`${base}/api/window/close`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ socket, id }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to close window'));
+  }
+  return res.json();
+}
+
+export function buildWindowWsUrl(cfg: ServerConfig, socket: string, windowId: number): string {
+  const base = normalizeBaseUrl(cfg.url);
+  const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  const params = new URLSearchParams({
+    socket,
+    id: String(windowId),
+    token: cfg.token,
+  });
+  return `${wsBase}/ws/window?${params.toString()}`;
+}
+
+export function formatCwd(cwd: string): string {
+  if (!cwd) return '';
+  return cwd.replace(/^\/home\/[^/]+/, '~').replace(/^\/Users\/[^/]+/, '~');
+}
+
+export function getPrimaryProcessName(
+  fg?: { cmdline: string[] }[],
+  fallback?: string[]
+): string {
+  const cmd = fg?.[0]?.cmdline?.[0] || fallback?.[0] || 'shell';
+  const parts = cmd.split('/');
+  return parts[parts.length - 1] || cmd;
+}

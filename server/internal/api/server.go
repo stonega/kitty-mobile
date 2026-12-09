@@ -1,0 +1,591 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/stonega/kitty-mobile/server/internal/kitty"
+)
+
+const (
+	defaultWSPingInterval = 25 * time.Second
+	defaultWSPongWait     = 60 * time.Second
+)
+
+type Config struct {
+	Token        string
+	SocketGlob   string
+	Version      string
+	PingInterval time.Duration
+	PongWait     time.Duration
+}
+
+type Server struct {
+	cfg      Config
+	upgrader websocket.Upgrader
+	mux      *http.ServeMux
+}
+
+func NewServer(cfg Config) *Server {
+	if cfg.SocketGlob == "" {
+		cfg.SocketGlob = "/tmp/kitty-*"
+	}
+	if cfg.Version == "" {
+		cfg.Version = "0.1.0"
+	}
+	if cfg.PingInterval <= 0 {
+		cfg.PingInterval = defaultWSPingInterval
+	}
+	if cfg.PongWait <= 0 {
+		cfg.PongWait = defaultWSPongWait
+	}
+	s := &Server{
+		cfg: cfg,
+		upgrader: websocket.Upgrader{
+			ReadBufferSize:  4096,
+			WriteBufferSize: 64 * 1024,
+			CheckOrigin: func(r *http.Request) bool {
+				return true
+			},
+		},
+		mux: http.NewServeMux(),
+	}
+	s.registerRoutes()
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// CORS headers for local web/Expo dev
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/sessions", s.withAuth(s.handleListSessions))
+	s.mux.HandleFunc("GET /api/window/text", s.withAuth(s.handleGetWindowText))
+	s.mux.HandleFunc("POST /api/window/text", s.withAuth(s.handleSendText))
+	s.mux.HandleFunc("POST /api/window/key", s.withAuth(s.handleSendKey))
+	s.mux.HandleFunc("POST /api/window/focus", s.withAuth(s.handleFocusWindow))
+	s.mux.HandleFunc("POST /api/window/launch", s.withAuth(s.handleLaunchWindow))
+	s.mux.HandleFunc("POST /api/window/close", s.withAuth(s.handleCloseWindow))
+	s.mux.HandleFunc("GET /ws/window", s.withAuth(s.handleWindowWS))
+}
+
+func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg.Token != "" {
+			token := extractToken(r)
+			if subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.Token)) != 1 {
+				writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func extractToken(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	if strings.HasPrefix(auth, "Bearer ") {
+		return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	}
+	if q := r.URL.Query().Get("token"); q != "" {
+		return q
+	}
+	return ""
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"version": s.cfg.Version,
+		"time":    time.Now().UnixMilli(),
+	})
+}
+
+func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	instances, err := kitty.ListInstances(ctx, s.cfg.SocketGlob)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"instances": instances,
+		"timestamp": time.Now().UnixMilli(),
+	})
+}
+
+func (s *Server) validateSocketAndID(socketPath string, id int) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid window id")
+	}
+	if !kitty.IsAllowedSocket(s.cfg.SocketGlob, socketPath) {
+		return fmt.Errorf("socket not found or not allowed")
+	}
+	return nil
+}
+
+func (s *Server) handleGetWindowText(w http.ResponseWriter, r *http.Request) {
+	socketPath := r.URL.Query().Get("socket")
+	id, err := strconv.Atoi(r.URL.Query().Get("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid id"})
+		return
+	}
+	if err := s.validateSocketAndID(socketPath, id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	extent := r.URL.Query().Get("extent")
+	if extent == "" {
+		extent = "screen"
+	}
+	ansi := r.URL.Query().Get("ansi") != "false"
+	cursor := r.URL.Query().Get("cursor") != "false"
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	text, err := kitty.GetText(ctx, socketPath, id, extent, ansi, cursor)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	meta, _ := kitty.GetWindowMeta(ctx, socketPath, id)
+	resp := map[string]any{
+		"text": text,
+	}
+	if meta != nil {
+		resp["cols"] = meta.Columns
+		resp["rows"] = meta.Lines
+		resp["title"] = meta.Title
+		resp["cwd"] = meta.Cwd
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type sendTextRequest struct {
+	Socket         string `json:"socket"`
+	ID             int    `json:"id"`
+	Text           string `json:"text"`
+	Submit         bool   `json:"submit"`
+	BracketedPaste string `json:"bracketed_paste"`
+}
+
+func (s *Server) handleSendText(w http.ResponseWriter, r *http.Request) {
+	var req sendTextRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := sendTextWithOptionalSubmit(ctx, req.Socket, req.ID, req.Text, req.BracketedPaste, req.Submit); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type sendKeyRequest struct {
+	Socket string   `json:"socket"`
+	ID     int      `json:"id"`
+	Keys   []string `json:"keys"`
+}
+
+func (s *Server) handleSendKey(w http.ResponseWriter, r *http.Request) {
+	var req sendKeyRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := kitty.SendKey(ctx, req.Socket, req.ID, req.Keys); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type focusWindowRequest struct {
+	Socket string `json:"socket"`
+	ID     int    `json:"id"`
+}
+
+func (s *Server) handleFocusWindow(w http.ResponseWriter, r *http.Request) {
+	var req focusWindowRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := kitty.FocusWindow(ctx, req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type launchWindowRequest struct {
+	Socket string `json:"socket"`
+	Cwd    string `json:"cwd,omitempty"`
+	Title  string `json:"title,omitempty"`
+	Type   string `json:"type,omitempty"`
+}
+
+func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
+	var req launchWindowRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if !kitty.IsAllowedSocket(s.cfg.SocketGlob, req.Socket) {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "socket not found or not allowed"})
+		return
+	}
+	launchType := strings.TrimSpace(req.Type)
+	if launchType == "" {
+		launchType = "window"
+	}
+	if launchType != "window" && launchType != "tab" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid launch type: must be \"window\" or \"tab\""})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	id, err := kitty.LaunchWindow(ctx, req.Socket, req.Cwd, req.Title, launchType)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
+}
+
+type closeWindowRequest struct {
+	Socket string `json:"socket"`
+	ID     int    `json:"id"`
+}
+
+func (s *Server) handleCloseWindow(w http.ResponseWriter, r *http.Request) {
+	var req closeWindowRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := kitty.CloseWindow(ctx, req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func sendTextWithOptionalSubmit(ctx context.Context, socketPath string, windowID int, text, bracketedPaste string, submit bool) error {
+	if text != "" {
+		bp := bracketedPaste
+		if bp == "" && strings.Contains(text, "\n") {
+			bp = "auto"
+		}
+		if err := kitty.SendText(ctx, socketPath, windowID, text, bp); err != nil {
+			return err
+		}
+	}
+	if submit {
+		if text != "" {
+			// Give TUI frameworks (Ink/Ratatui) a brief moment to ingest pasted text before Enter.
+			time.Sleep(40 * time.Millisecond)
+		}
+		if err := kitty.SendKey(ctx, socketPath, windowID, []string{"enter"}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type wsClientMsg struct {
+	Type           string   `json:"type"`
+	Text           string   `json:"text,omitempty"`
+	Submit         bool     `json:"submit,omitempty"`
+	BracketedPaste string   `json:"bracketed_paste,omitempty"`
+	Keys           []string `json:"keys,omitempty"`
+}
+
+type wsScreenMsg struct {
+	Type          string                `json:"type"`
+	ANSI          string                `json:"ansi"`
+	Cols          int                   `json:"cols"`
+	Rows          int                   `json:"rows"`
+	Title         string                `json:"title"`
+	Cwd           string                `json:"cwd"`
+	Status        string                `json:"status"` // "running" | "idle"
+	ProgramStatus []kitty.ProgramStatus `json:"program_status,omitempty"`
+	TS            int64                 `json:"ts"`
+}
+
+func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
+	socketPath := r.URL.Query().Get("socket")
+	id, err := strconv.Atoi(r.URL.Query().Get("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid id"})
+		return
+	}
+	if err := s.validateSocketAndID(socketPath, id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	conn, err := s.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		log.Printf("ws upgrade failed: %v", err)
+		return
+	}
+	defer conn.Close()
+
+	var writeMu sync.Mutex
+	writeWS := func(v any) error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		return conn.WriteJSON(v)
+	}
+	writePing := func() error {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+		_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+		return conn.WriteMessage(websocket.PingMessage, nil)
+	}
+
+	pongWait := s.cfg.PongWait
+	_ = conn.SetReadDeadline(time.Now().Add(pongWait))
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(pongWait))
+	})
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	// Channel to immediately wake the poller after user input.
+	wakeCh := make(chan struct{}, 1)
+	wake := func() {
+		select {
+		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+
+	// Reader goroutine for client commands
+	go func() {
+		defer cancel()
+		for {
+			var msg wsClientMsg
+			if err := conn.ReadJSON(&msg); err != nil {
+				return
+			}
+			cmdCtx, cmdCancel := context.WithTimeout(ctx, 4*time.Second)
+			switch msg.Type {
+			case "send_text":
+				if err := sendTextWithOptionalSubmit(cmdCtx, socketPath, id, msg.Text, msg.BracketedPaste, msg.Submit); err != nil {
+					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
+				} else {
+					wake()
+				}
+			case "send_key":
+				if err := kitty.SendKey(cmdCtx, socketPath, id, msg.Keys); err != nil {
+					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
+				} else {
+					wake()
+				}
+			case "get_scrollback":
+				text, err := kitty.GetText(cmdCtx, socketPath, id, "all", true, false)
+				if err != nil {
+					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
+				} else {
+					meta, _ := kitty.GetWindowMeta(cmdCtx, socketPath, id)
+					cols, rows := 0, 0
+					if meta != nil {
+						cols, rows = meta.Columns, meta.Lines
+					}
+					_ = writeWS(map[string]any{
+						"type": "scrollback",
+						"ansi": text,
+						"cols": cols,
+						"rows": rows,
+						"ts":   time.Now().UnixMilli(),
+					})
+				}
+			case "ping":
+				_ = writeWS(map[string]any{"type": "pong", "ts": time.Now().UnixMilli()})
+			}
+			cmdCancel()
+		}
+	}()
+
+	// Adaptive polling loop
+	var (
+		lastHash      [32]byte
+		hasSentOnce   bool
+		lastChangeAt  = time.Now()
+		lastMetaFetch time.Time
+		cachedMeta    *kitty.Window
+		lastStatus    string
+	)
+
+	pollOnce := func() bool {
+		pollCtx, pollCancel := context.WithTimeout(ctx, 2*time.Second)
+		defer pollCancel()
+
+		// Refresh window metadata every ~1.2s (or on first frame)
+		if cachedMeta == nil || time.Since(lastMetaFetch) >= 1200*time.Millisecond {
+			if meta, err := kitty.GetWindowMeta(pollCtx, socketPath, id); err == nil {
+				cachedMeta = meta
+				lastMetaFetch = time.Now()
+			}
+		}
+
+		ansi, err := kitty.GetText(pollCtx, socketPath, id, "screen", true, true)
+		if err != nil {
+			_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
+			return false
+		}
+
+		now := time.Now()
+		sum := sha256.Sum256([]byte(ansi))
+		changed := !hasSentOnce || sum != lastHash
+
+		if changed {
+			lastHash = sum
+			lastChangeAt = now
+		}
+
+		status := deriveStatus(cachedMeta, now.Sub(lastChangeAt))
+		if changed || status != lastStatus {
+			lastStatus = status
+			hasSentOnce = true
+
+			msg := wsScreenMsg{
+				Type:   "screen",
+				ANSI:   ansi,
+				Status: status,
+				TS:     now.UnixMilli(),
+			}
+			if cachedMeta != nil {
+				msg.Cols = cachedMeta.Columns
+				msg.Rows = cachedMeta.Lines
+				msg.Title = cachedMeta.Title
+				msg.Cwd = cachedMeta.Cwd
+				msg.ProgramStatus = cachedMeta.ProgramStatus
+			}
+			if err := writeWS(msg); err != nil {
+				cancel()
+				return false
+			}
+		}
+		return changed
+	}
+
+	// Send initial frame immediately
+	pollOnce()
+
+	pingTicker := time.NewTicker(s.cfg.PingInterval)
+	defer pingTicker.Stop()
+
+	for {
+		idleFor := time.Since(lastChangeAt)
+		interval := 120 * time.Millisecond
+		if idleFor > 5*time.Second {
+			interval = 650 * time.Millisecond
+		} else if idleFor > 1500*time.Millisecond {
+			interval = 300 * time.Millisecond
+		}
+
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-pingTicker.C:
+			timer.Stop()
+			if err := writePing(); err != nil {
+				cancel()
+				return
+			}
+		case <-wakeCh:
+			timer.Stop()
+			lastChangeAt = time.Now()
+			// Small delay so Kitty renders the keystroke before snapshot
+			time.Sleep(45 * time.Millisecond)
+			pollOnce()
+		case <-timer.C:
+			pollOnce()
+		}
+	}
+}
+
+func deriveStatus(meta *kitty.Window, idleFor time.Duration) string {
+	if meta != nil {
+		for _, ps := range meta.ProgramStatus {
+			st := strings.ToLower(ps.State)
+			if st == "running" || st == "busy" || st == "working" || st == "thinking" {
+				return "running"
+			}
+		}
+	}
+	if idleFor < 2500*time.Millisecond {
+		return "running"
+	}
+	return "idle"
+}

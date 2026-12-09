@@ -1,0 +1,465 @@
+package kitty
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type recordedReq struct {
+	Cmd     string         `json:"cmd"`
+	Version []int          `json:"version"`
+	Payload map[string]any `json:"payload"`
+}
+
+type fakeKittyServer struct {
+	socketPath string
+	ln         net.Listener
+	mu         sync.Mutex
+	requests   []recordedReq
+	handler    func(req recordedReq) (ok bool, data any, errMsg string)
+	rawReply   []byte // if non-nil, write verbatim instead of DCS JSON
+}
+
+func startFakeKitty(t *testing.T, dir, name string, handler func(req recordedReq) (bool, any, string)) *fakeKittyServer {
+	t.Helper()
+	sockPath := filepath.Join(dir, name)
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix %s: %v", sockPath, err)
+	}
+	f := &fakeKittyServer{
+		socketPath: sockPath,
+		ln:         ln,
+		handler:    handler,
+	}
+	go f.serve()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = os.Remove(sockPath)
+	})
+	return f
+}
+
+func (f *fakeKittyServer) serve() {
+	prefix := []byte(dcsPrefix)
+	suffix := []byte(dcsSuffix)
+	for {
+		conn, err := f.ln.Accept()
+		if err != nil {
+			return
+		}
+		go func(c net.Conn) {
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(3 * time.Second))
+			var buf bytes.Buffer
+			tmp := make([]byte, 8192)
+			for {
+				n, rerr := c.Read(tmp)
+				if n > 0 {
+					buf.Write(tmp[:n])
+					if bytes.Contains(buf.Bytes(), suffix) {
+						break
+					}
+				}
+				if rerr != nil {
+					break
+				}
+			}
+
+			raw := buf.Bytes()
+			start := bytes.Index(raw, prefix)
+			end := bytes.LastIndex(raw, suffix)
+			if start == -1 || end == -1 || end <= start+len(prefix) {
+				return
+			}
+			var req recordedReq
+			if err := json.Unmarshal(raw[start+len(prefix):end], &req); err != nil {
+				return
+			}
+			f.mu.Lock()
+			f.requests = append(f.requests, req)
+			rawReply := f.rawReply
+			handler := f.handler
+			f.mu.Unlock()
+
+			if rawReply != nil {
+				_, _ = c.Write(rawReply)
+				return
+			}
+
+			ok, data, errMsg := handler(req)
+			resp := map[string]any{"ok": ok}
+			if data != nil {
+				resp["data"] = data
+			}
+			if errMsg != "" {
+				resp["error"] = errMsg
+			}
+			body, _ := json.Marshal(resp)
+			var out bytes.Buffer
+			out.WriteString(dcsPrefix)
+			out.Write(body)
+			out.WriteString(dcsSuffix)
+			_, _ = c.Write(out.Bytes())
+		}(conn)
+	}
+}
+
+func (f *fakeKittyServer) lastRequest() (recordedReq, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.requests) == 0 {
+		return recordedReq{}, false
+	}
+	return f.requests[len(f.requests)-1], true
+}
+
+func shortTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "km-kitty-*")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
+func TestDCSFramingAndUnframing(t *testing.T) {
+	frame, err := encodeCommandFrame("ls", map[string]any{"match": "id:1"})
+	if err != nil {
+		t.Fatalf("encodeCommandFrame: %v", err)
+	}
+	if !bytes.HasPrefix(frame, []byte(dcsPrefix)) {
+		t.Fatalf("missing DCS prefix: %q", frame)
+	}
+	if !bytes.HasSuffix(frame, []byte(dcsSuffix)) {
+		t.Fatalf("missing DCS suffix: %q", frame)
+	}
+	inner := frame[len(dcsPrefix) : len(frame)-len(dcsSuffix)]
+	var decoded recordedReq
+	if err := json.Unmarshal(inner, &decoded); err != nil {
+		t.Fatalf("unmarshal encoded frame: %v", err)
+	}
+	if decoded.Cmd != "ls" || decoded.Payload["match"] != "id:1" {
+		t.Fatalf("unexpected decoded frame: %+v", decoded)
+	}
+
+	t.Run("valid response frame", func(t *testing.T) {
+		raw := []byte(dcsPrefix + `{"ok":true,"data":"hello"}` + dcsSuffix)
+		data, err := decodeResponseFrame("get-text", raw)
+		if err != nil {
+			t.Fatalf("decodeResponseFrame: %v", err)
+		}
+		if string(data) != `"hello"` {
+			t.Fatalf("got %s, want %q", data, "hello")
+		}
+	})
+
+	t.Run("missing prefix or suffix", func(t *testing.T) {
+		if _, err := decodeResponseFrame("ls", []byte(`{"ok":true}`)); err == nil {
+			t.Fatal("expected error for missing DCS framing")
+		}
+		if _, err := decodeResponseFrame("ls", []byte(dcsPrefix+`{"ok":true}`)); err == nil {
+			t.Fatal("expected error for missing DCS suffix")
+		}
+		if _, err := decodeResponseFrame("ls", []byte(dcsPrefix+dcsSuffix)); err == nil {
+			t.Fatal("expected error for empty DCS body")
+		}
+	})
+
+	t.Run("malformed json", func(t *testing.T) {
+		raw := []byte(dcsPrefix + `{not-json` + dcsSuffix)
+		if _, err := decodeResponseFrame("ls", raw); err == nil {
+			t.Fatal("expected error for malformed JSON")
+		}
+	})
+
+	t.Run("kitty error response", func(t *testing.T) {
+		raw := []byte(dcsPrefix + `{"ok":false,"error":"No matching window"}` + dcsSuffix)
+		_, err := decodeResponseFrame("get-text", raw)
+		if err == nil || !strings.Contains(err.Error(), "No matching window") {
+			t.Fatalf("expected kitty error, got %v", err)
+		}
+	})
+
+	t.Run("kitty error response with empty message", func(t *testing.T) {
+		raw := []byte(dcsPrefix + `{"ok":false}` + dcsSuffix)
+		_, err := decodeResponseFrame("get-text", raw)
+		if err == nil || !strings.Contains(err.Error(), "unknown kitty remote control error") {
+			t.Fatalf("expected default unknown error, got %v", err)
+		}
+	})
+}
+
+func TestDiscoverAndAllowSocket(t *testing.T) {
+	dir := shortTempDir(t)
+	s1 := startFakeKitty(t, dir, "kitty-100", func(req recordedReq) (bool, any, string) {
+		return true, nil, ""
+	})
+	// Regular file matching glob must be ignored
+	regFile := filepath.Join(dir, "kitty-regular")
+	if err := os.WriteFile(regFile, []byte("not a socket"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Socket not matching glob
+	otherSock := startFakeKitty(t, dir, "other-200", func(req recordedReq) (bool, any, string) {
+		return true, nil, ""
+	})
+
+	glob := filepath.Join(dir, "kitty-*")
+	sockets, err := DiscoverSockets(glob)
+	if err != nil {
+		t.Fatalf("DiscoverSockets: %v", err)
+	}
+	if len(sockets) != 1 || sockets[0] != s1.socketPath {
+		t.Fatalf("got sockets %v, want [%s]", sockets, s1.socketPath)
+	}
+
+	if !IsAllowedSocket(glob, s1.socketPath) {
+		t.Fatalf("expected %s to be allowed", s1.socketPath)
+	}
+	if IsAllowedSocket(glob, regFile) {
+		t.Fatalf("regular file %s must not be allowed", regFile)
+	}
+	if IsAllowedSocket(glob, otherSock.socketPath) {
+		t.Fatalf("socket outside glob %s must not be allowed", otherSock.socketPath)
+	}
+	if IsAllowedSocket(glob, "") {
+		t.Fatal("empty socket path must not be allowed")
+	}
+}
+
+func TestFakeUnixSocketCommands(t *testing.T) {
+	dir := shortTempDir(t)
+
+	sampleOSWindows := []OSWindow{
+		{
+			ID:        1,
+			IsActive:  true,
+			IsFocused: true,
+			Tabs: []Tab{
+				{
+					ID:        10,
+					Title:     "main",
+					IsActive:  true,
+					IsFocused: true,
+					Layout:    "tall",
+					Windows: []Window{
+						{
+							ID:      42,
+							Title:   "nvim",
+							Cwd:     "/home/stone/project",
+							Columns: 120,
+							Lines:   40,
+							PID:     1234,
+						},
+					},
+				},
+			},
+		},
+	}
+
+	fake := startFakeKitty(t, dir, "kitty-main", func(req recordedReq) (bool, any, string) {
+		switch req.Cmd {
+		case "ls":
+			b, _ := json.Marshal(sampleOSWindows)
+			return true, string(b), ""
+		case "get-text":
+			if req.Payload["match"] == "id:999" {
+				return false, nil, "window 999 not found"
+			}
+			return true, "\x1b[32mhello\x1b[0m\n", ""
+		case "send-text":
+			return true, nil, ""
+		case "send-key":
+			return true, nil, ""
+		case "focus-window":
+			return true, nil, ""
+		case "launch":
+			if req.Payload["type"] == "tab" {
+				return true, "77", "" // test stringified integer ID
+			}
+			return true, 76, "" // test JSON integer ID
+		case "close-window":
+			if req.Payload["match"] == "id:999" {
+				return false, nil, "no such window"
+			}
+			return true, nil, ""
+		default:
+			return false, nil, "unsupported cmd: " + req.Cmd
+		}
+	})
+
+	ctx := context.Background()
+
+	t.Run("ls and ListInstances and GetWindowMeta", func(t *testing.T) {
+		osWins, err := ListOSWindows(ctx, fake.socketPath)
+		if err != nil {
+			t.Fatalf("ListOSWindows: %v", err)
+		}
+		if len(osWins) != 1 || len(osWins[0].Tabs) != 1 || osWins[0].Tabs[0].Windows[0].ID != 42 {
+			t.Fatalf("unexpected osWins: %+v", osWins)
+		}
+
+		instances, err := ListInstances(ctx, filepath.Join(dir, "kitty-*"))
+		if err != nil {
+			t.Fatalf("ListInstances: %v", err)
+		}
+		if len(instances) != 1 || instances[0].Name != "kitty-main" {
+			t.Fatalf("unexpected instances: %+v", instances)
+		}
+
+		meta, err := GetWindowMeta(ctx, fake.socketPath, 42)
+		if err != nil {
+			t.Fatalf("GetWindowMeta: %v", err)
+		}
+		if meta.Title != "nvim" || meta.Columns != 120 || meta.Lines != 40 {
+			t.Fatalf("unexpected meta: %+v", meta)
+		}
+
+		if _, err := GetWindowMeta(ctx, fake.socketPath, 999); err == nil {
+			t.Fatal("expected error for missing window id")
+		}
+	})
+
+	t.Run("ls with direct array data", func(t *testing.T) {
+		directFake := startFakeKitty(t, dir, "kitty-direct", func(req recordedReq) (bool, any, string) {
+			return true, sampleOSWindows, ""
+		})
+		osWins, err := ListOSWindows(ctx, directFake.socketPath)
+		if err != nil {
+			t.Fatalf("ListOSWindows direct array: %v", err)
+		}
+		if len(osWins) != 1 || osWins[0].ID != 1 {
+			t.Fatalf("unexpected osWins: %+v", osWins)
+		}
+	})
+
+	t.Run("get-text", func(t *testing.T) {
+		txt, err := GetText(ctx, fake.socketPath, 42, "", true, true)
+		if err != nil {
+			t.Fatalf("GetText: %v", err)
+		}
+		if txt != "\x1b[32mhello\x1b[0m\n" {
+			t.Fatalf("unexpected text: %q", txt)
+		}
+		req, _ := fake.lastRequest()
+		if req.Cmd != "get-text" || req.Payload["extent"] != "screen" || req.Payload["match"] != "id:42" {
+			t.Fatalf("unexpected get-text req: %+v", req)
+		}
+
+		if _, err := GetText(ctx, fake.socketPath, 999, "all", false, false); err == nil {
+			t.Fatal("expected error from kitty for id:999")
+		}
+	})
+
+	t.Run("send-text", func(t *testing.T) {
+		// Empty text is a no-op
+		if err := SendText(ctx, fake.socketPath, 42, "", ""); err != nil {
+			t.Fatalf("SendText empty: %v", err)
+		}
+
+		input := "echo hi\n"
+		if err := SendText(ctx, fake.socketPath, 42, input, "auto"); err != nil {
+			t.Fatalf("SendText: %v", err)
+		}
+		req, _ := fake.lastRequest()
+		if req.Cmd != "send-text" || req.Payload["match"] != "id:42" || req.Payload["bracketed_paste"] != "auto" {
+			t.Fatalf("unexpected send-text req: %+v", req)
+		}
+		wantData := "base64:" + base64.StdEncoding.EncodeToString([]byte(input))
+		if req.Payload["data"] != wantData {
+			t.Fatalf("got data %v, want %s", req.Payload["data"], wantData)
+		}
+	})
+
+	t.Run("send-key", func(t *testing.T) {
+		// Whitespace-only keys are a no-op
+		if err := SendKey(ctx, fake.socketPath, 42, []string{" ", ""}); err != nil {
+			t.Fatalf("SendKey empty: %v", err)
+		}
+
+		if err := SendKey(ctx, fake.socketPath, 42, []string{" ctrl+c ", "", "enter"}); err != nil {
+			t.Fatalf("SendKey: %v", err)
+		}
+		req, _ := fake.lastRequest()
+		if req.Cmd != "send-key" || req.Payload["match"] != "id:42" {
+			t.Fatalf("unexpected send-key req: %+v", req)
+		}
+		keys, _ := req.Payload["keys"].([]any)
+		if len(keys) != 2 || keys[0] != "ctrl+c" || keys[1] != "enter" {
+			t.Fatalf("unexpected keys: %+v", keys)
+		}
+	})
+
+	t.Run("focus-window", func(t *testing.T) {
+		if err := FocusWindow(ctx, fake.socketPath, 42); err != nil {
+			t.Fatalf("FocusWindow: %v", err)
+		}
+		req, _ := fake.lastRequest()
+		if req.Cmd != "focus-window" || req.Payload["match"] != "id:42" {
+			t.Fatalf("unexpected focus-window req: %+v", req)
+		}
+	})
+
+	t.Run("launch window and tab", func(t *testing.T) {
+		id, err := LaunchWindow(ctx, fake.socketPath, "/tmp", "dev", "")
+		if err != nil {
+			t.Fatalf("LaunchWindow default: %v", err)
+		}
+		if id != 76 {
+			t.Fatalf("got id %d, want 76", id)
+		}
+		req, _ := fake.lastRequest()
+		if req.Cmd != "launch" || req.Payload["type"] != "window" || req.Payload["cwd"] != "/tmp" || req.Payload["window_title"] != "dev" {
+			t.Fatalf("unexpected launch req: %+v", req)
+		}
+		if _, hasTabTitle := req.Payload["tab_title"]; hasTabTitle {
+			t.Fatalf("window launch should not set tab_title: %+v", req.Payload)
+		}
+
+		tabID, err := LaunchWindow(ctx, fake.socketPath, "/home", "logs", "tab")
+		if err != nil {
+			t.Fatalf("LaunchWindow tab: %v", err)
+		}
+		if tabID != 77 {
+			t.Fatalf("got tab id %d, want 77", tabID)
+		}
+		req, _ = fake.lastRequest()
+		if req.Payload["type"] != "tab" || req.Payload["tab_title"] != "logs" || req.Payload["window_title"] != "logs" {
+			t.Fatalf("unexpected tab launch req: %+v", req)
+		}
+	})
+
+	t.Run("close-window", func(t *testing.T) {
+		if err := CloseWindow(ctx, fake.socketPath, 42); err != nil {
+			t.Fatalf("CloseWindow: %v", err)
+		}
+		req, _ := fake.lastRequest()
+		if req.Cmd != "close-window" || req.Payload["match"] != "id:42" {
+			t.Fatalf("unexpected close-window req: %+v", req)
+		}
+		if err := CloseWindow(ctx, fake.socketPath, 999); err == nil {
+			t.Fatal("expected error closing unknown window")
+		}
+	})
+
+	t.Run("invalid response frame over socket", func(t *testing.T) {
+		badFake := startFakeKitty(t, dir, "kitty-bad", nil)
+		badFake.rawReply = []byte("garbage without dcs")
+		_, err := SendCommand(ctx, badFake.socketPath, "ls", nil)
+		if err == nil || errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected invalid frame error, got %v", err)
+		}
+	})
+}

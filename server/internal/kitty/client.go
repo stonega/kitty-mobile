@@ -1,0 +1,406 @@
+package kitty
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	dcsPrefix = "\x1bP@kitty-cmd"
+	dcsSuffix = "\x1b\\"
+)
+
+var rcVersion = []int{0, 51, 0}
+
+type ForegroundProcess struct {
+	Cmdline []string `json:"cmdline"`
+	Cwd     string   `json:"cwd"`
+	PID     int      `json:"pid"`
+}
+
+type ProgramStatus struct {
+	App      string `json:"app"`
+	ID       string `json:"id"`
+	Kind     any    `json:"kind"`
+	Msg      string `json:"msg"`
+	Progress any    `json:"progress"`
+	State    string `json:"state"`
+	Title    string `json:"title"`
+}
+
+type Window struct {
+	ID                     int                 `json:"id"`
+	Title                  string              `json:"title"`
+	Cwd                    string              `json:"cwd"`
+	Columns                int                 `json:"columns"`
+	Lines                  int                 `json:"lines"`
+	PID                    int                 `json:"pid"`
+	Cmdline                []string            `json:"cmdline"`
+	ForegroundProcesses    []ForegroundProcess `json:"foreground_processes"`
+	ProgramStatus          []ProgramStatus     `json:"program_status"`
+	IsActive               bool                `json:"is_active"`
+	IsFocused              bool                `json:"is_focused"`
+	IsSelf                 bool                `json:"is_self"`
+	AtPrompt               bool                `json:"at_prompt"`
+	InAlternateScreen      bool                `json:"in_alternate_screen"`
+	NeedsAttention         bool                `json:"needs_attention"`
+	HasActivitySinceFocus  bool                `json:"has_activity_since_last_focus"`
+	LastReportedCmdline    string              `json:"last_reported_cmdline"`
+	SessionName            string              `json:"session_name"`
+}
+
+type Tab struct {
+	ID        int      `json:"id"`
+	Title     string   `json:"title"`
+	IsActive  bool     `json:"is_active"`
+	IsFocused bool     `json:"is_focused"`
+	Layout    string   `json:"layout"`
+	Windows   []Window `json:"windows"`
+}
+
+type OSWindow struct {
+	ID        int   `json:"id"`
+	IsActive  bool  `json:"is_active"`
+	IsFocused bool  `json:"is_focused"`
+	Tabs      []Tab `json:"tabs"`
+}
+
+type Instance struct {
+	Socket    string     `json:"socket"`
+	Name      string     `json:"name"`
+	OSWindows []OSWindow `json:"os_windows"`
+}
+
+type rcRequest struct {
+	Cmd        string         `json:"cmd"`
+	Version    []int          `json:"version"`
+	NoResponse bool           `json:"no_response,omitempty"`
+	Payload    map[string]any `json:"payload,omitempty"`
+}
+
+type rcResponse struct {
+	OK    bool            `json:"ok"`
+	Data  json.RawMessage `json:"data"`
+	Error string          `json:"error"`
+}
+
+// DiscoverSockets finds active Unix domain sockets matching globPattern.
+func DiscoverSockets(globPattern string) ([]string, error) {
+	if globPattern == "" {
+		globPattern = "/tmp/kitty-*"
+	}
+	matches, err := filepath.Glob(globPattern)
+	if err != nil {
+		return nil, err
+	}
+	sort.Strings(matches)
+	var sockets []string
+	for _, p := range matches {
+		fi, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if fi.Mode()&os.ModeSocket == 0 {
+			continue
+		}
+		sockets = append(sockets, p)
+	}
+	return sockets, nil
+}
+
+// IsAllowedSocket checks that socketPath matches the configured glob and is a Unix socket.
+func IsAllowedSocket(globPattern, socketPath string) bool {
+	if socketPath == "" {
+		return false
+	}
+	sockets, err := DiscoverSockets(globPattern)
+	if err != nil {
+		return false
+	}
+	for _, s := range sockets {
+		if s == socketPath {
+			return true
+		}
+	}
+	return false
+}
+
+func encodeCommandFrame(cmd string, payload map[string]any) ([]byte, error) {
+	req := rcRequest{
+		Cmd:     cmd,
+		Version: rcVersion,
+		Payload: payload,
+	}
+	rawReq, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+
+	var frame bytes.Buffer
+	frame.Grow(len(dcsPrefix) + len(rawReq) + len(dcsSuffix))
+	frame.WriteString(dcsPrefix)
+	frame.Write(rawReq)
+	frame.WriteString(dcsSuffix)
+	return frame.Bytes(), nil
+}
+
+func decodeResponseFrame(cmd string, raw []byte) (json.RawMessage, error) {
+	start := bytes.Index(raw, []byte(dcsPrefix))
+	end := bytes.LastIndex(raw, []byte(dcsSuffix))
+	if start == -1 || end == -1 || end <= start+len(dcsPrefix) {
+		return nil, fmt.Errorf("invalid kitty response frame for %s", cmd)
+	}
+	body := raw[start+len(dcsPrefix) : end]
+
+	var resp rcResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return nil, fmt.Errorf("decode kitty response %s: %w", cmd, err)
+	}
+	if !resp.OK {
+		if resp.Error == "" {
+			resp.Error = "unknown kitty remote control error"
+		}
+		return nil, errors.New(resp.Error)
+	}
+	return resp.Data, nil
+}
+
+// SendCommand executes a Kitty Remote Control command directly over a Unix domain socket.
+func SendCommand(ctx context.Context, socketPath, cmd string, payload map[string]any) (json.RawMessage, error) {
+	var d net.Dialer
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+	}
+
+	conn, err := d.DialContext(ctx, "unix", socketPath)
+	if err != nil {
+		return nil, fmt.Errorf("dial kitty socket %s: %w", socketPath, err)
+	}
+	defer conn.Close()
+
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	}
+
+	frameBytes, err := encodeCommandFrame(cmd, payload)
+	if err != nil {
+		return nil, err
+	}
+
+	if _, err := conn.Write(frameBytes); err != nil {
+		return nil, fmt.Errorf("write kitty command %s: %w", cmd, err)
+	}
+
+	var buf bytes.Buffer
+	tmp := make([]byte, 32*1024)
+	suffixBytes := []byte(dcsSuffix)
+	for {
+		n, readErr := conn.Read(tmp)
+		if n > 0 {
+			buf.Write(tmp[:n])
+			if bytes.Contains(buf.Bytes(), suffixBytes) {
+				break
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+			return nil, fmt.Errorf("read kitty response %s: %w", cmd, readErr)
+		}
+	}
+
+	return decodeResponseFrame(cmd, buf.Bytes())
+}
+
+// ListOSWindows runs `ls` on a single Kitty Unix socket.
+func ListOSWindows(ctx context.Context, socketPath string) ([]OSWindow, error) {
+	data, err := SendCommand(ctx, socketPath, "ls", nil)
+	if err != nil {
+		return nil, err
+	}
+	// Kitty returns `data` as a JSON-encoded string containing the JSON array.
+	var jsonStr string
+	if err := json.Unmarshal(data, &jsonStr); err == nil {
+		var wins []OSWindow
+		if err := json.Unmarshal([]byte(jsonStr), &wins); err != nil {
+			return nil, fmt.Errorf("decode ls payload: %w", err)
+		}
+		return wins, nil
+	}
+	var wins []OSWindow
+	if err := json.Unmarshal(data, &wins); err != nil {
+		return nil, fmt.Errorf("decode ls array: %w", err)
+	}
+	return wins, nil
+}
+
+// ListInstances discovers all live Kitty sockets and aggregates their OS windows/tabs/windows.
+func ListInstances(ctx context.Context, globPattern string) ([]Instance, error) {
+	sockets, err := DiscoverSockets(globPattern)
+	if err != nil {
+		return nil, err
+	}
+	instances := make([]Instance, 0, len(sockets))
+	for _, sock := range sockets {
+		osWins, err := ListOSWindows(ctx, sock)
+		if err != nil {
+			// Skip stale/unresponsive sockets
+			continue
+		}
+		instances = append(instances, Instance{
+			Socket:    sock,
+			Name:      filepath.Base(sock),
+			OSWindows: osWins,
+		})
+	}
+	return instances, nil
+}
+
+// GetWindowMeta fetches metadata for a specific window ID on a socket.
+func GetWindowMeta(ctx context.Context, socketPath string, windowID int) (*Window, error) {
+	osWins, err := ListOSWindows(ctx, socketPath)
+	if err != nil {
+		return nil, err
+	}
+	for _, osw := range osWins {
+		for _, tab := range osw.Tabs {
+			for i := range tab.Windows {
+				if tab.Windows[i].ID == windowID {
+					w := tab.Windows[i]
+					return &w, nil
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("window id %d not found on %s", windowID, socketPath)
+}
+
+// GetText captures the screen or scrollback text (with optional ANSI & cursor codes) of a window.
+func GetText(ctx context.Context, socketPath string, windowID int, extent string, ansi, cursor bool) (string, error) {
+	if extent == "" {
+		extent = "screen"
+	}
+	payload := map[string]any{
+		"match":  fmt.Sprintf("id:%d", windowID),
+		"extent": extent,
+		"ansi":   ansi,
+		"cursor": cursor,
+	}
+	data, err := SendCommand(ctx, socketPath, "get-text", payload)
+	if err != nil {
+		return "", err
+	}
+	var text string
+	if err := json.Unmarshal(data, &text); err != nil {
+		return "", fmt.Errorf("decode get-text: %w", err)
+	}
+	return text, nil
+}
+
+// SendText sends UTF-8 text to a window using base64 encoding for full binary/newline safety.
+func SendText(ctx context.Context, socketPath string, windowID int, text string, bracketedPaste string) error {
+	if text == "" {
+		return nil
+	}
+	encoded := "base64:" + base64.StdEncoding.EncodeToString([]byte(text))
+	payload := map[string]any{
+		"match": fmt.Sprintf("id:%d", windowID),
+		"data":  encoded,
+	}
+	if bracketedPaste != "" {
+		payload["bracketed_paste"] = bracketedPaste
+	}
+	_, err := SendCommand(ctx, socketPath, "send-text", payload)
+	return err
+}
+
+// SendKey sends one or more Kitty key specifications (e.g. "enter", "escape", "ctrl+c", "up", "down", "tab").
+func SendKey(ctx context.Context, socketPath string, windowID int, keys []string) error {
+	cleaned := make([]string, 0, len(keys))
+	for _, k := range keys {
+		k = strings.TrimSpace(k)
+		if k != "" {
+			cleaned = append(cleaned, k)
+		}
+	}
+	if len(cleaned) == 0 {
+		return nil
+	}
+	payload := map[string]any{
+		"match": fmt.Sprintf("id:%d", windowID),
+		"keys":  cleaned,
+	}
+	_, err := SendCommand(ctx, socketPath, "send-key", payload)
+	return err
+}
+
+// FocusWindow focuses a Kitty window.
+func FocusWindow(ctx context.Context, socketPath string, windowID int) error {
+	payload := map[string]any{
+		"match": fmt.Sprintf("id:%d", windowID),
+	}
+	_, err := SendCommand(ctx, socketPath, "focus-window", payload)
+	return err
+}
+
+// LaunchWindow launches a new Kitty window or tab and returns the created window ID.
+func LaunchWindow(ctx context.Context, socketPath, cwd, title, launchType string) (int, error) {
+	if launchType == "" {
+		launchType = "window"
+	}
+	payload := map[string]any{
+		"type": launchType,
+	}
+	if cwd != "" {
+		payload["cwd"] = cwd
+	}
+	if title != "" {
+		payload["window_title"] = title
+		if launchType == "tab" {
+			payload["tab_title"] = title
+		}
+	}
+	data, err := SendCommand(ctx, socketPath, "launch", payload)
+	if err != nil {
+		return 0, err
+	}
+	var id int
+	if err := json.Unmarshal(data, &id); err == nil {
+		return id, nil
+	}
+	var idStr string
+	if err := json.Unmarshal(data, &idStr); err == nil {
+		parsed, err := strconv.Atoi(strings.TrimSpace(idStr))
+		if err != nil {
+			return 0, fmt.Errorf("decode launch window id %q: %w", idStr, err)
+		}
+		return parsed, nil
+	}
+	return 0, fmt.Errorf("decode launch response: %s", string(data))
+}
+
+// CloseWindow closes a Kitty window by ID.
+func CloseWindow(ctx context.Context, socketPath string, windowID int) error {
+	payload := map[string]any{
+		"match": fmt.Sprintf("id:%d", windowID),
+	}
+	_, err := SendCommand(ctx, socketPath, "close-window", payload)
+	return err
+}

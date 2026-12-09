@@ -1,0 +1,562 @@
+#!/bin/sh
+# kitty-mobile desktop installer (POSIX sh)
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --configure-kitty --service
+
+set -eu
+
+REPO="${KITTY_MOBILE_REPO:-stonega/kitty-mobile}"
+VERSION="${KITTY_MOBILE_VERSION:-latest}"
+INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
+SOURCE_DIR="${KITTY_MOBILE_SOURCE_DIR:-}"
+KITTY_CONF="${KITTY_CONF:-$HOME/.config/kitty/kitty.conf}"
+
+FROM_SOURCE=0
+CONFIGURE_KITTY=0
+INSTALL_SERVICE=0
+VERIFY_CHECKSUM=1
+TMP_DIR=""
+SCRIPT_DIR=""
+
+if [ -n "${0:-}" ] && [ -f "$0" ]; then
+  SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+fi
+
+log() {
+  printf '[kitty-mobile] %s\n' "$*"
+}
+
+warn() {
+  printf '[kitty-mobile] WARNING: %s\n' "$*" >&2
+}
+
+die() {
+  printf '[kitty-mobile] ERROR: %s\n' "$*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: install.sh [options]
+
+Options:
+  --install-dir DIR    Install binary into DIR (default: $HOME/.local/bin or $INSTALL_DIR)
+  --version TAG        Release tag to install, e.g. v0.1.0 (default: latest or $KITTY_MOBILE_VERSION)
+  --repo OWNER/REPO    GitHub repository (default: stonega/kitty-mobile or $KITTY_MOBILE_REPO)
+  --from-source        Build kitty-bridge from source instead of downloading a release
+  --source-dir DIR     Local repo root or server/ directory for source build ($KITTY_MOBILE_SOURCE_DIR)
+  --configure-kitty    Safely append allow_remote_control and listen_on to kitty.conf (with backup)
+  --service            Install and enable user background service (systemd on Linux, launchd on macOS)
+  --no-verify          Skip SHA256 checksum verification for downloaded release tarballs
+  -h, --help           Show this help message
+
+Environment variables:
+  KITTY_MOBILE_REPO        GitHub repository (default: stonega/kitty-mobile)
+  KITTY_MOBILE_VERSION     Release version tag or "latest" (default: latest)
+  KITTY_MOBILE_SOURCE_DIR  Local source directory (implies --from-source)
+  INSTALL_DIR              Target binary directory (default: $HOME/.local/bin)
+  KITTY_CONF               Path to kitty.conf (default: $HOME/.config/kitty/kitty.conf)
+EOF
+}
+
+cleanup() {
+  if [ -n "$TMP_DIR" ] && [ -d "$TMP_DIR" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT INT TERM
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --install-dir)
+      [ "$#" -ge 2 ] || die "--install-dir requires a value"
+      INSTALL_DIR="$2"
+      shift 2
+      ;;
+    --install-dir=*)
+      INSTALL_DIR="${1#*=}"
+      shift
+      ;;
+    --version)
+      [ "$#" -ge 2 ] || die "--version requires a value"
+      VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      VERSION="${1#*=}"
+      shift
+      ;;
+    --repo)
+      [ "$#" -ge 2 ] || die "--repo requires a value"
+      REPO="$2"
+      shift 2
+      ;;
+    --repo=*)
+      REPO="${1#*=}"
+      shift
+      ;;
+    --from-source)
+      FROM_SOURCE=1
+      shift
+      ;;
+    --source-dir)
+      [ "$#" -ge 2 ] || die "--source-dir requires a value"
+      SOURCE_DIR="$2"
+      FROM_SOURCE=1
+      shift 2
+      ;;
+    --source-dir=*)
+      SOURCE_DIR="${1#*=}"
+      FROM_SOURCE=1
+      shift
+      ;;
+    --configure-kitty)
+      CONFIGURE_KITTY=1
+      shift
+      ;;
+    --service)
+      INSTALL_SERVICE=1
+      shift
+      ;;
+    --no-verify)
+      VERIFY_CHECKSUM=0
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "Unknown option: $1 (use --help for usage)"
+      ;;
+  esac
+done
+
+if [ -n "$SOURCE_DIR" ]; then
+  FROM_SOURCE=1
+fi
+
+detect_platform() {
+  UNAME_S="$(uname -s)"
+  UNAME_M="$(uname -m)"
+
+  case "$UNAME_S" in
+    Linux)  OS="linux" ;;
+    Darwin) OS="darwin" ;;
+    *)      die "Unsupported OS: $UNAME_S (supported: Linux, Darwin)" ;;
+  esac
+
+  case "$UNAME_M" in
+    x86_64|amd64)  ARCH="amd64" ;;
+    aarch64|arm64) ARCH="arm64" ;;
+    *)             die "Unsupported architecture: $UNAME_M (supported: amd64, arm64)" ;;
+  esac
+}
+
+http_get() {
+  URL="$1"
+  OUT="$2"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$OUT" "$URL"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO "$OUT" "$URL"
+  else
+    return 127
+  fi
+}
+
+http_get_stdout() {
+  URL="$1"
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL "$URL"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -qO- "$URL"
+  else
+    return 127
+  fi
+}
+
+sha256_file() {
+  FILE="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$FILE" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$FILE" | awk '{print $1}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$FILE" | awk '{print $NF}'
+  else
+    return 1
+  fi
+}
+
+resolve_latest_tag() {
+  API_URL="https://api.github.com/repos/${REPO}/releases/latest"
+  JSON="$(http_get_stdout "$API_URL" 2>/dev/null)" || return 1
+  TAG="$(printf '%s\n' "$JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  [ -n "$TAG" ] || return 1
+  printf '%s' "$TAG"
+}
+
+download_release() {
+  TAG="$VERSION"
+  if [ "$TAG" = "latest" ]; then
+    log "Resolving latest release for ${REPO}..."
+    TAG="$(resolve_latest_tag)" || return 1
+  fi
+
+  ARCHIVE="kitty-bridge_${TAG}_${OS}_${ARCH}.tar.gz"
+  BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+  ARCHIVE_PATH="${TMP_DIR}/${ARCHIVE}"
+  CHECKSUMS_PATH="${TMP_DIR}/checksums.txt"
+
+  log "Downloading ${ARCHIVE} from ${REPO} (${TAG})..."
+  http_get "${BASE_URL}/${ARCHIVE}" "$ARCHIVE_PATH" || return 1
+
+  if [ "$VERIFY_CHECKSUM" -eq 1 ]; then
+    if http_get "${BASE_URL}/checksums.txt" "$CHECKSUMS_PATH" 2>/dev/null; then
+      EXPECTED="$(awk -v file="$ARCHIVE" '$2 == file || $2 == "*" file {print $1; exit}' "$CHECKSUMS_PATH")"
+      if [ -n "$EXPECTED" ]; then
+        if ACTUAL="$(sha256_file "$ARCHIVE_PATH")"; then
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            die "SHA256 mismatch for ${ARCHIVE}: expected ${EXPECTED}, got ${ACTUAL}"
+          fi
+          log "SHA256 checksum verified."
+        else
+          warn "No sha256sum/shasum/openssl found; skipping checksum verification."
+        fi
+      else
+        warn "checksums.txt did not contain an entry for ${ARCHIVE}; skipping verification."
+      fi
+    else
+      warn "checksums.txt not available for ${TAG}; skipping checksum verification."
+    fi
+  fi
+
+  EXTRACT_DIR="${TMP_DIR}/extract"
+  mkdir -p "$EXTRACT_DIR"
+  tar -xzf "$ARCHIVE_PATH" -C "$EXTRACT_DIR" || return 1
+
+  if [ -f "${EXTRACT_DIR}/kitty-bridge" ]; then
+    BUILT_BIN="${EXTRACT_DIR}/kitty-bridge"
+    return 0
+  fi
+
+  FOUND_BIN="$(find "$EXTRACT_DIR" -type f -name kitty-bridge | head -n 1)"
+  if [ -n "$FOUND_BIN" ] && [ -f "$FOUND_BIN" ]; then
+    BUILT_BIN="$FOUND_BIN"
+    return 0
+  fi
+
+  return 1
+}
+
+resolve_server_dir() {
+  CANDIDATE="$1"
+  if [ -d "${CANDIDATE}/server/cmd/kitty-bridge" ]; then
+    (CDPATH= cd -- "${CANDIDATE}/server" && pwd)
+    return 0
+  fi
+  if [ -d "${CANDIDATE}/cmd/kitty-bridge" ] && [ -f "${CANDIDATE}/go.mod" ]; then
+    (CDPATH= cd -- "${CANDIDATE}" && pwd)
+    return 0
+  fi
+  return 1
+}
+
+build_from_source() {
+  if ! command -v go >/dev/null 2>&1; then
+    die "Go toolchain ('go') is required to build from source. Install Go from https://go.dev/dl/ and re-run."
+  fi
+
+  SERVER_DIR=""
+  if [ -n "$SOURCE_DIR" ]; then
+    SERVER_DIR="$(resolve_server_dir "$SOURCE_DIR")" || die "Invalid --source-dir: $SOURCE_DIR (expected repo root or server/ directory)"
+  elif [ -d "./server/cmd/kitty-bridge" ]; then
+    SERVER_DIR="$(resolve_server_dir ".")"
+  elif [ -n "$SCRIPT_DIR" ] && [ -d "${SCRIPT_DIR}/../server/cmd/kitty-bridge" ]; then
+    SERVER_DIR="$(resolve_server_dir "${SCRIPT_DIR}/..")"
+  else
+    CLONE_DIR="${TMP_DIR}/src"
+    if command -v git >/dev/null 2>&1; then
+      log "Cloning https://github.com/${REPO}.git..."
+      if [ "$VERSION" != "latest" ]; then
+        git clone --depth 1 --branch "$VERSION" "https://github.com/${REPO}.git" "$CLONE_DIR" || \
+          git clone --depth 1 "https://github.com/${REPO}.git" "$CLONE_DIR" || \
+          die "Failed to clone https://github.com/${REPO}.git"
+      else
+        git clone --depth 1 "https://github.com/${REPO}.git" "$CLONE_DIR" || \
+          die "Failed to clone https://github.com/${REPO}.git"
+      fi
+      SERVER_DIR="$(resolve_server_dir "$CLONE_DIR")" || die "Repository does not contain server/cmd/kitty-bridge"
+    else
+      TAR_REF="main"
+      if [ "$VERSION" != "latest" ]; then
+        TAR_REF="$VERSION"
+      fi
+      SRC_TAR="${TMP_DIR}/source.tar.gz"
+      log "Downloading source archive for ${REPO} (${TAR_REF})..."
+      http_get "https://github.com/${REPO}/archive/${TAR_REF}.tar.gz" "$SRC_TAR" || \
+        die "Failed to download source archive and git is not installed."
+      mkdir -p "$CLONE_DIR"
+      tar -xzf "$SRC_TAR" -C "$CLONE_DIR"
+      TOP_DIR="$(find "$CLONE_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
+      [ -n "$TOP_DIR" ] || die "Failed to unpack source archive"
+      SERVER_DIR="$(resolve_server_dir "$TOP_DIR")" || die "Source archive does not contain server/cmd/kitty-bridge"
+    fi
+  fi
+
+  BUILD_VERSION="$VERSION"
+  if [ "$BUILD_VERSION" = "latest" ]; then
+    BUILD_VERSION="$(cd "$SERVER_DIR" && git describe --tags --always 2>/dev/null || echo dev)"
+  fi
+
+  BUILT_BIN="${TMP_DIR}/kitty-bridge"
+  log "Building kitty-bridge (${BUILD_VERSION}) from source in ${SERVER_DIR}..."
+  (
+    cd "$SERVER_DIR"
+    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BUILD_VERSION}" -o "$BUILT_BIN" ./cmd/kitty-bridge
+  )
+}
+
+check_path() {
+  case ":${PATH:-}:" in
+    *":${INSTALL_DIR}:"*)
+      return 0
+      ;;
+    *)
+      printf '\n'
+      warn "${INSTALL_DIR} is not in your PATH."
+      printf 'Add it to your shell profile (~/.bashrc, ~/.zshrc, or ~/.profile):\n'
+      printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
+      ;;
+  esac
+}
+
+check_and_configure_kitty() {
+  HAS_REMOTE=0
+  HAS_LISTEN=0
+
+  if [ -f "$KITTY_CONF" ]; then
+    if grep -Eq '^[[:space:]]*allow_remote_control[[:space:]]+' "$KITTY_CONF"; then
+      HAS_REMOTE=1
+    fi
+    if grep -Eq '^[[:space:]]*listen_on[[:space:]]+' "$KITTY_CONF"; then
+      HAS_LISTEN=1
+    fi
+  fi
+
+  if [ "$HAS_REMOTE" -eq 1 ] && [ "$HAS_LISTEN" -eq 1 ]; then
+    log "Kitty config (${KITTY_CONF}) already has allow_remote_control and listen_on."
+    return 0
+  fi
+
+  if [ "$CONFIGURE_KITTY" -eq 1 ]; then
+    KITTY_CONF_DIR="$(dirname -- "$KITTY_CONF")"
+    mkdir -p "$KITTY_CONF_DIR"
+    if [ -f "$KITTY_CONF" ]; then
+      BACKUP_PATH="${KITTY_CONF}.bak.$(date +%Y%m%d%H%M%S)"
+      cp "$KITTY_CONF" "$BACKUP_PATH"
+      log "Backed up existing kitty.conf to ${BACKUP_PATH}"
+    fi
+    {
+      printf '\n# Added by kitty-mobile installer\n'
+      if [ "$HAS_REMOTE" -eq 0 ]; then
+        printf 'allow_remote_control yes\n'
+      fi
+      if [ "$HAS_LISTEN" -eq 0 ]; then
+        printf 'listen_on unix:/tmp/kitty\n'
+      fi
+    } >> "$KITTY_CONF"
+    log "Updated ${KITTY_CONF}. Restart Kitty for remote control changes to take effect."
+  else
+    printf '\n'
+    log "Kitty remote control configuration needed in ${KITTY_CONF}:"
+    if [ "$HAS_REMOTE" -eq 0 ]; then
+      printf '  allow_remote_control yes\n'
+    fi
+    if [ "$HAS_LISTEN" -eq 0 ]; then
+      printf '  listen_on unix:/tmp/kitty\n'
+    fi
+    printf 'Re-run with --configure-kitty to append these lines automatically (with a backup),\n'
+    printf 'then restart Kitty.\n'
+  fi
+}
+
+find_packaging_file() {
+  REL_PATH="$1"
+  if [ -n "$SOURCE_DIR" ] && [ -f "${SOURCE_DIR}/${REL_PATH}" ]; then
+    printf '%s' "${SOURCE_DIR}/${REL_PATH}"
+    return 0
+  fi
+  if [ -f "./${REL_PATH}" ]; then
+    printf '%s' "./${REL_PATH}"
+    return 0
+  fi
+  if [ -n "$SCRIPT_DIR" ] && [ -f "${SCRIPT_DIR}/../${REL_PATH}" ]; then
+    printf '%s' "${SCRIPT_DIR}/../${REL_PATH}"
+    return 0
+  fi
+  return 1
+}
+
+fetch_packaging_file() {
+  REL_PATH="$1"
+  DEST="$2"
+  LOCAL_FILE="$(find_packaging_file "$REL_PATH" 2>/dev/null || true)"
+  if [ -n "$LOCAL_FILE" ] && [ -f "$LOCAL_FILE" ]; then
+    cp "$LOCAL_FILE" "$DEST"
+    return 0
+  fi
+  RAW_REF="main"
+  if [ "$VERSION" != "latest" ]; then
+    RAW_REF="$VERSION"
+  fi
+  http_get "https://raw.githubusercontent.com/${REPO}/${RAW_REF}/${REL_PATH}" "$DEST" 2>/dev/null
+}
+
+escape_sed_repl() {
+  printf '%s' "$1" | sed 's/[&|\\]/\\&/g'
+}
+
+install_service() {
+  BIN_PATH="$1"
+  ESCAPED_BIN="$(escape_sed_repl "$BIN_PATH")"
+  ESCAPED_HOME="$(escape_sed_repl "$HOME")"
+
+  if [ "$OS" = "linux" ]; then
+    UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    UNIT_PATH="${UNIT_DIR}/kitty-bridge.service"
+    UNIT_TEMPLATE="${TMP_DIR}/kitty-bridge.service"
+    mkdir -p "$UNIT_DIR"
+
+    if ! fetch_packaging_file "packaging/systemd/kitty-bridge.service" "$UNIT_TEMPLATE"; then
+      cat > "$UNIT_TEMPLATE" <<'EOF'
+[Unit]
+Description=Kitty Mobile Bridge Daemon
+Documentation=https://github.com/stonega/kitty-mobile
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=-%h/.config/kitty-mobile/env
+ExecStart=%h/.local/bin/kitty-bridge -qr=false
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+EOF
+    fi
+
+    sed "s|%h/.local/bin/kitty-bridge|${ESCAPED_BIN}|g" "$UNIT_TEMPLATE" > "$UNIT_PATH"
+    log "Installed systemd user unit: ${UNIT_PATH}"
+
+    if command -v systemctl >/dev/null 2>&1; then
+      if systemctl --user daemon-reload >/dev/null 2>&1 && systemctl --user enable --now kitty-bridge.service >/dev/null 2>&1; then
+        log "Enabled and started kitty-bridge.service (check with: systemctl --user status kitty-bridge.service)"
+      else
+        warn "Could not connect to systemd user bus. Enable manually in a login session:"
+        printf '  systemctl --user daemon-reload && systemctl --user enable --now kitty-bridge.service\n'
+      fi
+    else
+      warn "systemctl not found; unit written to ${UNIT_PATH} but not enabled."
+    fi
+  elif [ "$OS" = "darwin" ]; then
+    PLIST_DIR="${HOME}/Library/LaunchAgents"
+    PLIST_PATH="${PLIST_DIR}/com.kitty-mobile.bridge.plist"
+    PLIST_TEMPLATE="${TMP_DIR}/com.kitty-mobile.bridge.plist"
+    mkdir -p "$PLIST_DIR" "${HOME}/Library/Logs"
+
+    if ! fetch_packaging_file "packaging/launchd/com.kitty-mobile.bridge.plist" "$PLIST_TEMPLATE"; then
+      cat > "$PLIST_TEMPLATE" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.kitty-mobile.bridge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__KITTY_BRIDGE_BIN__</string>
+    <string>-qr=false</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>__HOME__/Library/Logs/kitty-bridge.log</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/kitty-bridge.err.log</string>
+</dict>
+</plist>
+EOF
+    fi
+
+    sed -e "s|__KITTY_BRIDGE_BIN__|${ESCAPED_BIN}|g" \
+        -e "s|__HOME__|${ESCAPED_HOME}|g" \
+        "$PLIST_TEMPLATE" > "$PLIST_PATH"
+    log "Installed launchd user agent: ${PLIST_PATH}"
+
+    if command -v launchctl >/dev/null 2>&1; then
+      UID_NUM="$(id -u)"
+      launchctl bootout "gui/${UID_NUM}" "$PLIST_PATH" >/dev/null 2>&1 || true
+      if launchctl bootstrap "gui/${UID_NUM}" "$PLIST_PATH" >/dev/null 2>&1 || launchctl load -w "$PLIST_PATH" >/dev/null 2>&1; then
+        log "Loaded com.kitty-mobile.bridge launchd agent."
+      else
+        warn "Could not load launchd agent automatically. Load it manually with:"
+        printf '  launchctl bootstrap gui/%s %s\n' "$UID_NUM" "$PLIST_PATH"
+      fi
+    fi
+  fi
+}
+
+main() {
+  detect_platform
+  TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t kitty-mobile)"
+  BUILT_BIN=""
+
+  log "Detected platform: ${OS}/${ARCH}"
+
+  if [ "$FROM_SOURCE" -eq 1 ]; then
+    build_from_source
+  else
+    if ! download_release; then
+      warn "Prebuilt release download failed for ${REPO} (${VERSION}, ${OS}/${ARCH})."
+      if command -v go >/dev/null 2>&1; then
+        log "Falling back to building from source with Go..."
+        build_from_source
+      else
+        die "Release download failed and 'go' is not installed for source fallback. Install Go or check https://github.com/${REPO}/releases."
+      fi
+    fi
+  fi
+
+  [ -n "$BUILT_BIN" ] && [ -f "$BUILT_BIN" ] || die "kitty-bridge binary was not produced."
+
+  mkdir -p "$INSTALL_DIR"
+  TARGET_BIN="${INSTALL_DIR}/kitty-bridge"
+  cp "$BUILT_BIN" "${TARGET_BIN}.tmp"
+  chmod 0755 "${TARGET_BIN}.tmp"
+  mv "${TARGET_BIN}.tmp" "$TARGET_BIN"
+  log "Installed kitty-bridge to ${TARGET_BIN}"
+
+  check_path
+  check_and_configure_kitty
+
+  if [ "$INSTALL_SERVICE" -eq 1 ]; then
+    install_service "$TARGET_BIN"
+  fi
+
+  printf '\n'
+  log "Done! Start the bridge with: ${TARGET_BIN}"
+}
+
+main

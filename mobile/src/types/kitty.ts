@@ -1,0 +1,88 @@
+export interface ForegroundProcess {
+  cmdline: string[];
+  cwd: string;
+  pid: number;
+}
+
+export interface ProgramStatus {
+  app: string;
+  id: string;
+  kind: unknown;
+  msg: string;
+  progress: unknown;
+  state: string;
+  title: string;
+}
+
+export interface KittyWindow {
+  id: number;
+  title: string;
+  cwd: string;
+  columns: number;
+  lines: number;
+  pid: number;
+  cmdline: string[];
+  foreground_processes: ForegroundProcess[];
+  program_status?: ProgramStatus[];
+  is_active: boolean;
+  is_focused: boolean;
+  is_self: boolean;
+  at_prompt: boolean;
+  in_alternate_screen: boolean;
+  needs_attention: boolean;
+  has_activity_since_last_focus: boolean;
+  last_reported_cmdline: string;
+  session_name: string;
+}
+
+export interface KittyTab {
+  id: number;
+  title: string;
+  is_active: boolean;
+  is_focused: boolean;
+  layout: string;
+  windows: KittyWindow[];
+}
+
+export interface KittyOSWindow {
+  id: number;
+  is_active: boolean;
+  is_focused: boolean;
+  tabs: KittyTab[];
+}
+
+export interface KittyInstance {
+  socket: string;
+  name: string;
+  os_windows: KittyOSWindow[];
+}
+
+export interface SessionsResponse {
+  instances: KittyInstance[];
+  timestamp: number;
+}
+
+export interface ServerConfig {
+  url: string;
+  token: string;
+}
+
+export interface SelectedWindow {
+  socket: string;
+  instanceName: string;
+  tabTitle: string;
+  window: KittyWindow;
+}
+
+export interface ScreenFrameMessage {
+  type: 'screen' | 'scrollback' | 'error' | 'pong';
+  ansi?: string;
+  cols?: number;
+  rows?: number;
+  title?: string;
+  cwd?: string;
+  status?: 'running' | 'idle';
+  program_status?: ProgramStatus[];
+  error?: string;
+  ts?: number;
+}

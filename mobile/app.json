@@ -1,0 +1,47 @@
+{
+  "expo": {
+    "name": "Kitty Mobile",
+    "slug": "kitty-mobile",
+    "scheme": "kitty-mobile",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "dark",
+    "splash": {
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#0d1117"
+    },
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.stone.kittymobile",
+      "buildNumber": "1",
+      "infoPlist": {
+        "NSCameraUsageDescription": "Allow Kitty Mobile to use the camera to scan pairing QR codes."
+      }
+    },
+    "android": {
+      "package": "com.stone.kittymobile",
+      "versionCode": 1,
+      "adaptiveIcon": {
+        "backgroundColor": "#0d1117",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Kitty Mobile to use the camera to scan pairing QR codes."
+        }
+      ]
+    ]
+  }
+}
