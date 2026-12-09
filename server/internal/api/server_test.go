@@ -43,6 +43,10 @@ type fakeKitty struct {
 	focusedIDs  []int
 	sentKeys    [][]string
 	sentTexts   []string
+	setTitles   []struct {
+		Match string
+		Title string
+	}
 }
 
 func startTestKitty(t *testing.T, dir, name string) *fakeKitty {
@@ -193,6 +197,18 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 		f.closedIDs = append(f.closedIDs, 7)
 		return map[string]any{"ok": true}
 
+	case "set-window-title":
+		match, _ := req.Payload["match"].(string)
+		title, _ := req.Payload["title"].(string)
+		if match == "id:999" {
+			return map[string]any{"ok": false, "error": "no such window"}
+		}
+		f.setTitles = append(f.setTitles, struct {
+			Match string
+			Title string
+		}{Match: match, Title: title})
+		return map[string]any{"ok": true}
+
 	default:
 		return map[string]any{"ok": false, "error": "unknown command"}
 	}
@@ -291,6 +307,32 @@ func TestAuthMiddlewareAndCORS(t *testing.T) {
 			t.Fatalf("got status %d, want 401", rr.Code)
 		}
 	})
+
+	t.Run("metrics requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/metrics", nil)
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("metrics without token: got %d, want 401", rr.Code)
+		}
+
+		req = httptest.NewRequest(http.MethodGet, "/api/metrics", nil)
+		req.Header.Set("Authorization", "Bearer super-secret-token")
+		rr = httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("metrics with token: got %d, want 200", rr.Code)
+		}
+	})
+
+	t.Run("window title requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/window/title", strings.NewReader(`{}`))
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("window title without token: got %d, want 401", rr.Code)
+		}
+	})
 }
 
 func TestHTTPEndpointsAndValidation(t *testing.T) {
@@ -329,14 +371,57 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
 		}
 		var resp struct {
-			Instances []kitty.Instance `json:"instances"`
-			Timestamp int64            `json:"timestamp"`
+			Instances       []kitty.Instance `json:"instances"`
+			Timestamp       int64            `json:"timestamp"`
+			ServerVersion   string           `json:"server_version"`
+			ActiveWSClients int64            `json:"active_ws_clients"`
 		}
 		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
 		if len(resp.Instances) != 1 || resp.Instances[0].Socket != fk.socketPath {
 			t.Fatalf("unexpected instances: %+v", resp.Instances)
+		}
+		if resp.ServerVersion != "0.2.0" {
+			t.Fatalf("got server_version %q, want %q", resp.ServerVersion, "0.2.0")
+		}
+		if resp.ActiveWSClients != 0 {
+			t.Fatalf("got active_ws_clients %d, want 0", resp.ActiveWSClients)
+		}
+		if resp.Timestamp <= 0 {
+			t.Fatalf("expected positive timestamp, got %d", resp.Timestamp)
+		}
+	})
+
+	t.Run("GET /api/metrics", func(t *testing.T) {
+		rr := doReq(http.MethodGet, "/api/metrics", nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Version           string `json:"version"`
+			UptimeSec         int64  `json:"uptime_sec"`
+			ActiveWSClients   int64  `json:"active_ws_clients"`
+			DiscoveredSockets int    `json:"discovered_sockets"`
+			Timestamp         int64  `json:"timestamp"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal metrics: %v", err)
+		}
+		if resp.Version != "0.2.0" {
+			t.Fatalf("got version %q, want %q", resp.Version, "0.2.0")
+		}
+		if resp.UptimeSec < 0 {
+			t.Fatalf("expected non-negative uptime_sec, got %d", resp.UptimeSec)
+		}
+		if resp.ActiveWSClients != 0 {
+			t.Fatalf("got active_ws_clients %d, want 0", resp.ActiveWSClients)
+		}
+		if resp.DiscoveredSockets != 1 {
+			t.Fatalf("got discovered_sockets %d, want 1", resp.DiscoveredSockets)
+		}
+		if resp.Timestamp <= 0 {
+			t.Fatalf("expected positive timestamp, got %d", resp.Timestamp)
 		}
 	})
 
@@ -475,6 +560,69 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 		})
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("invalid id: got %d, want 400", rr.Code)
+		}
+	})
+
+	t.Run("POST /api/window/title", func(t *testing.T) {
+		rr := doReq(http.MethodPost, "/api/window/title", map[string]any{
+			"socket": fk.socketPath,
+			"id":     7,
+			"title":  "backend-logs",
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal title resp: %v", err)
+		}
+		if resp["ok"] != true {
+			t.Fatalf("expected ok=true, got %+v", resp)
+		}
+		fk.mu.Lock()
+		gotTitles := append([]struct{ Match, Title string }(nil), fk.setTitles...)
+		fk.mu.Unlock()
+		if len(gotTitles) != 1 || gotTitles[0].Match != "id:7" || gotTitles[0].Title != "backend-logs" {
+			t.Fatalf("unexpected set-window-title calls: %+v", gotTitles)
+		}
+
+		// Invalid id -> 400
+		rr = doReq(http.MethodPost, "/api/window/title", map[string]any{
+			"socket": fk.socketPath,
+			"id":     0,
+			"title":  "x",
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid id 0: got %d, want 400", rr.Code)
+		}
+
+		// Disallowed socket -> 400
+		rr = doReq(http.MethodPost, "/api/window/title", map[string]any{
+			"socket": outside.socketPath,
+			"id":     7,
+			"title":  "x",
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("disallowed socket: got %d, want 400", rr.Code)
+		}
+
+		// Invalid JSON -> 400
+		badReq := httptest.NewRequest(http.MethodPost, "/api/window/title", strings.NewReader("{bad"))
+		badReq.Header.Set("Authorization", "Bearer "+tok)
+		badRR := httptest.NewRecorder()
+		srv.ServeHTTP(badRR, badReq)
+		if badRR.Code != http.StatusBadRequest {
+			t.Fatalf("invalid json: got %d, want 400", badRR.Code)
+		}
+
+		// Kitty RC error -> 502
+		rr = doReq(http.MethodPost, "/api/window/title", map[string]any{
+			"socket": fk.socketPath,
+			"id":     999,
+			"title":  "missing",
+		})
+		if rr.Code != http.StatusBadGateway {
+			t.Fatalf("kitty error: got %d, want 502", rr.Code)
 		}
 	})
 }
@@ -624,4 +772,110 @@ func TestWebSocketDeadConnectionClosesOnMissedPong(t *testing.T) {
 			return
 		}
 	}
+}
+
+func TestActiveWSClientsCounter(t *testing.T) {
+	dir := testTempDir(t)
+	fk := startTestKitty(t, dir, "kitty-count")
+
+	const tok = "count-secret"
+	srv := NewServer(Config{
+		Token:        tok,
+		SocketGlob:   filepath.Join(dir, "kitty-*"),
+		Version:      "0.2.0",
+		PingInterval: 100 * time.Millisecond,
+		PongWait:     500 * time.Millisecond,
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	getMetricsCount := func() int64 {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/metrics", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET /api/metrics: %v", err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET /api/metrics status %d", resp.StatusCode)
+		}
+		var body struct {
+			ActiveWSClients int64 `json:"active_ws_clients"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode metrics: %v", err)
+		}
+		return body.ActiveWSClients
+	}
+
+	getSessionsCount := func() int64 {
+		t.Helper()
+		req, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/sessions", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("GET /api/sessions: %v", err)
+		}
+		defer resp.Body.Close()
+		var body struct {
+			ActiveWSClients int64 `json:"active_ws_clients"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+			t.Fatalf("decode sessions: %v", err)
+		}
+		return body.ActiveWSClients
+	}
+
+	waitForCount := func(want int64) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if getMetricsCount() == want && getSessionsCount() == want {
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatalf("timed out waiting for active_ws_clients=%d (metrics=%d, sessions=%d)", want, getMetricsCount(), getSessionsCount())
+	}
+
+	if got := getMetricsCount(); got != 0 {
+		t.Fatalf("initial active_ws_clients = %d, want 0", got)
+	}
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + fmt.Sprintf(
+		"/ws/window?socket=%s&id=7&token=%s",
+		url.QueryEscape(fk.socketPath),
+		url.QueryEscape(tok),
+	)
+
+	conn1, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial conn1: %v", err)
+	}
+	defer conn1.Close()
+	_ = conn1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var frame wsScreenMsg
+	if err := conn1.ReadJSON(&frame); err != nil {
+		t.Fatalf("conn1 read initial screen: %v", err)
+	}
+	waitForCount(1)
+
+	conn2, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("dial conn2: %v", err)
+	}
+	defer conn2.Close()
+	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if err := conn2.ReadJSON(&frame); err != nil {
+		t.Fatalf("conn2 read initial screen: %v", err)
+	}
+	waitForCount(2)
+
+	_ = conn1.Close()
+	waitForCount(1)
+
+	_ = conn2.Close()
+	waitForCount(0)
 }

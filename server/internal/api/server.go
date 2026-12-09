@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -31,9 +32,11 @@ type Config struct {
 }
 
 type Server struct {
-	cfg      Config
-	upgrader websocket.Upgrader
-	mux      *http.ServeMux
+	cfg             Config
+	upgrader        websocket.Upgrader
+	mux             *http.ServeMux
+	startedAt       time.Time
+	activeWSClients atomic.Int64
 }
 
 func NewServer(cfg Config) *Server {
@@ -41,7 +44,7 @@ func NewServer(cfg Config) *Server {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.1.0"
+		cfg.Version = "0.2.0"
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = defaultWSPingInterval
@@ -58,7 +61,8 @@ func NewServer(cfg Config) *Server {
 				return true
 			},
 		},
-		mux: http.NewServeMux(),
+		mux:       http.NewServeMux(),
+		startedAt: time.Now(),
 	}
 	s.registerRoutes()
 	return s
@@ -78,11 +82,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/metrics", s.withAuth(s.handleMetrics))
 	s.mux.HandleFunc("GET /api/sessions", s.withAuth(s.handleListSessions))
 	s.mux.HandleFunc("GET /api/window/text", s.withAuth(s.handleGetWindowText))
 	s.mux.HandleFunc("POST /api/window/text", s.withAuth(s.handleSendText))
 	s.mux.HandleFunc("POST /api/window/key", s.withAuth(s.handleSendKey))
 	s.mux.HandleFunc("POST /api/window/focus", s.withAuth(s.handleFocusWindow))
+	s.mux.HandleFunc("POST /api/window/title", s.withAuth(s.handleSetWindowTitle))
 	s.mux.HandleFunc("POST /api/window/launch", s.withAuth(s.handleLaunchWindow))
 	s.mux.HandleFunc("POST /api/window/close", s.withAuth(s.handleCloseWindow))
 	s.mux.HandleFunc("GET /ws/window", s.withAuth(s.handleWindowWS))
@@ -126,6 +132,21 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	sockets, err := kitty.DiscoverSockets(s.cfg.SocketGlob)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":            s.cfg.Version,
+		"uptime_sec":         int64(time.Since(s.startedAt).Seconds()),
+		"active_ws_clients":  s.activeWSClients.Load(),
+		"discovered_sockets": len(sockets),
+		"timestamp":          time.Now().UnixMilli(),
+	})
+}
+
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
@@ -136,8 +157,10 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"instances": instances,
-		"timestamp": time.Now().UnixMilli(),
+		"instances":         instances,
+		"timestamp":         time.Now().UnixMilli(),
+		"server_version":    s.cfg.Version,
+		"active_ws_clients": s.activeWSClients.Load(),
 	})
 }
 
@@ -271,6 +294,32 @@ func (s *Server) handleFocusWindow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+type setWindowTitleRequest struct {
+	Socket string `json:"socket"`
+	ID     int    `json:"id"`
+	Title  string `json:"title"`
+}
+
+func (s *Server) handleSetWindowTitle(w http.ResponseWriter, r *http.Request) {
+	var req setWindowTitleRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := kitty.SetWindowTitle(ctx, req.Socket, req.ID, req.Title); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 type launchWindowRequest struct {
 	Socket string `json:"socket"`
 	Cwd    string `json:"cwd,omitempty"`
@@ -394,6 +443,8 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.Close()
+	s.activeWSClients.Add(1)
+	defer s.activeWSClients.Add(-1)
 
 	var writeMu sync.Mutex
 	writeWS := func(v any) error {

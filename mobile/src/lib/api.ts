@@ -98,6 +98,45 @@ export async function closeWindow(
   return res.json();
 }
 
+export async function focusWindow(
+  cfg: ServerConfig,
+  socket: string,
+  id: number
+): Promise<void> {
+  const base = normalizeBaseUrl(cfg.url);
+  const res = await fetch(`${base}/api/window/focus`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ socket, id }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to focus window'));
+  }
+}
+
+export async function setWindowTitle(
+  cfg: ServerConfig,
+  socket: string,
+  id: number,
+  title: string
+): Promise<void> {
+  const base = normalizeBaseUrl(cfg.url);
+  const res = await fetch(`${base}/api/window/title`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ socket, id, title }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to rename window'));
+  }
+}
+
 export function buildWindowWsUrl(cfg: ServerConfig, socket: string, windowId: number): string {
   const base = normalizeBaseUrl(cfg.url);
   const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');

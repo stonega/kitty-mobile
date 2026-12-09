@@ -404,3 +404,13 @@ func CloseWindow(ctx context.Context, socketPath string, windowID int) error {
 	_, err := SendCommand(ctx, socketPath, "close-window", payload)
 	return err
 }
+
+// SetWindowTitle sets the title of a Kitty window by ID.
+func SetWindowTitle(ctx context.Context, socketPath string, windowID int, title string) error {
+	payload := map[string]any{
+		"match": fmt.Sprintf("id:%d", windowID),
+		"title": title,
+	}
+	_, err := SendCommand(ctx, socketPath, "set-window-title", payload)
+	return err
+}

@@ -1,0 +1,191 @@
+import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
+
+export interface PromptTemplate {
+  id: string;
+  label: string;
+  prompt: string;
+  builtIn?: boolean;
+}
+
+export interface CommandHistoryEntry {
+  text: string;
+  ts: number;
+}
+
+export const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
+  {
+    id: 'builtin-continue',
+    label: 'Continue',
+    prompt: 'continue',
+    builtIn: true,
+  },
+  {
+    id: 'builtin-run-tests',
+    label: 'Run tests & fix',
+    prompt: 'run tests and fix failures',
+    builtIn: true,
+  },
+  {
+    id: 'builtin-git-status',
+    label: 'Git status & diff',
+    prompt: 'check git status & diff',
+    builtIn: true,
+  },
+  {
+    id: 'builtin-summarize',
+    label: 'Summarize changes',
+    prompt: 'summarize your changes',
+    builtIn: true,
+  },
+  {
+    id: 'builtin-fix-lint',
+    label: 'Fix lint & types',
+    prompt: 'fix lint and type errors',
+    builtIn: true,
+  },
+];
+
+const KEY_CUSTOM_TEMPLATES = 'kitty_mobile_prompt_templates';
+const KEY_COMMAND_HISTORY = 'kitty_mobile_command_history';
+const MAX_HISTORY_ENTRIES = 40;
+
+async function setItem(key: string, value: string): Promise<void> {
+  try {
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(key, value);
+      }
+      return;
+    }
+    await SecureStore.setItemAsync(key, value);
+  } catch {
+    // ignore storage write failures
+  }
+}
+
+async function getItem(key: string): Promise<string | null> {
+  try {
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        return window.localStorage.getItem(key);
+      }
+      return null;
+    }
+    return await SecureStore.getItemAsync(key);
+  } catch {
+    return null;
+  }
+}
+
+async function deleteItem(key: string): Promise<void> {
+  try {
+    if (Platform.OS === 'web') {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(key);
+      }
+      return;
+    }
+    await SecureStore.deleteItemAsync(key);
+  } catch {
+    // ignore storage delete failures
+  }
+}
+
+export async function loadCustomTemplates(): Promise<PromptTemplate[]> {
+  const raw = await getItem(KEY_CUSTOM_TEMPLATES);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is PromptTemplate =>
+        item &&
+        typeof item === 'object' &&
+        typeof item.id === 'string' &&
+        typeof item.label === 'string' &&
+        typeof item.prompt === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCustomTemplates(templates: PromptTemplate[]): Promise<void> {
+  const clean = templates
+    .filter((t) => !t.builtIn)
+    .map((t) => ({ id: t.id, label: t.label, prompt: t.prompt }));
+  await setItem(KEY_CUSTOM_TEMPLATES, JSON.stringify(clean));
+}
+
+export async function addCustomTemplate(
+  label: string,
+  prompt: string
+): Promise<PromptTemplate[]> {
+  const trimmedPrompt = prompt.trim();
+  if (!trimmedPrompt) {
+    return loadCustomTemplates();
+  }
+  const trimmedLabel =
+    label.trim() ||
+    (trimmedPrompt.length > 28 ? `${trimmedPrompt.slice(0, 28)}…` : trimmedPrompt);
+
+  const existing = await loadCustomTemplates();
+  const next: PromptTemplate[] = [
+    {
+      id: `custom-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label: trimmedLabel,
+      prompt: trimmedPrompt,
+    },
+    ...existing,
+  ];
+  await saveCustomTemplates(next);
+  return next;
+}
+
+export async function deleteCustomTemplate(id: string): Promise<PromptTemplate[]> {
+  const existing = await loadCustomTemplates();
+  const next = existing.filter((t) => t.id !== id);
+  await saveCustomTemplates(next);
+  return next;
+}
+
+export async function loadCommandHistory(): Promise<CommandHistoryEntry[]> {
+  const raw = await getItem(KEY_COMMAND_HISTORY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is CommandHistoryEntry =>
+          item &&
+          typeof item === 'object' &&
+          typeof item.text === 'string' &&
+          item.text.trim().length > 0 &&
+          typeof item.ts === 'number'
+      )
+      .slice(0, MAX_HISTORY_ENTRIES);
+  } catch {
+    return [];
+  }
+}
+
+export async function recordCommandHistory(text: string): Promise<CommandHistoryEntry[]> {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return loadCommandHistory();
+  }
+  const existing = await loadCommandHistory();
+  const deduped = existing.filter((entry) => entry.text !== trimmed);
+  const next: CommandHistoryEntry[] = [
+    { text: trimmed, ts: Date.now() },
+    ...deduped,
+  ].slice(0, MAX_HISTORY_ENTRIES);
+  await setItem(KEY_COMMAND_HISTORY, JSON.stringify(next));
+  return next;
+}
+
+export async function clearCommandHistory(): Promise<void> {
+  await deleteItem(KEY_COMMAND_HISTORY);
+}

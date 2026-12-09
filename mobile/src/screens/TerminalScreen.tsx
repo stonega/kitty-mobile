@@ -1,17 +1,26 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
   KeyboardAvoidingView,
+  Modal,
   Platform,
+  Pressable,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { buildWindowWsUrl, formatCwd } from '../lib/api';
+import { recordCommandHistory } from '../lib/promptStore';
 import { TerminalView } from '../components/TerminalView';
 import { ShortcutBar } from '../components/ShortcutBar';
 import { PromptInputBar } from '../components/PromptInputBar';
+import { PromptTemplatesSheet } from '../components/PromptTemplatesSheet';
+import { HistorySheet } from '../components/HistorySheet';
+import { PlainTextReader } from '../components/PlainTextReader';
 import type { ScreenFrameMessage, SelectedWindow, ServerConfig } from '../types/kitty';
 
 interface TerminalScreenProps {
@@ -24,6 +33,8 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollbackModeRef = useRef(false);
+  const connectedRef = useRef(false);
+  const prevStatusRef = useRef<'running' | 'idle'>('idle');
 
   const [connected, setConnected] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
@@ -35,7 +46,16 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
   const [status, setStatus] = useState<'running' | 'idle'>('idle');
   const [fontSize, setFontSize] = useState(10);
   const [scrollbackMode, setScrollbackMode] = useState(false);
+  const [readerMode, setReaderMode] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [agentFinishedBanner, setAgentFinishedBanner] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameValue, setRenameValue] = useState('');
+  const [renaming, setRenaming] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
 
   useEffect(() => {
     scrollbackModeRef.current = scrollbackMode;
@@ -55,6 +75,7 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
     wsRef.current = ws;
 
     ws.onopen = () => {
+      connectedRef.current = true;
       setConnected(true);
       setReconnecting(false);
       setErrorMsg(null);
@@ -71,7 +92,17 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
           }
           if (msg.title) setTitle(msg.title);
           if (msg.cwd) setCwd(msg.cwd);
-          if (msg.status) setStatus(msg.status);
+          if (msg.status) {
+            const prevStatus = prevStatusRef.current;
+            if (connectedRef.current && prevStatus === 'running' && msg.status === 'idle') {
+              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+              setAgentFinishedBanner(true);
+            } else if (msg.status === 'running') {
+              setAgentFinishedBanner(false);
+            }
+            prevStatusRef.current = msg.status;
+            setStatus(msg.status);
+          }
         } else if (msg.type === 'scrollback') {
           if (typeof msg.ansi === 'string') setAnsi(msg.ansi);
           if (msg.cols) setCols(msg.cols);
@@ -89,6 +120,8 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
     };
 
     ws.onclose = () => {
+      connectedRef.current = false;
+      prevStatusRef.current = 'idle';
       setConnected(false);
       setReconnecting(false);
       if (wsRef.current === ws) {
@@ -106,6 +139,7 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
   useEffect(() => {
     connect();
     return () => {
+      connectedRef.current = false;
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       const ws = wsRef.current;
       wsRef.current = null;
@@ -122,7 +156,11 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
   const handleSendText = useCallback(
     (text: string, submit: boolean) => {
       setScrollbackMode(false);
+      setAgentFinishedBanner(false);
       sendWS({ type: 'send_text', text, submit });
+      if (submit && text.trim().length > 0) {
+        recordCommandHistory(text).catch(() => {});
+      }
     },
     [sendWS]
   );
@@ -130,6 +168,7 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
   const handleSendKey = useCallback(
     (key: string) => {
       setScrollbackMode(false);
+      setAgentFinishedBanner(false);
       sendWS({ type: 'send_key', keys: [key] });
     },
     [sendWS]
@@ -144,6 +183,51 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
     }
   };
 
+  const openRenameModal = () => {
+    setRenameValue(title || '');
+    setRenameError(null);
+    setRenameOpen(true);
+  };
+
+  const handleSaveRename = async () => {
+    const trimmed = renameValue.trim();
+    if (!trimmed || renaming) return;
+    setRenaming(true);
+    setRenameError(null);
+    try {
+      const base = config.url.trim().replace(/\/+$/, '');
+      const res = await fetch(`${base}/api/window/title`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${config.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          socket: selected.socket,
+          id: selected.window.id,
+          title: trimmed,
+        }),
+      });
+      if (!res.ok) {
+        let message = `Failed to rename (HTTP ${res.status})`;
+        try {
+          const data = (await res.json()) as { error?: string };
+          if (data?.error) message = data.error;
+        } catch {
+          // ignore parse error
+        }
+        throw new Error(message);
+      }
+      setTitle(trimmed);
+      setRenameOpen(false);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    } catch (err) {
+      setRenameError(err instanceof Error ? err.message : 'Rename failed');
+    } finally {
+      setRenaming(false);
+    }
+  };
+
   const statusLabel = !connected ? 'OFFLINE' : status === 'running' ? 'LIVE' : 'IDLE';
 
   return (
@@ -153,76 +237,124 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
       keyboardVerticalOffset={Platform.OS === 'ios' ? 48 : 0}
     >
       <View style={styles.header}>
-        <TouchableOpacity onPress={onBack} style={styles.backBtn}>
-          <Ionicons name="chevron-back" size={22} color="#e6edf3" />
-        </TouchableOpacity>
+        <View style={styles.headerTopRow}>
+          <TouchableOpacity onPress={onBack} style={styles.backBtn}>
+            <Ionicons name="chevron-back" size={22} color="#e6edf3" />
+          </TouchableOpacity>
 
-        <View style={styles.titleBlock}>
-          <View style={styles.titleRow}>
-            <View
-              style={[
-                styles.statusPill,
-                !connected
-                  ? styles.pillOffline
-                  : status === 'running'
-                    ? styles.pillLive
-                    : styles.pillIdle,
-              ]}
-            >
+          <TouchableOpacity
+            activeOpacity={0.7}
+            onPress={openRenameModal}
+            style={styles.titleBlock}
+            accessibilityLabel="Rename window"
+          >
+            <View style={styles.titleRow}>
               <View
                 style={[
-                  styles.dot,
+                  styles.statusPill,
                   !connected
-                    ? styles.dotDisconnected
+                    ? styles.pillOffline
                     : status === 'running'
-                      ? styles.dotRunning
-                      : styles.dotIdle,
-                ]}
-              />
-              <Text
-                style={[
-                  styles.statusPillText,
-                  !connected
-                    ? styles.pillTextOffline
-                    : status === 'running'
-                      ? styles.pillTextLive
-                      : styles.pillTextIdle,
+                      ? styles.pillLive
+                      : styles.pillIdle,
                 ]}
               >
-                {statusLabel}
+                <View
+                  style={[
+                    styles.dot,
+                    !connected
+                      ? styles.dotDisconnected
+                      : status === 'running'
+                        ? styles.dotRunning
+                        : styles.dotIdle,
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.statusPillText,
+                    !connected
+                      ? styles.pillTextOffline
+                      : status === 'running'
+                        ? styles.pillTextLive
+                        : styles.pillTextIdle,
+                  ]}
+                >
+                  {statusLabel}
+                </Text>
+              </View>
+              <Text style={styles.title} numberOfLines={1}>
+                {title || `Window #${selected.window.id}`}
               </Text>
+              <Ionicons name="pencil-outline" size={12} color="#6e7681" />
             </View>
-            <Text style={styles.title} numberOfLines={1}>
-              {title || `Window #${selected.window.id}`}
+            <Text style={styles.subtitle} numberOfLines={1}>
+              {formatCwd(cwd)} · {cols}×{rows}
             </Text>
+          </TouchableOpacity>
+
+          <View style={styles.controls}>
+            <TouchableOpacity
+              onPress={() => setFontSize((s) => Math.max(7, s - 1))}
+              style={styles.ctrlBtn}
+            >
+              <Text style={styles.ctrlText}>A-</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => setFontSize((s) => Math.min(18, s + 1))}
+              style={styles.ctrlBtn}
+            >
+              <Text style={styles.ctrlText}>A+</Text>
+            </TouchableOpacity>
           </View>
-          <Text style={styles.subtitle} numberOfLines={1}>
-            {formatCwd(cwd)} · {cols}×{rows}
-          </Text>
         </View>
 
-        <View style={styles.controls}>
+        <View style={styles.headerToolsRow}>
           <TouchableOpacity
-            onPress={() => setFontSize((s) => Math.max(7, s - 1))}
-            style={styles.ctrlBtn}
+            activeOpacity={0.75}
+            onPress={() => setTemplatesOpen(true)}
+            style={styles.toolBtn}
           >
-            <Text style={styles.ctrlText}>A-</Text>
+            <Ionicons name="flash-outline" size={14} color="#c9d1d9" />
+            <Text style={styles.toolBtnText}>Templates</Text>
           </TouchableOpacity>
+
           <TouchableOpacity
-            onPress={() => setFontSize((s) => Math.min(18, s + 1))}
-            style={styles.ctrlBtn}
+            activeOpacity={0.75}
+            onPress={() => setHistoryOpen(true)}
+            style={styles.toolBtn}
           >
-            <Text style={styles.ctrlText}>A+</Text>
+            <Ionicons name="list-outline" size={14} color="#c9d1d9" />
+            <Text style={styles.toolBtnText}>History</Text>
           </TouchableOpacity>
+
           <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => setReaderMode((v) => !v)}
+            style={[styles.toolBtn, readerMode && styles.toolBtnActive]}
+          >
+            <Ionicons
+              name="document-text-outline"
+              size={14}
+              color={readerMode ? '#79c0ff' : '#c9d1d9'}
+            />
+            <Text style={[styles.toolBtnText, readerMode && styles.toolBtnTextActive]}>
+              Reader
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            activeOpacity={0.75}
             onPress={toggleScrollback}
-            style={[styles.ctrlBtn, scrollbackMode && styles.ctrlBtnActive]}
+            style={[styles.toolBtn, scrollbackMode && styles.toolBtnActive]}
           >
             <Ionicons
               name="time-outline"
-              size={16}
+              size={14}
               color={scrollbackMode ? '#79c0ff' : '#c9d1d9'}
             />
+            <Text style={[styles.toolBtnText, scrollbackMode && styles.toolBtnTextActive]}>
+              Scrollback
+            </Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -247,6 +379,25 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
         </View>
       )}
 
+      {agentFinishedBanner && (
+        <View style={styles.idleAlertBanner}>
+          <View style={styles.idleAlertLeft}>
+            <Ionicons name="checkmark-circle" size={16} color="#3fb950" />
+            <Text style={styles.idleAlertText}>
+              Agent finished — waiting for input
+            </Text>
+          </View>
+          <TouchableOpacity
+            onPress={() => setAgentFinishedBanner(false)}
+            hitSlop={8}
+            style={styles.idleAlertDismiss}
+            accessibilityLabel="Dismiss notification"
+          >
+            <Ionicons name="close" size={15} color="#8b949e" />
+          </TouchableOpacity>
+        </View>
+      )}
+
       {scrollbackMode && (
         <TouchableOpacity onPress={toggleScrollback} style={styles.scrollbackBanner}>
           <Text style={styles.scrollbackText}>
@@ -255,16 +406,94 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
         </TouchableOpacity>
       )}
 
-      <TerminalView
-        ansi={ansi}
-        cols={cols}
-        rows={rows}
-        fontSize={fontSize}
-        scrollToBottom={scrollbackMode}
-      />
+      {readerMode ? (
+        <PlainTextReader
+          ansi={ansi}
+          fontSize={fontSize}
+          onClose={() => setReaderMode(false)}
+        />
+      ) : (
+        <TerminalView
+          ansi={ansi}
+          cols={cols}
+          rows={rows}
+          fontSize={fontSize}
+          scrollToBottom={scrollbackMode}
+        />
+      )}
 
       <ShortcutBar onSendKey={handleSendKey} onSendText={handleSendText} />
       <PromptInputBar onSend={handleSendText} disabled={!connected} />
+
+      <PromptTemplatesSheet
+        visible={templatesOpen}
+        onClose={() => setTemplatesOpen(false)}
+        onSendTemplate={handleSendText}
+        disabled={!connected}
+      />
+
+      <HistorySheet
+        visible={historyOpen}
+        onClose={() => setHistoryOpen(false)}
+        onSelectCommand={handleSendText}
+        disabled={!connected}
+      />
+
+      <Modal
+        visible={renameOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setRenameOpen(false)}
+      >
+        <KeyboardAvoidingView
+          style={styles.modalOverlay}
+          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        >
+          <Pressable
+            style={styles.modalBackdrop}
+            onPress={() => !renaming && setRenameOpen(false)}
+          />
+          <View style={styles.renameCard}>
+            <Text style={styles.renameTitle}>Rename Window</Text>
+            <TextInput
+              value={renameValue}
+              onChangeText={setRenameValue}
+              placeholder="Enter window title..."
+              placeholderTextColor="#6e7681"
+              style={styles.renameInput}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={handleSaveRename}
+              maxLength={120}
+              editable={!renaming}
+            />
+            {renameError && <Text style={styles.renameError}>{renameError}</Text>}
+            <View style={styles.renameActions}>
+              <TouchableOpacity
+                onPress={() => setRenameOpen(false)}
+                disabled={renaming}
+                style={styles.renameCancelBtn}
+              >
+                <Text style={styles.renameCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleSaveRename}
+                disabled={!renameValue.trim() || renaming}
+                style={[
+                  styles.renameSaveBtn,
+                  (!renameValue.trim() || renaming) && styles.renameSaveBtnDisabled,
+                ]}
+              >
+                {renaming ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <Text style={styles.renameSaveText}>Save</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </KeyboardAvoidingView>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }
@@ -275,14 +504,49 @@ const styles = StyleSheet.create({
     backgroundColor: '#0d1117',
   },
   header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 8,
-    paddingVertical: 8,
     backgroundColor: '#161b22',
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#30363d',
+    paddingHorizontal: 8,
+    paddingTop: 8,
+    paddingBottom: 6,
     gap: 6,
+  },
+  headerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  headerToolsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 2,
+  },
+  toolBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    height: 28,
+    borderRadius: 6,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    paddingHorizontal: 6,
+  },
+  toolBtnActive: {
+    backgroundColor: '#1f6feb22',
+    borderColor: '#388bfd',
+  },
+  toolBtnText: {
+    color: '#c9d1d9',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  toolBtnTextActive: {
+    color: '#79c0ff',
   },
   backBtn: {
     width: 34,
@@ -352,7 +616,7 @@ const styles = StyleSheet.create({
     color: '#e6edf3',
     fontSize: 14,
     fontWeight: '600',
-    flex: 1,
+    flexShrink: 1,
   },
   subtitle: {
     color: '#8b949e',
@@ -371,11 +635,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#21262d',
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  ctrlBtnActive: {
-    backgroundColor: '#1f6feb22',
-    borderWidth: 1,
-    borderColor: '#388bfd',
   },
   ctrlText: {
     color: '#c9d1d9',
@@ -417,6 +676,31 @@ const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: '600',
   },
+  idleAlertBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#23863626',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#3fb95055',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    gap: 8,
+  },
+  idleAlertLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    flex: 1,
+  },
+  idleAlertText: {
+    color: '#3fb950',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  idleAlertDismiss: {
+    padding: 2,
+  },
   scrollbackBanner: {
     backgroundColor: '#1f6feb33',
     paddingHorizontal: 12,
@@ -427,5 +711,75 @@ const styles = StyleSheet.create({
     color: '#79c0ff',
     fontSize: 12,
     fontWeight: '600',
+  },
+  modalOverlay: {
+    flex: 1,
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+  },
+  modalBackdrop: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(1, 4, 9, 0.75)',
+  },
+  renameCard: {
+    backgroundColor: '#161b22',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#30363d',
+    padding: 16,
+    gap: 12,
+  },
+  renameTitle: {
+    color: '#e6edf3',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+  renameInput: {
+    backgroundColor: '#0d1117',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    borderRadius: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    color: '#e6edf3',
+    fontSize: 14,
+  },
+  renameError: {
+    color: '#ff7b72',
+    fontSize: 12,
+  },
+  renameActions: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 8,
+  },
+  renameCancelBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  renameCancelText: {
+    color: '#c9d1d9',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  renameSaveBtn: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#238636',
+    minWidth: 68,
+    alignItems: 'center',
+  },
+  renameSaveBtnDisabled: {
+    opacity: 0.45,
+  },
+  renameSaveText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
   },
 });

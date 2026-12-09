@@ -67,6 +67,13 @@ export interface ServerConfig {
   token: string;
 }
 
+export interface ServerProfile {
+  id: string;
+  name: string;
+  url: string;
+  token: string;
+}
+
 export interface SelectedWindow {
   socket: string;
   instanceName: string;

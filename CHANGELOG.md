@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-09
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **Rename Window Title (`POST /api/window/title`)**: Authenticated endpoint accepting `{socket, id, title}` to rename any allowlisted Kitty window via Kitty's native `set-window-title` remote-control RPC.
+- **Server Metrics (`GET /api/metrics`)**: Authenticated observability endpoint returning `{version, uptime_sec, active_ws_clients, discovered_sockets, timestamp}` with atomic active WebSocket client tracking.
+- **Enhanced Sessions Metadata (`GET /api/sessions`)**: Added top-level `server_version` and `active_ws_clients` fields while preserving 100% backwards compatibility with the existing `instances` schema.
+
+#### Mobile App (`mobile/`)
+- **Multi-Server Profiles & Quick Switcher**: Manage multiple `kitty-bridge` hosts in Settings (with QR scan support) and switch active servers directly from the Sessions header, with automatic migration from v0.1.0 single-server credentials.
+- **Session Search & Filter Chips**: Search open sessions by window title, working directory, or process name, and filter with `All` / `AI` / `Running` chips.
+- **Close Window & Focus on Desktop**: Quick session card actions to focus a Kitty window on your desktop (`POST /api/window/focus`) or close a window (`POST /api/window/close` with confirmation).
+- **Rename Kitty Window Title**: Rename window titles directly from session cards or by tapping the title in the terminal header (`POST /api/window/title`).
+- **Custom Launch Dialog**: Tapping `+` on a Kitty instance opens a modal to launch a new `tab` or `window` with an optional custom title and working directory (`cwd`).
+- **Quick AI Coding Prompt Templates / Macros**: Modal sheet with built-in AI coding prompts (`continue`, `run tests and fix failures`, `check git status & diff`, `summarize your changes`, `fix lint and type errors`) plus persistent custom templates.
+- **Persistent Command History Recall**: Modal sheet storing up to 40 deduplicated recent commands/prompts with one-tap resend and clear controls.
+- **Plain-Text ANSI-Stripped Reader & Share/Copy Mode**: Toggleable reader view that strips ANSI escape sequences into selectable monospaced text with one-tap share/copy.
+- **Agent Completion Alert**: Detects `running` -> `idle` transitions while connected and triggers a haptic notification plus a dismissible completion banner.
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Modal,
   ScrollView,
   StyleSheet,
@@ -12,21 +13,94 @@ import {
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
 import { checkHealth, fetchSessions } from '../lib/api';
-import type { ServerConfig } from '../types/kitty';
+import type { ServerProfile } from '../types/kitty';
 
 interface SettingsScreenProps {
-  initialConfig: ServerConfig | null;
-  onSave: (config: ServerConfig) => Promise<void>;
+  profiles: ServerProfile[];
+  activeProfileId: string | null;
+  onSaveProfiles: (profiles: ServerProfile[], activeId: string | null) => Promise<void>;
   onBack: () => void;
 }
 
-export function SettingsScreen({ initialConfig, onSave, onBack }: SettingsScreenProps) {
-  const [url, setUrl] = useState(initialConfig?.url ?? '');
-  const [token, setToken] = useState(initialConfig?.token ?? '');
+function generateProfileId(): string {
+  return `profile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function deriveNameFromUrl(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.hostname || 'Default';
+  } catch {
+    return 'Default';
+  }
+}
+
+export function SettingsScreen({
+  profiles,
+  activeProfileId,
+  onSaveProfiles,
+  onBack,
+}: SettingsScreenProps) {
+  const initialActive =
+    profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
+
+  const [editingId, setEditingId] = useState<string | null>(initialActive?.id ?? null);
+  const [name, setName] = useState(initialActive?.name ?? '');
+  const [url, setUrl] = useState(initialActive?.url ?? '');
+  const [token, setToken] = useState(initialActive?.token ?? '');
   const [testing, setTesting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
+
+  const startNewProfile = () => {
+    setEditingId(null);
+    setName('');
+    setUrl('');
+    setToken('');
+    setStatusMsg(null);
+  };
+
+  const startEditProfile = (profile: ServerProfile) => {
+    setEditingId(profile.id);
+    setName(profile.name);
+    setUrl(profile.url);
+    setToken(profile.token);
+    setStatusMsg(null);
+  };
+
+  const handleSelectProfile = async (profile: ServerProfile) => {
+    await onSaveProfiles(profiles, profile.id);
+    setStatusMsg({ ok: true, text: `已切换到「${profile.name}」` });
+  };
+
+  const handleDeleteProfile = (profile: ServerProfile) => {
+    Alert.alert('删除服务器', `确定要删除「${profile.name}」吗？`, [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '删除',
+        style: 'destructive',
+        onPress: async () => {
+          const remaining = profiles.filter((p) => p.id !== profile.id);
+          const nextActiveId =
+            activeProfileId === profile.id ? remaining[0]?.id ?? null : activeProfileId;
+          await onSaveProfiles(remaining, nextActiveId);
+          if (editingId === profile.id) {
+            const fallback = remaining.find((p) => p.id === nextActiveId) ?? null;
+            if (fallback) {
+              setEditingId(fallback.id);
+              setName(fallback.name);
+              setUrl(fallback.url);
+              setToken(fallback.token);
+            } else {
+              startNewProfile();
+            }
+          }
+          setStatusMsg({ ok: true, text: `已删除「${profile.name}」` });
+        },
+      },
+    ]);
+  };
 
   const handleOpenScanner = async () => {
     if (!permission?.granted) {
@@ -44,6 +118,13 @@ export function SettingsScreen({ initialConfig, onSave, onBack }: SettingsScreen
       const parsed = JSON.parse(data);
       if (parsed.url && typeof parsed.url === 'string') {
         setUrl(parsed.url);
+        if (!name.trim()) {
+          const suggested =
+            (typeof parsed.name === 'string' && parsed.name.trim()) ||
+            (typeof parsed.host === 'string' && parsed.host.trim()) ||
+            deriveNameFromUrl(parsed.url);
+          setName(suggested);
+        }
       }
       if (parsed.token && typeof parsed.token === 'string') {
         setToken(parsed.token);
@@ -57,8 +138,10 @@ export function SettingsScreen({ initialConfig, onSave, onBack }: SettingsScreen
   };
 
   const handleTestAndSave = async () => {
-    const trimmedUrl = url.trim();
+    const trimmedUrl = url.trim().replace(/\/+$/, '');
     const trimmedToken = token.trim();
+    const trimmedName = name.trim() || deriveNameFromUrl(trimmedUrl);
+
     if (!trimmedUrl) {
       setStatusMsg({ ok: false, text: '请先填写服务器地址' });
       return;
@@ -68,7 +151,33 @@ export function SettingsScreen({ initialConfig, onSave, onBack }: SettingsScreen
     try {
       await checkHealth(trimmedUrl);
       const sessions = await fetchSessions({ url: trimmedUrl, token: trimmedToken });
-      await onSave({ url: trimmedUrl, token: trimmedToken });
+
+      let nextProfiles: ServerProfile[];
+      let nextActiveId: string;
+
+      if (editingId && profiles.some((p) => p.id === editingId)) {
+        nextActiveId = editingId;
+        nextProfiles = profiles.map((p) =>
+          p.id === editingId
+            ? { ...p, name: trimmedName, url: trimmedUrl, token: trimmedToken }
+            : p
+        );
+      } else {
+        const newProfile: ServerProfile = {
+          id: generateProfileId(),
+          name: trimmedName,
+          url: trimmedUrl,
+          token: trimmedToken,
+        };
+        nextActiveId = newProfile.id;
+        nextProfiles = [...profiles, newProfile];
+        setEditingId(newProfile.id);
+      }
+
+      await onSaveProfiles(nextProfiles, nextActiveId);
+      setName(trimmedName);
+      setUrl(trimmedUrl);
+      setToken(trimmedToken);
       setStatusMsg({
         ok: true,
         text: `连接成功！发现 ${sessions.instances.length} 个 Kitty 实例`,
@@ -95,66 +204,166 @@ export function SettingsScreen({ initialConfig, onSave, onBack }: SettingsScreen
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        <TouchableOpacity onPress={handleOpenScanner} style={styles.qrBtn}>
-          <Ionicons name="qr-code-outline" size={22} color="#79c0ff" />
-          <Text style={styles.qrBtnText}>扫描 kitty-bridge 配对二维码</Text>
-        </TouchableOpacity>
+        {profiles.length > 0 && (
+          <View style={styles.profilesSection}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>已保存的服务器 ({profiles.length})</Text>
+              <TouchableOpacity onPress={startNewProfile} style={styles.addProfileBtn}>
+                <Ionicons name="add" size={16} color="#79c0ff" />
+                <Text style={styles.addProfileBtnText}>新增</Text>
+              </TouchableOpacity>
+            </View>
 
-        <View style={styles.field}>
-          <Text style={styles.label}>服务器地址 (URL)</Text>
-          <TextInput
-            value={url}
-            onChangeText={setUrl}
-            placeholder="https://kitty.example.com"
-            placeholderTextColor="#6e7681"
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            style={styles.input}
-          />
-          <Text style={styles.hint}>
-            支持 Cloudflare Tunnel 公网域名或局域网地址（如 http://192.168.1.10:8787）
-          </Text>
-        </View>
+            <View style={styles.profilesList}>
+              {profiles.map((profile) => {
+                const isActive = profile.id === activeProfileId;
+                const isEditing = profile.id === editingId;
+                return (
+                  <View
+                    key={profile.id}
+                    style={[
+                      styles.profileCard,
+                      isActive && styles.profileCardActive,
+                      isEditing && styles.profileCardEditing,
+                    ]}
+                  >
+                    <TouchableOpacity
+                      style={styles.profileSelectArea}
+                      onPress={() => handleSelectProfile(profile)}
+                      activeOpacity={0.75}
+                    >
+                      <Ionicons
+                        name={isActive ? 'checkmark-circle' : 'ellipse-outline'}
+                        size={20}
+                        color={isActive ? '#3fb950' : '#6e7681'}
+                      />
+                      <View style={styles.profileInfo}>
+                        <View style={styles.profileNameRow}>
+                          <Text style={styles.profileName} numberOfLines={1}>
+                            {profile.name}
+                          </Text>
+                          {isActive && <Text style={styles.activePill}>当前</Text>}
+                        </View>
+                        <Text style={styles.profileUrl} numberOfLines={1}>
+                          {profile.url}
+                        </Text>
+                      </View>
+                    </TouchableOpacity>
 
-        <View style={styles.field}>
-          <Text style={styles.label}>Auth Token</Text>
-          <TextInput
-            value={token}
-            onChangeText={setToken}
-            placeholder="粘贴 kitty-bridge 启动时输出的 token"
-            placeholderTextColor="#6e7681"
-            autoCapitalize="none"
-            autoCorrect={false}
-            secureTextEntry
-            style={styles.input}
-          />
-        </View>
-
-        {statusMsg && (
-          <View
-            style={[
-              styles.statusBox,
-              statusMsg.ok ? styles.statusOk : styles.statusErr,
-            ]}
-          >
-            <Text style={statusMsg.ok ? styles.statusTextOk : styles.statusTextErr}>
-              {statusMsg.text}
-            </Text>
+                    <View style={styles.profileActions}>
+                      <TouchableOpacity
+                        onPress={() => startEditProfile(profile)}
+                        style={styles.profileActionBtn}
+                        accessibilityLabel={`Edit ${profile.name}`}
+                      >
+                        <Ionicons
+                          name="create-outline"
+                          size={18}
+                          color={isEditing ? '#79c0ff' : '#8b949e'}
+                        />
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => handleDeleteProfile(profile)}
+                        style={styles.profileActionBtn}
+                        accessibilityLabel={`Delete ${profile.name}`}
+                      >
+                        <Ionicons name="trash-outline" size={18} color="#f85149" />
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
           </View>
         )}
 
-        <TouchableOpacity
-          onPress={handleTestAndSave}
-          disabled={testing}
-          style={[styles.saveBtn, testing && { opacity: 0.6 }]}
-        >
-          {testing ? (
-            <ActivityIndicator color="#ffffff" />
-          ) : (
-            <Text style={styles.saveBtnText}>测试并保存</Text>
+        <View style={styles.formCard}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.formTitle}>
+              {editingId ? '编辑服务器' : '新增服务器'}
+            </Text>
+            {editingId && profiles.length > 0 && (
+              <TouchableOpacity onPress={startNewProfile}>
+                <Text style={styles.resetFormText}>切换为新增</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+
+          <TouchableOpacity onPress={handleOpenScanner} style={styles.qrBtn}>
+            <Ionicons name="qr-code-outline" size={20} color="#79c0ff" />
+            <Text style={styles.qrBtnText}>扫描 kitty-bridge 配对二维码</Text>
+          </TouchableOpacity>
+
+          <View style={styles.field}>
+            <Text style={styles.label}>名称</Text>
+            <TextInput
+              value={name}
+              onChangeText={setName}
+              placeholder="例如：Work Mac / Home Linux"
+              placeholderTextColor="#6e7681"
+              autoCorrect={false}
+              style={styles.input}
+            />
+          </View>
+
+          <View style={styles.field}>
+            <Text style={styles.label}>服务器地址 (URL)</Text>
+            <TextInput
+              value={url}
+              onChangeText={setUrl}
+              placeholder="https://kitty.example.com"
+              placeholderTextColor="#6e7681"
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              style={styles.input}
+            />
+            <Text style={styles.hint}>
+              支持 Cloudflare Tunnel 公网域名或局域网地址（如 http://192.168.1.10:8787）
+            </Text>
+          </View>
+
+          <View style={styles.field}>
+            <Text style={styles.label}>Auth Token</Text>
+            <TextInput
+              value={token}
+              onChangeText={setToken}
+              placeholder="粘贴 kitty-bridge 启动时输出的 token"
+              placeholderTextColor="#6e7681"
+              autoCapitalize="none"
+              autoCorrect={false}
+              secureTextEntry
+              style={styles.input}
+            />
+          </View>
+
+          {statusMsg && (
+            <View
+              style={[
+                styles.statusBox,
+                statusMsg.ok ? styles.statusOk : styles.statusErr,
+              ]}
+            >
+              <Text style={statusMsg.ok ? styles.statusTextOk : styles.statusTextErr}>
+                {statusMsg.text}
+              </Text>
+            </View>
           )}
-        </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={handleTestAndSave}
+            disabled={testing}
+            style={[styles.saveBtn, testing && { opacity: 0.6 }]}
+          >
+            {testing ? (
+              <ActivityIndicator color="#ffffff" />
+            ) : (
+              <Text style={styles.saveBtnText}>
+                {editingId ? '测试并更新' : '测试并添加'}
+              </Text>
+            )}
+          </TouchableOpacity>
+        </View>
       </ScrollView>
 
       <Modal visible={scannerOpen} animationType="slide">
@@ -209,21 +418,139 @@ const styles = StyleSheet.create({
   content: {
     padding: 16,
     gap: 18,
+    paddingBottom: 32,
+  },
+  profilesSection: {
+    gap: 10,
+  },
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  sectionTitle: {
+    color: '#8b949e',
+    fontSize: 12,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+  },
+  addProfileBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#1f6feb22',
+    borderWidth: 1,
+    borderColor: '#388bfd55',
+  },
+  addProfileBtnText: {
+    color: '#79c0ff',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  profilesList: {
+    gap: 8,
+  },
+  profileCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 12,
+    borderRadius: 12,
+    backgroundColor: '#161b22',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    gap: 8,
+  },
+  profileCardActive: {
+    borderColor: '#238636',
+  },
+  profileCardEditing: {
+    borderColor: '#388bfd',
+  },
+  profileSelectArea: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  profileInfo: {
+    flex: 1,
+    gap: 2,
+  },
+  profileNameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  profileName: {
+    color: '#e6edf3',
+    fontSize: 15,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  activePill: {
+    color: '#3fb950',
+    fontSize: 10,
+    fontWeight: '700',
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 4,
+    backgroundColor: '#23863622',
+    overflow: 'hidden',
+  },
+  profileUrl: {
+    color: '#8b949e',
+    fontSize: 12,
+  },
+  profileActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  profileActionBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 8,
+    backgroundColor: '#21262d',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  formCard: {
+    gap: 14,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: '#161b22',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  formTitle: {
+    color: '#e6edf3',
+    fontSize: 15,
+    fontWeight: '700',
+  },
+  resetFormText: {
+    color: '#79c0ff',
+    fontSize: 13,
+    fontWeight: '600',
   },
   qrBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
-    paddingVertical: 14,
-    borderRadius: 12,
+    gap: 8,
+    paddingVertical: 12,
+    borderRadius: 10,
     backgroundColor: '#1f6feb22',
     borderWidth: 1,
     borderColor: '#388bfd',
   },
   qrBtnText: {
     color: '#79c0ff',
-    fontSize: 15,
+    fontSize: 14,
     fontWeight: '600',
   },
   field: {
@@ -231,14 +558,14 @@ const styles = StyleSheet.create({
   },
   label: {
     color: '#e6edf3',
-    fontSize: 14,
+    fontSize: 13,
     fontWeight: '600',
   },
   input: {
     paddingHorizontal: 12,
-    paddingVertical: 12,
+    paddingVertical: 11,
     borderRadius: 10,
-    backgroundColor: '#161b22',
+    backgroundColor: '#0d1117',
     borderWidth: 1,
     borderColor: '#30363d',
     color: '#e6edf3',
@@ -271,15 +598,15 @@ const styles = StyleSheet.create({
     fontSize: 13,
   },
   saveBtn: {
-    marginTop: 6,
-    paddingVertical: 14,
-    borderRadius: 12,
+    marginTop: 4,
+    paddingVertical: 13,
+    borderRadius: 10,
     backgroundColor: '#238636',
     alignItems: 'center',
   },
   saveBtnText: {
     color: '#ffffff',
-    fontSize: 16,
+    fontSize: 15,
     fontWeight: '700',
   },
   scannerContainer: {

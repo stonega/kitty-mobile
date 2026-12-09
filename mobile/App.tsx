@@ -1,28 +1,62 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { StyleSheet } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { loadServerConfig, saveServerConfig } from './src/lib/storage';
+import { loadServerProfiles, saveServerProfiles } from './src/lib/storage';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
-import type { SelectedWindow, ServerConfig } from './src/types/kitty';
+import type { SelectedWindow, ServerConfig, ServerProfile } from './src/types/kitty';
 
 type Route = 'sessions' | 'terminal' | 'settings';
 
 export default function App() {
-  const [config, setConfig] = useState<ServerConfig | null>(null);
+  const [profiles, setProfiles] = useState<ServerProfile[]>([]);
+  const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
 
   useEffect(() => {
-    loadServerConfig()
-      .then((cfg) => {
-        setConfig(cfg);
+    loadServerProfiles()
+      .then(({ profiles: savedProfiles, activeId }) => {
+        setProfiles(savedProfiles);
+        setActiveProfileId(activeId);
       })
       .finally(() => setLoaded(true));
   }, []);
+
+  const activeProfile = useMemo<ServerProfile | null>(() => {
+    if (profiles.length === 0) return null;
+    return profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
+  }, [profiles, activeProfileId]);
+
+  const config = useMemo<ServerConfig | null>(() => {
+    if (!activeProfile) return null;
+    return { url: activeProfile.url, token: activeProfile.token };
+  }, [activeProfile]);
+
+  const handleSaveProfiles = useCallback(
+    async (nextProfiles: ServerProfile[], nextActiveId: string | null) => {
+      await saveServerProfiles(nextProfiles, nextActiveId);
+      const resolvedActiveId =
+        nextActiveId && nextProfiles.some((p) => p.id === nextActiveId)
+          ? nextActiveId
+          : nextProfiles[0]?.id ?? null;
+      setProfiles(nextProfiles);
+      setActiveProfileId(resolvedActiveId);
+    },
+    []
+  );
+
+  const handleSwitchProfile = useCallback(
+    async (profileId: string) => {
+      if (!profiles.some((p) => p.id === profileId)) return;
+      await saveServerProfiles(profiles, profileId);
+      setActiveProfileId(profileId);
+    },
+    [profiles]
+  );
 
   if (!loaded) {
     return null;
@@ -34,11 +68,9 @@ export default function App() {
         <StatusBar style="light" />
         {route === 'settings' && (
           <SettingsScreen
-            initialConfig={config}
-            onSave={async (next) => {
-              await saveServerConfig(next);
-              setConfig(next);
-            }}
+            profiles={profiles}
+            activeProfileId={activeProfile?.id ?? null}
+            onSaveProfiles={handleSaveProfiles}
             onBack={() => setRoute('sessions')}
           />
         )}
@@ -54,6 +86,9 @@ export default function App() {
         {route === 'sessions' && (
           <SessionsScreen
             config={config}
+            profiles={profiles}
+            activeProfile={activeProfile}
+            onSwitchProfile={handleSwitchProfile}
             onSelectWindow={(win) => {
               setSelected(win);
               setRoute('terminal');

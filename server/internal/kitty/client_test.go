@@ -295,6 +295,11 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 				return false, nil, "no such window"
 			}
 			return true, nil, ""
+		case "set-window-title":
+			if req.Payload["match"] == "id:999" {
+				return false, nil, "no such window"
+			}
+			return true, nil, ""
 		default:
 			return false, nil, "unsupported cmd: " + req.Cmd
 		}
@@ -451,6 +456,29 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 		}
 		if err := CloseWindow(ctx, fake.socketPath, 999); err == nil {
 			t.Fatal("expected error closing unknown window")
+		}
+	})
+
+	t.Run("set-window-title", func(t *testing.T) {
+		if err := SetWindowTitle(ctx, fake.socketPath, 42, "agent-build"); err != nil {
+			t.Fatalf("SetWindowTitle: %v", err)
+		}
+		req, _ := fake.lastRequest()
+		if req.Cmd != "set-window-title" || req.Payload["match"] != "id:42" || req.Payload["title"] != "agent-build" {
+			t.Fatalf("unexpected set-window-title req: %+v", req)
+		}
+
+		// Empty title resets window title
+		if err := SetWindowTitle(ctx, fake.socketPath, 42, ""); err != nil {
+			t.Fatalf("SetWindowTitle empty: %v", err)
+		}
+		req, _ = fake.lastRequest()
+		if req.Cmd != "set-window-title" || req.Payload["match"] != "id:42" || req.Payload["title"] != "" {
+			t.Fatalf("unexpected empty set-window-title req: %+v", req)
+		}
+
+		if err := SetWindowTitle(ctx, fake.socketPath, 999, "nope"); err == nil {
+			t.Fatal("expected error setting title on unknown window")
 		}
 	})
 

@@ -2,8 +2,8 @@
 
 Control your **already-open [Kitty](https://sw.kovidgoyal.net/kitty/) terminal sessions** from your phone — over LAN or anywhere on 4G/5G — purpose-built for AI coding workflows (**Codex**, **agy CLI**, **Claude Code**, and interactive TUIs).
 
-- **Desktop Daemon (`server/` — `kitty-bridge`)**: Single-binary Go daemon that speaks Kitty's native DCS remote-control protocol directly over local Unix Domain Sockets (`/tmp/kitty-*`) with zero subprocess fork overhead. Provides a REST API, SHA-256 deduplicated WebSocket streaming with 25s keepalive, constant-time Bearer token auth, and a terminal pairing QR code.
-- **Mobile App (`mobile/`)**: Expo (React Native + TypeScript) client with an offline-bundled `xterm.js` WebView (flicker-free DEC 2026 synchronized output), a native multiline prompt composer, AI CLI quick-action keys (`Enter`, `Esc`, `Tab`, `↑`, `↓`, `Ctrl+C`, `y`, `n`), per-instance new tab launch (`+`), and QR code pairing.
+- **Desktop Daemon (`server/` — `kitty-bridge`)**: Single-binary Go daemon that speaks Kitty's native DCS remote-control protocol directly over local Unix Domain Sockets (`/tmp/kitty-*`) with zero subprocess fork overhead. Provides a REST API (including window title renaming via `POST /api/window/title`, runtime observability via `GET /api/metrics`, and enhanced session metadata), SHA-256 deduplicated WebSocket streaming with 25s keepalive, constant-time Bearer token auth, and a terminal pairing QR code.
+- **Mobile App (`mobile/`)**: Expo (React Native + TypeScript) client with an offline-bundled `xterm.js` WebView (flicker-free DEC 2026 synchronized output), multi-server profiles & quick switcher, session search and `All` / `AI` / `Running` filter chips, custom tab/window launch dialog, desktop window focus/rename/close actions, a native multiline prompt composer with AI CLI quick-action keys (`Enter`, `Esc`, `Tab`, `↑`, `↓`, `Ctrl+C`, `y`, `n`), quick AI coding prompt templates, persistent command history recall, plain-text ANSI-stripped reader & share/copy mode, agent completion (`running` → `idle`) haptic & banner alerts, and QR code pairing.
 
 ---
 
@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--install-dir DIR` | `INSTALL_DIR` | `$HOME/.local/bin` | Binary installation directory |
-| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.1.0`) |
+| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.2.0`) |
 | `--repo OWNER/REPO` | `KITTY_MOBILE_REPO` | `stonega/kitty-mobile` | GitHub repository for releases/source |
 | `--from-source` | — | off | Force building from Go source |
 | `--source-dir DIR` | `KITTY_MOBILE_SOURCE_DIR` | — | Local repository path for source build |
@@ -193,12 +193,13 @@ cd mobile/android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-
 |       Kitty Mobile (Phone)        |    Cloudflare Tunnel / Tailscale
 |  Expo React Native + TypeScript   | <==============================> +
 |  - Offline xterm.js (DEC 2026)    |                                  |
-|  - Multiline Prompt & Key Bar     |                                  v
-|  - SecureStore Token + QR Scanner |               +-------------------------------------+
-+-----------------------------------+               |      kitty-bridge (Go Daemon)       |
-                                                    |   127.0.0.1:8787 (loopback only)    |
-                                                    |  - Bearer Auth (constant-time)      |
-                                                    |  - REST: /api/sessions, /api/window |
+|  - Multiline Prompt, Templates &  |                                  v
+|    History + Plain-Text Reader    |               +-------------------------------------+
+|  - Completion Alerts & Profiles   |               |      kitty-bridge (Go Daemon)       |
+|  - SecureStore Token + QR Scanner |               |   127.0.0.1:8787 (loopback only)    |
++-----------------------------------+               |  - Bearer Auth (constant-time)      |
+                                                    |  - REST: /api/sessions, /api/metrics|
+                                                    |          /api/window/*              |
                                                     |  - WS:   /ws/window (25s ping/pong) |
                                                     |  - Socket Allowlist (KITTY_SOCKET_*) |
                                                     +------------------+------------------+
@@ -214,12 +215,32 @@ cd mobile/android && ./gradlew assembleRelease -PreactNativeArchitectures=arm64-
 
 ---
 
+## API Overview
+
+All endpoints except `GET /api/health` require `Authorization: Bearer <token>` (or `?token=<token>` for WebSocket connections).
+
+| Method & Path | Description |
+| :--- | :--- |
+| `GET /api/health` | Unauthenticated liveness check (`{ok: true}`) |
+| `GET /api/sessions` | Discover running Kitty instances, tabs, and windows, plus top-level `server_version` and `active_ws_clients` |
+| `GET /api/metrics` | Daemon metrics: `{version, uptime_sec, active_ws_clients, discovered_sockets, timestamp}` |
+| `GET /api/window/text` | Fetch current terminal screen contents for a window (`socket`, `id`) |
+| `POST /api/window/text` | Send text/prompt input to a window (`{socket, id, text, enter}`) |
+| `POST /api/window/key` | Send a special key sequence (e.g. `Enter`, `Esc`, `Tab`, `Ctrl+C`) to a window |
+| `POST /api/window/focus` | Focus a Kitty window on the desktop (`{socket, id}`) |
+| `POST /api/window/title` | Rename a Kitty window title (`{socket, id, title}`) |
+| `POST /api/window/launch` | Launch a new Kitty `tab` or `window` with optional `title` and `cwd` |
+| `POST /api/window/close` | Close a Kitty window (`{socket, id}`) |
+| `GET /ws/window` | Real-time SHA-256 deduplicated terminal stream with 25s ping/pong keepalive |
+
+---
+
 ## Security Model
 
 - **Loopback by default**: `kitty-bridge` binds to `127.0.0.1:8787` by default so it is never exposed directly to your LAN unless you explicitly pass `-addr 0.0.0.0:8787`.
 - **Transport encryption**: Remote access is delegated to **Cloudflare Tunnel** or **Tailscale Serve**, providing end-to-end TLS (`https://` / `wss://`) without opening router ports.
 - **Bearer token authentication**: Every API and WebSocket endpoint (except `GET /api/health`) requires a 192-bit random hex token checked via `crypto/subtle.ConstantTimeCompare`. Tokens are persisted at `~/.config/kitty-mobile/token` with `0600` file permissions (`0700` directory) and can be rotated anytime with `kitty-bridge -rotate-token`.
-- **Mobile credential storage**: The server URL and token are stored on-device using `expo-secure-store` (Android Keystore / iOS Keychain).
+- **Mobile credential storage**: Server profiles (URLs and tokens) are stored on-device using `expo-secure-store` (Android Keystore / iOS Keychain), with automatic migration from v0.1.0 single-server settings.
 - **Socket allowlist enforcement**: Incoming requests specifying a `socket` path are strictly validated against the live sockets discovered by `KITTY_SOCKET_GLOB` (default `/tmp/kitty-*`), preventing arbitrary Unix socket access.
 
 ---
