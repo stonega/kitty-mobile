@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-09
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **Smart `-tunnel` Auto-Detection & Quick Tunnel 429 Proxy-Bypass Retry**: When `-tunnel` is enabled without `-tunnel-name`, `kitty-bridge` automatically inspects `~/.cloudflared/config.yml` (`tunnel:` and the first `ingress:` `hostname:`) and launches the configured Named Tunnel with `https://<hostname>` as the default public URL. When falling back to a Cloudflare Quick Tunnel (`trycloudflare.com`), if `cloudflared` fails with HTTP `429` while proxy environment variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, etc.) are set, `kitty-bridge` automatically retries once with proxy variables stripped.
+- **Session Transcript Export (`GET /api/window/export`)**: Authenticated endpoint accepting `socket`, `id`, and optional `format=md|txt` (default `md`) to export the full ANSI-stripped window scrollback (`extent=all`) as downloadable Markdown (including title, `cwd`, timestamp, and fenced code block) or plain text (`Content-Disposition: attachment; filename="kitty-window-<id>.<ext>"`).
+- **Systemd `EnvironmentFile` Support**: Updated `packaging/systemd/kitty-bridge.service` with `EnvironmentFile=-%h/.config/kitty-mobile/env` so users can configure `KITTY_BRIDGE_TUNNEL=1`, `KITTY_BRIDGE_TUNNEL_NAME`, and `KITTY_BRIDGE_PUBLIC_URL` for background autostart without editing unit files.
+
+#### Mobile App (`mobile/`)
+- **Landscape Orientation Support & Adaptive Compact Header**: Enabled portrait and landscape rotation (`orientation: "default"` in `app.json`) for wider terminal viewing, paired with a landscape-aware `TerminalScreen` header that trims vertical padding and hides the subtitle line to maximize terminal viewport height.
+- **Keep Screen Awake Toggle (`expo-keep-awake`)**: Added a persistent header toggle in `TerminalScreen` to keep the device display awake while monitoring long-running Codex, agy CLI, or Claude Code sessions.
+- **In-Terminal Desktop Scrollback Controls**: Added a toggleable compact scroll bar in `TerminalScreen` with haptic `Top`, `PgUp`, `PgDn`, and `Bottom` buttons calling `POST /api/window/scroll` to navigate desktop Kitty scrollback directly.
+- **Full Session Scrollback Load & Search/Share in Plain-Text Reader**: Added a `Full Log` button in `PlainTextReader` that fetches the complete window scrollback (`GET /api/window/plain?extent=all`) so you can search, filter, and share the entire session transcript.
+- **Real-Time Connection Latency on Route Badge**: Measures `/api/health` probe round-trip time during endpoint resolution and displays live latency (`LAN 12ms` / `REMOTE 84ms`) on the Sessions header route badge.
+
 ## [0.5.0] - 2026-12-09
 
 ### Added

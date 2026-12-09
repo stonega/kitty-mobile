@@ -21,6 +21,7 @@ export default function App() {
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [activeRoute, setActiveRoute] = useState<RouteType | null>(null);
+  const [activeLatencyMs, setActiveLatencyMs] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
@@ -32,20 +33,28 @@ export default function App() {
     if (!profile) {
       setResolvedUrl(null);
       setActiveRoute(null);
+      setActiveLatencyMs(null);
       return null;
     }
     const res = await resolveBestEndpoint(profile);
     if (seq === resolveSeqRef.current) {
       setResolvedUrl(res.url);
       setActiveRoute(res.route);
+      setActiveLatencyMs(typeof res.latencyMs === 'number' ? res.latencyMs : null);
     }
     return res;
   }, []);
 
-  const handleRouteResolved = useCallback((url: string, nextRoute: RouteType) => {
-    setResolvedUrl(url);
-    setActiveRoute(nextRoute);
-  }, []);
+  const handleRouteResolved = useCallback(
+    (url: string, nextRoute: RouteType, latencyMs?: number | null) => {
+      setResolvedUrl(url);
+      setActiveRoute(nextRoute);
+      if (latencyMs !== undefined) {
+        setActiveLatencyMs(latencyMs);
+      }
+    },
+    []
+  );
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -158,6 +167,7 @@ export default function App() {
           <SessionsScreen
             config={config}
             activeRoute={activeRoute}
+            activeLatencyMs={activeLatencyMs}
             onRouteResolved={handleRouteResolved}
             profiles={profiles}
             activeProfile={activeProfile}

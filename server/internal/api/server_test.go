@@ -394,6 +394,15 @@ func TestAuthMiddlewareAndCORS(t *testing.T) {
 			t.Fatalf("window plain without token: got %d, want 401", rr.Code)
 		}
 	})
+
+	t.Run("window export requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/window/export?socket=/tmp/kitty-1&id=1", nil)
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("window export without token: got %d, want 401", rr.Code)
+		}
+	})
 }
 
 func TestHTTPEndpointsAndValidation(t *testing.T) {
@@ -956,6 +965,105 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 			t.Fatalf("kitty error: got %d, want 502", rr.Code)
 		}
 	})
+
+	t.Run("GET /api/window/export", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.scrollback = "\x1b[32m$ echo hi\x1b[0m\r\nhi\n```code```\n"
+		fk.requests = nil
+		fk.mu.Unlock()
+
+		// Default format is md
+		q := url.Values{}
+		q.Set("socket", fk.socketPath)
+		q.Set("id", "7")
+		rr := doReq(http.MethodGet, "/api/window/export?"+q.Encode(), nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("default md status %d: %s", rr.Code, rr.Body.String())
+		}
+		if ct := rr.Header().Get("Content-Type"); ct != "text/markdown; charset=utf-8" {
+			t.Fatalf("Content-Type = %q, want text/markdown; charset=utf-8", ct)
+		}
+		if cd := rr.Header().Get("Content-Disposition"); cd != `attachment; filename="kitty-window-7.md"` {
+			t.Fatalf("Content-Disposition = %q", cd)
+		}
+		body := rr.Body.String()
+		if !strings.HasPrefix(body, "# zsh\n") {
+			t.Fatalf("expected markdown heading '# zsh', got:\n%s", body)
+		}
+		if !strings.Contains(body, "- **CWD**: `/tmp/work`\n") {
+			t.Fatalf("expected CWD header in markdown, got:\n%s", body)
+		}
+		if !strings.Contains(body, "- **Timestamp**: ") {
+			t.Fatalf("expected Timestamp header in markdown, got:\n%s", body)
+		}
+		if !strings.Contains(body, "````text\n$ echo hi\nhi\n```code```\n````\n") {
+			t.Fatalf("expected ANSI-stripped body with safe code fence, got:\n%s", body)
+		}
+
+		// Verify get-text used extent=all, ansi=false, cursor=false
+		fk.mu.Lock()
+		var gotGetText *fakeRCRequest
+		for i := range fk.requests {
+			if fk.requests[i].Cmd == "get-text" {
+				r := fk.requests[i]
+				gotGetText = &r
+				break
+			}
+		}
+		fk.mu.Unlock()
+		if gotGetText == nil {
+			t.Fatal("expected get-text RC call")
+		}
+		if gotGetText.Payload["extent"] != "all" || gotGetText.Payload["ansi"] != false || gotGetText.Payload["cursor"] != false {
+			t.Fatalf("unexpected get-text payload: %+v", gotGetText.Payload)
+		}
+
+		// Explicit format=txt
+		q.Set("format", "txt")
+		rr = doReq(http.MethodGet, "/api/window/export?"+q.Encode(), nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("txt status %d: %s", rr.Code, rr.Body.String())
+		}
+		if ct := rr.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+			t.Fatalf("Content-Type = %q, want text/plain; charset=utf-8", ct)
+		}
+		if cd := rr.Header().Get("Content-Disposition"); cd != `attachment; filename="kitty-window-7.txt"` {
+			t.Fatalf("Content-Disposition = %q", cd)
+		}
+		if got := rr.Body.String(); got != "$ echo hi\nhi\n```code```\n" {
+			t.Fatalf("txt body = %q", got)
+		}
+
+		// Invalid format -> 400
+		q.Set("format", "html")
+		rr = doReq(http.MethodGet, "/api/window/export?"+q.Encode(), nil)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid format: got %d, want 400", rr.Code)
+		}
+
+		// Disallowed socket -> 400
+		q.Set("format", "md")
+		q.Set("socket", outside.socketPath)
+		rr = doReq(http.MethodGet, "/api/window/export?"+q.Encode(), nil)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("disallowed socket: got %d, want 400", rr.Code)
+		}
+
+		// Invalid id -> 400
+		q.Set("socket", fk.socketPath)
+		q.Set("id", "0")
+		rr = doReq(http.MethodGet, "/api/window/export?"+q.Encode(), nil)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid id 0: got %d, want 400", rr.Code)
+		}
+
+		// Kitty RC error -> 502
+		q.Set("id", "999")
+		rr = doReq(http.MethodGet, "/api/window/export?"+q.Encode(), nil)
+		if rr.Code != http.StatusBadGateway {
+			t.Fatalf("kitty error: got %d, want 502", rr.Code)
+		}
+	})
 }
 
 func TestSessionsPreviewAndStatus(t *testing.T) {
@@ -1020,8 +1128,8 @@ func TestSessionsPreviewAndStatus(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp.ServerVersion != "0.5.0" {
-			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.5.0")
+		if resp.ServerVersion != "0.6.0" {
+			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.6.0")
 		}
 		wins := resp.Instances[0].OSWindows[0].Tabs[0].Windows
 		if len(wins) != 3 {

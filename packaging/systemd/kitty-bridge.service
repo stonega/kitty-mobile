@@ -6,6 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# Optional environment overrides (e.g. KITTY_BRIDGE_TUNNEL=1, KITTY_BRIDGE_TUNNEL_NAME, KITTY_BRIDGE_PUBLIC_URL)
 EnvironmentFile=-%h/.config/kitty-mobile/env
 ExecStart=%h/.local/bin/kitty-bridge -qr=false
 Restart=on-failure

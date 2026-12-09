@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +20,11 @@ import (
 var (
 	tryCloudflareURLRe        = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
 	quickTunnelStartupTimeout = 25 * time.Second
+	proxyEnvVars              = []string{
+		"HTTP_PROXY", "HTTPS_PROXY",
+		"http_proxy", "https_proxy",
+		"ALL_PROXY", "all_proxy",
+	}
 )
 
 // Tunnel represents a running cloudflared tunnel subprocess.
@@ -67,9 +73,137 @@ func FindCloudflared() (string, error) {
 	return "", errors.New("cloudflared binary not found in PATH or ~/.local/bin/cloudflared")
 }
 
+// DetectCloudflaredConfig parses a cloudflared YAML config file (such as
+// ~/.cloudflared/config.yml) using a lightweight line-based parser and extracts
+// the top-level `tunnel:` value and the first `hostname:` entry under `ingress:`.
+func DetectCloudflaredConfig(path string) (tunnelRef string, hostname string, ok bool) {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return "", "", false
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil || home == "" {
+			return "", "", false
+		}
+		if path == "~" {
+			path = home
+		} else {
+			path = filepath.Join(home, path[2:])
+		}
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return "", "", false
+	}
+	defer f.Close()
+
+	inIngress := false
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		rawLine := sc.Text()
+		trimmed := strings.TrimSpace(rawLine)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+
+		// Top-level key (no leading whitespace and not a YAML sequence item).
+		if rawLine[0] != ' ' && rawLine[0] != '\t' && rawLine[0] != '-' {
+			if strings.HasPrefix(trimmed, "ingress:") {
+				inIngress = true
+				continue
+			}
+			inIngress = false
+			if val, found := parseYAMLScalarField(trimmed, "tunnel"); found && tunnelRef == "" {
+				tunnelRef = val
+			}
+			continue
+		}
+
+		if inIngress && hostname == "" {
+			itemLine := trimmed
+			if strings.HasPrefix(itemLine, "-") {
+				itemLine = strings.TrimSpace(strings.TrimPrefix(itemLine, "-"))
+			}
+			if val, found := parseYAMLScalarField(itemLine, "hostname"); found {
+				hostname = val
+			}
+		}
+	}
+
+	if tunnelRef == "" || hostname == "" {
+		return "", "", false
+	}
+	return tunnelRef, hostname, true
+}
+
+func parseYAMLScalarField(line, key string) (string, bool) {
+	prefix := key + ":"
+	if !strings.HasPrefix(line, prefix) {
+		return "", false
+	}
+	val := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+	if val == "" {
+		return "", false
+	}
+	if val[0] == '"' || val[0] == '\'' {
+		quote := val[0]
+		if end := strings.IndexByte(val[1:], quote); end >= 0 {
+			val = val[1 : 1+end]
+		} else {
+			val = strings.Trim(val, `"'`)
+		}
+	} else if idx := strings.Index(val, " #"); idx >= 0 {
+		val = strings.TrimSpace(val[:idx])
+	}
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return "", false
+	}
+	return val, true
+}
+
+func isProxyEnvKey(key string) bool {
+	for _, k := range proxyEnvVars {
+		if key == k {
+			return true
+		}
+	}
+	return false
+}
+
+func hasProxyEnv(environ []string) bool {
+	for _, kv := range environ {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok && isProxyEnvKey(k) && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func stripProxyEnv(environ []string) []string {
+	out := make([]string, 0, len(environ))
+	for _, kv := range environ {
+		k, _, ok := strings.Cut(kv, "=")
+		if ok && isProxyEnvKey(k) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
+func isRateLimitError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "429")
+}
+
 // StartQuickTunnel launches an ephemeral Cloudflare Quick Tunnel pointing to
 // http://127.0.0.1:<localPort> and waits up to 25 seconds for the live
-// trycloudflare.com URL to appear in cloudflared output.
+// trycloudflare.com URL to appear in cloudflared output. If cloudflared fails
+// with HTTP 429 while proxy environment variables are set, it retries once
+// with proxy environment variables stripped.
 func StartQuickTunnel(ctx context.Context, localPort string) (*Tunnel, error) {
 	localPort = strings.TrimSpace(localPort)
 	if localPort == "" {
@@ -81,9 +215,21 @@ func StartQuickTunnel(ctx context.Context, localPort string) (*Tunnel, error) {
 		return nil, err
 	}
 
+	tun, err := startQuickTunnelOnce(ctx, bin, localPort, nil)
+	if err != nil && ctx.Err() == nil && isRateLimitError(err) && hasProxyEnv(os.Environ()) {
+		log.Printf("cloudflared quick tunnel failed with 429 while proxy env is set; retrying once without proxy env vars")
+		return startQuickTunnelOnce(ctx, bin, localPort, stripProxyEnv(os.Environ()))
+	}
+	return tun, err
+}
+
+func startQuickTunnelOnce(ctx context.Context, bin, localPort string, env []string) (*Tunnel, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	targetURL := fmt.Sprintf("http://127.0.0.1:%s", localPort)
 	cmd := exec.CommandContext(runCtx, bin, "tunnel", "--url", targetURL, "--no-autoupdate")
+	if env != nil {
+		cmd.Env = env
+	}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil

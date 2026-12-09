@@ -11,18 +11,22 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { Ionicons } from '@expo/vector-icons';
 import { buildWindowWsUrl, formatCwd, isLanUrl, resolveBestEndpoint } from '../lib/api';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
+  loadKeepAwake,
   loadTerminalFontSize,
   loadTerminalTheme,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
   recordCommandHistory,
+  saveKeepAwake,
   saveTerminalFontSize,
   saveTerminalTheme,
   TERMINAL_FONT_SIZE_PRESETS,
@@ -86,6 +90,9 @@ export function TerminalScreen({
   onBack,
   onSelectWindow,
 }: TerminalScreenProps) {
+  const { width, height } = useWindowDimensions();
+  const isLandscape = width > height;
+
   const [activeSelected, setActiveSelected] = useState<SelectedWindow>(selected);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -113,6 +120,8 @@ export function TerminalScreen({
   const [status, setStatus] = useState<'running' | 'idle'>('idle');
   const [fontSize, setFontSize] = useState(DEFAULT_TERMINAL_FONT_SIZE);
   const [theme, setTheme] = useState<TerminalThemeId>('github-dark');
+  const [keepAwake, setKeepAwake] = useState(false);
+  const [scrollControlsOpen, setScrollControlsOpen] = useState(false);
   const [scrollbackMode, setScrollbackMode] = useState(false);
   const [readerMode, setReaderMode] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -144,7 +153,35 @@ export function TerminalScreen({
     loadTerminalFontSize()
       .then((saved) => setFontSize(saved))
       .catch(() => {});
+    loadKeepAwake()
+      .then((saved) => setKeepAwake(saved))
+      .catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (keepAwake) {
+      try {
+        Promise.resolve(activateKeepAwakeAsync('kitty-terminal')).catch(() => {});
+      } catch {
+        // ignore keep-awake errors on unsupported platforms
+      }
+    } else {
+      try {
+        Promise.resolve(deactivateKeepAwake('kitty-terminal')).catch(() => {});
+      } catch {
+        // ignore keep-awake errors on unsupported platforms
+      }
+    }
+    return () => {
+      if (keepAwake) {
+        try {
+          Promise.resolve(deactivateKeepAwake('kitty-terminal')).catch(() => {});
+        } catch {
+          // ignore keep-awake errors on unsupported platforms
+        }
+      }
+    };
+  }, [keepAwake]);
 
   useEffect(() => {
     setAnsi('');
@@ -359,6 +396,66 @@ export function TerminalScreen({
     }
   };
 
+  const handleToggleKeepAwake = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setKeepAwake((current) => {
+      const next = !current;
+      saveKeepAwake(next).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const handleToggleScrollControls = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setScrollControlsOpen((current) => !current);
+  }, []);
+
+  const handleDesktopScroll = useCallback(
+    async (amount: 'home' | 'page_up' | 'page_down' | 'end') => {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+      try {
+        const base = (activeUrlRef.current || config.url).trim().replace(/\/+$/, '');
+        await fetch(`${base}/api/window/scroll`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${config.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            socket: activeSelected.socket,
+            id: activeSelected.window.id,
+            amount,
+          }),
+        });
+      } catch {
+        // ignore transient network errors
+      }
+    },
+    [activeSelected.socket, activeSelected.window.id, config.token, config.url]
+  );
+
+  const handleLoadFullScrollback = useCallback(async (): Promise<string | null> => {
+    try {
+      const base = (activeUrlRef.current || config.url).trim().replace(/\/+$/, '');
+      const params = new URLSearchParams({
+        socket: activeSelected.socket,
+        id: String(activeSelected.window.id),
+        extent: 'all',
+      });
+      const res = await fetch(`${base}/api/window/plain?${params.toString()}`, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${config.token}`,
+        },
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { text?: string };
+      return typeof data?.text === 'string' ? data.text : null;
+    } catch {
+      return null;
+    }
+  }, [activeSelected.socket, activeSelected.window.id, config.token, config.url]);
+
   const handleCycleTheme = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setTheme((current) => {
@@ -495,9 +592,12 @@ export function TerminalScreen({
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 48 : 0}
     >
-      <View style={styles.header}>
+      <View style={[styles.header, isLandscape && styles.headerLandscape]}>
         <View style={styles.headerTopRow}>
-          <TouchableOpacity onPress={onBack} style={styles.backBtn}>
+          <TouchableOpacity
+            onPress={onBack}
+            style={[styles.backBtn, isLandscape && styles.backBtnLandscape]}
+          >
             <Ionicons name="chevron-back" size={22} color="#e6edf3" />
           </TouchableOpacity>
 
@@ -546,28 +646,30 @@ export function TerminalScreen({
               </Text>
               <Ionicons name="pencil-outline" size={12} color="#6e7681" />
             </View>
-            <View style={styles.subtitleRow}>
-              <View
-                style={[
-                  styles.routeBadge,
-                  currentRoute === 'lan' ? styles.routeBadgeLan : styles.routeBadgeRemote,
-                ]}
-              >
-                <Text
+            {!isLandscape && (
+              <View style={styles.subtitleRow}>
+                <View
                   style={[
-                    styles.routeBadgeText,
-                    currentRoute === 'lan'
-                      ? styles.routeBadgeTextLan
-                      : styles.routeBadgeTextRemote,
+                    styles.routeBadge,
+                    currentRoute === 'lan' ? styles.routeBadgeLan : styles.routeBadgeRemote,
                   ]}
                 >
-                  {currentRoute === 'lan' ? 'LAN' : 'REMOTE'}
+                  <Text
+                    style={[
+                      styles.routeBadgeText,
+                      currentRoute === 'lan'
+                        ? styles.routeBadgeTextLan
+                        : styles.routeBadgeTextRemote,
+                    ]}
+                  >
+                    {currentRoute === 'lan' ? 'LAN' : 'REMOTE'}
+                  </Text>
+                </View>
+                <Text style={styles.subtitle} numberOfLines={1}>
+                  {formatCwd(cwd)} · {cols}×{rows}
                 </Text>
               </View>
-              <Text style={styles.subtitle} numberOfLines={1}>
-                {formatCwd(cwd)} · {cols}×{rows}
-              </Text>
-            </View>
+            )}
           </TouchableOpacity>
 
           <View style={styles.controls}>
@@ -609,7 +711,11 @@ export function TerminalScreen({
           </View>
         </View>
 
-        <View style={styles.headerToolsRow}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.headerToolsRow}
+        >
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={() => setTemplatesOpen(true)}
@@ -657,7 +763,35 @@ export function TerminalScreen({
               Scrollback
             </Text>
           </TouchableOpacity>
-        </View>
+
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={handleToggleScrollControls}
+            style={[styles.toolIconBtn, scrollControlsOpen && styles.toolBtnActive]}
+            accessibilityLabel={
+              scrollControlsOpen ? 'Hide desktop scroll controls' : 'Show desktop scroll controls'
+            }
+          >
+            <Ionicons
+              name="swap-vertical-outline"
+              size={14}
+              color={scrollControlsOpen ? '#79c0ff' : '#c9d1d9'}
+            />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={handleToggleKeepAwake}
+            style={[styles.toolIconBtn, keepAwake && styles.keepAwakeBtnActive]}
+            accessibilityLabel={keepAwake ? 'Disable keep screen awake' : 'Keep screen awake'}
+          >
+            <Ionicons
+              name={keepAwake ? 'bulb' : 'bulb-outline'}
+              size={14}
+              color={keepAwake ? '#d29922' : '#c9d1d9'}
+            />
+          </TouchableOpacity>
+        </ScrollView>
       </View>
 
       {(!connected || errorMsg) && (
@@ -712,6 +846,7 @@ export function TerminalScreen({
           ansi={ansi}
           fontSize={fontSize}
           onClose={() => setReaderMode(false)}
+          onLoadFullScrollback={handleLoadFullScrollback}
         />
       ) : (
         <TerminalView
@@ -780,6 +915,47 @@ export function TerminalScreen({
             accessibilityLabel="Dismiss quick approval bar"
           >
             <Ionicons name="close" size={15} color="#8b949e" />
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {scrollControlsOpen && (
+        <View style={styles.scrollControlsBar}>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => void handleDesktopScroll('home')}
+            disabled={!connected}
+            style={[styles.scrollCtrlBtn, !connected && styles.scrollCtrlBtnDisabled]}
+            accessibilityLabel="Scroll desktop window to top"
+          >
+            <Text style={styles.scrollCtrlBtnText}>⤒ Top</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => void handleDesktopScroll('page_up')}
+            disabled={!connected}
+            style={[styles.scrollCtrlBtn, !connected && styles.scrollCtrlBtnDisabled]}
+            accessibilityLabel="Scroll desktop window page up"
+          >
+            <Text style={styles.scrollCtrlBtnText}>↑ PgUp</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => void handleDesktopScroll('page_down')}
+            disabled={!connected}
+            style={[styles.scrollCtrlBtn, !connected && styles.scrollCtrlBtnDisabled]}
+            accessibilityLabel="Scroll desktop window page down"
+          >
+            <Text style={styles.scrollCtrlBtnText}>↓ PgDn</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => void handleDesktopScroll('end')}
+            disabled={!connected}
+            style={[styles.scrollCtrlBtn, !connected && styles.scrollCtrlBtnDisabled]}
+            accessibilityLabel="Scroll desktop window to bottom"
+          >
+            <Text style={styles.scrollCtrlBtnText}>⤓ Bottom</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -883,6 +1059,11 @@ const styles = StyleSheet.create({
     paddingBottom: 6,
     gap: 6,
   },
+  headerLandscape: {
+    paddingTop: 3,
+    paddingBottom: 3,
+    gap: 3,
+  },
   headerTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -893,9 +1074,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 2,
+    flexGrow: 1,
   },
   toolBtn: {
-    flex: 1,
+    flexGrow: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -905,7 +1087,21 @@ const styles = StyleSheet.create({
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
+  },
+  toolIconBtn: {
+    width: 30,
+    height: 28,
+    borderRadius: 6,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  keepAwakeBtnActive: {
+    backgroundColor: '#d2992222',
+    borderColor: '#d2992266',
   },
   toolBtnActive: {
     backgroundColor: '#1f6feb22',
@@ -925,6 +1121,9 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  backBtnLandscape: {
+    height: 28,
   },
   titleBlock: {
     flex: 1,
@@ -1121,6 +1320,34 @@ const styles = StyleSheet.create({
     borderColor: '#30363d',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  scrollControlsBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    backgroundColor: '#161b22',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#30363d',
+  },
+  scrollCtrlBtn: {
+    flex: 1,
+    height: 28,
+    borderRadius: 6,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  scrollCtrlBtnDisabled: {
+    opacity: 0.45,
+  },
+  scrollCtrlBtnText: {
+    color: '#c9d1d9',
+    fontSize: 11,
+    fontWeight: '600',
   },
   errorBar: {
     flexDirection: 'row',

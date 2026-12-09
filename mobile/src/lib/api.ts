@@ -34,10 +34,42 @@ export function isLanUrl(url: string): boolean {
 }
 
 const LAN_PROBE_TIMEOUT_MS = 650;
+const REMOTE_PROBE_TIMEOUT_MS = 1500;
+
+export interface ResolvedEndpoint {
+  url: string;
+  route: RouteType;
+  latencyMs?: number;
+}
+
+async function probeHealthLatency(
+  baseUrl: string,
+  timeoutMs: number
+): Promise<{ ok: boolean; latencyMs?: number }> {
+  if (!baseUrl) return { ok: false };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const startedAt = Date.now();
+  try {
+    const res = await fetch(`${baseUrl}/api/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    if (res.status === 200) {
+      return { ok: true, latencyMs };
+    }
+    return { ok: false };
+  } catch {
+    return { ok: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function resolveBestEndpoint(
   cfg: ServerConfig | ServerProfile
-): Promise<{ url: string; route: RouteType }> {
+): Promise<ResolvedEndpoint> {
   const primary = normalizeBaseUrl(cfg.url || '');
   const explicitLocal = cfg.localUrl ? normalizeBaseUrl(cfg.localUrl) : '';
   const explicitRemote = cfg.remoteUrl ? normalizeBaseUrl(cfg.remoteUrl) : '';
@@ -46,31 +78,47 @@ export async function resolveBestEndpoint(
   const remoteUrl = explicitRemote || (primary && !isLanUrl(primary) ? primary : '');
 
   if (lanUrl && remoteUrl) {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), LAN_PROBE_TIMEOUT_MS);
-    try {
-      const res = await fetch(`${lanUrl}/api/health`, {
-        method: 'GET',
-        signal: controller.signal,
-      });
-      if (res.status === 200) {
-        return { url: lanUrl, route: 'lan' };
-      }
-    } catch {
-      // LAN unreachable or timed out -> fall back to remote immediately
-    } finally {
-      clearTimeout(timer);
+    const lanProbe = await probeHealthLatency(lanUrl, LAN_PROBE_TIMEOUT_MS);
+    if (lanProbe.ok) {
+      return { url: lanUrl, route: 'lan', latencyMs: lanProbe.latencyMs };
     }
-    return { url: remoteUrl, route: 'remote' };
+    // LAN unreachable or timed out -> fall back to remote and measure latency
+    const remoteProbe = await probeHealthLatency(remoteUrl, REMOTE_PROBE_TIMEOUT_MS);
+    return {
+      url: remoteUrl,
+      route: 'remote',
+      ...(remoteProbe.ok ? { latencyMs: remoteProbe.latencyMs } : {}),
+    };
   }
 
   if (lanUrl) {
-    return { url: lanUrl, route: 'lan' };
+    const lanProbe = await probeHealthLatency(lanUrl, LAN_PROBE_TIMEOUT_MS);
+    return {
+      url: lanUrl,
+      route: 'lan',
+      ...(lanProbe.ok ? { latencyMs: lanProbe.latencyMs } : {}),
+    };
   }
   if (remoteUrl) {
-    return { url: remoteUrl, route: 'remote' };
+    const remoteProbe = await probeHealthLatency(remoteUrl, REMOTE_PROBE_TIMEOUT_MS);
+    return {
+      url: remoteUrl,
+      route: 'remote',
+      ...(remoteProbe.ok ? { latencyMs: remoteProbe.latencyMs } : {}),
+    };
   }
-  return { url: primary, route: isLanUrl(primary) ? 'lan' : 'remote' };
+  const route: RouteType = isLanUrl(primary) ? 'lan' : 'remote';
+  const probe = primary
+    ? await probeHealthLatency(
+        primary,
+        route === 'lan' ? LAN_PROBE_TIMEOUT_MS : REMOTE_PROBE_TIMEOUT_MS
+      )
+    : { ok: false };
+  return {
+    url: primary,
+    route,
+    ...(probe.ok ? { latencyMs: probe.latencyMs } : {}),
+  };
 }
 
 export async function checkHealth(url: string): Promise<{ ok: boolean; version?: string }> {
@@ -292,6 +340,29 @@ export async function fetchPlainText(
     throw new Error(await parseErrorMessage(res, 'Failed to fetch plain text'));
   }
   return res.json();
+}
+
+export async function exportWindowTranscript(
+  cfg: ServerConfig,
+  socket: string,
+  id: number,
+  format: 'md' | 'txt' = 'md'
+): Promise<string> {
+  const base = normalizeBaseUrl(cfg.url);
+  const params = new URLSearchParams({
+    socket,
+    id: String(id),
+    format,
+  });
+  const res = await fetch(`${base}/api/window/export?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to export window transcript'));
+  }
+  return res.text();
 }
 
 export function buildWindowWsUrl(cfg: ServerConfig, socket: string, windowId: number): string {

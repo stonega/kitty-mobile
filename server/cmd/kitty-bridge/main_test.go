@@ -146,3 +146,64 @@ func TestEnvBool(t *testing.T) {
 		t.Fatal("expected fallback false for unset value")
 	}
 }
+
+func TestResolveTunnelConfig(t *testing.T) {
+	detected := func(path string) (string, string, bool) {
+		if path != "~/.cloudflared/config.yml" {
+			t.Errorf("unexpected detect path: %q", path)
+		}
+		return "my-tunnel-uuid", "kitty.example.com", true
+	}
+	notDetected := func(string) (string, string, bool) {
+		return "", "", false
+	}
+
+	t.Run("auto-detects named tunnel and public URL when -tunnel is true", func(t *testing.T) {
+		name, pub, auto := resolveTunnelConfig(true, "", "", detected)
+		if !auto || name != "my-tunnel-uuid" || pub != "https://kitty.example.com" {
+			t.Fatalf("got (%q, %q, %v), want (my-tunnel-uuid, https://kitty.example.com, true)", name, pub, auto)
+		}
+	})
+
+	t.Run("preserves explicit -public-url when auto-detecting", func(t *testing.T) {
+		name, pub, auto := resolveTunnelConfig(true, "", "https://custom.example.com/", detected)
+		if !auto || name != "my-tunnel-uuid" || pub != "https://custom.example.com" {
+			t.Fatalf("got (%q, %q, %v)", name, pub, auto)
+		}
+	})
+
+	t.Run("explicit -tunnel-name skips auto-detect", func(t *testing.T) {
+		called := false
+		name, pub, auto := resolveTunnelConfig(true, "explicit-tun", "", func(string) (string, string, bool) {
+			called = true
+			return "other", "other.example.com", true
+		})
+		if called {
+			t.Fatal("detectFn should not be called when -tunnel-name is set")
+		}
+		if auto || name != "explicit-tun" || pub != "" {
+			t.Fatalf("got (%q, %q, %v)", name, pub, auto)
+		}
+	})
+
+	t.Run("-tunnel=false skips auto-detect", func(t *testing.T) {
+		called := false
+		name, pub, auto := resolveTunnelConfig(false, "", "", func(string) (string, string, bool) {
+			called = true
+			return "other", "other.example.com", true
+		})
+		if called {
+			t.Fatal("detectFn should not be called when -tunnel is false")
+		}
+		if auto || name != "" || pub != "" {
+			t.Fatalf("got (%q, %q, %v)", name, pub, auto)
+		}
+	})
+
+	t.Run("falls back to quick tunnel when no config detected", func(t *testing.T) {
+		name, pub, auto := resolveTunnelConfig(true, "", "", notDetected)
+		if auto || name != "" || pub != "" {
+			t.Fatalf("got (%q, %q, %v), want empty/false", name, pub, auto)
+		}
+	})
+}

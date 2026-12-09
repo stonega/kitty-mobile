@@ -1,5 +1,6 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
   Platform,
   ScrollView,
   Share,
@@ -16,6 +17,7 @@ interface PlainTextReaderProps {
   ansi: string;
   fontSize?: number;
   onClose?: () => void;
+  onLoadFullScrollback?: () => Promise<string | null>;
 }
 
 /**
@@ -81,11 +83,21 @@ export function PlainTextReader({
   ansi,
   fontSize = 12,
   onClose,
+  onLoadFullScrollback,
 }: PlainTextReaderProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterOnly, setFilterOnly] = useState(false);
+  const [fullScrollbackText, setFullScrollbackText] = useState<string | null>(null);
+  const [loadingFull, setLoadingFull] = useState(false);
 
-  const plainText = useMemo(() => stripAnsi(ansi), [ansi]);
+  useEffect(() => {
+    setFullScrollbackText(null);
+  }, [onLoadFullScrollback]);
+
+  const plainText = useMemo(
+    () => (fullScrollbackText !== null ? stripAnsi(fullScrollbackText) : stripAnsi(ansi)),
+    [fullScrollbackText, ansi]
+  );
   const lines = useMemo(
     () => (plainText ? plainText.split('\n') : []),
     [plainText]
@@ -145,6 +157,26 @@ export function PlainTextReader({
     setFilterOnly((v) => !v);
   };
 
+  const handleToggleFullScrollback = async () => {
+    if (!onLoadFullScrollback || loadingFull) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (fullScrollbackText !== null) {
+      setFullScrollbackText(null);
+      return;
+    }
+    setLoadingFull(true);
+    try {
+      const loaded = await onLoadFullScrollback();
+      if (loaded !== null) {
+        setFullScrollbackText(loaded);
+      }
+    } catch {
+      // ignore load errors
+    } finally {
+      setLoadingFull(false);
+    }
+  };
+
   const readerFontSize = Math.max(11, Math.min(18, fontSize + 1));
 
   return (
@@ -152,11 +184,51 @@ export function PlainTextReader({
       <View style={styles.toolbar}>
         <View style={styles.toolbarLeft}>
           <Ionicons name="document-text-outline" size={15} color="#79c0ff" />
-          <Text style={styles.toolbarTitle}>Plain-Text Reader</Text>
-          <Text style={styles.toolbarMeta}>{lineCount} lines</Text>
+          <Text style={styles.toolbarTitle} numberOfLines={1}>
+            Plain-Text Reader
+          </Text>
+          <Text style={styles.toolbarMeta} numberOfLines={1}>
+            {lineCount} lines{fullScrollbackText !== null ? ' · Full' : ''}
+          </Text>
         </View>
 
         <View style={styles.toolbarActions}>
+          {onLoadFullScrollback && (
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={handleToggleFullScrollback}
+              disabled={loadingFull}
+              style={[
+                styles.fullLogBtn,
+                fullScrollbackText !== null && styles.fullLogBtnActive,
+                loadingFull && styles.shareBtnDisabled,
+              ]}
+              accessibilityLabel={
+                fullScrollbackText !== null
+                  ? 'Return to live screen text'
+                  : 'Load full scrollback log'
+              }
+            >
+              {loadingFull ? (
+                <ActivityIndicator size="small" color="#79c0ff" />
+              ) : (
+                <Ionicons
+                  name="albums-outline"
+                  size={13}
+                  color={fullScrollbackText !== null ? '#79c0ff' : '#c9d1d9'}
+                />
+              )}
+              <Text
+                style={[
+                  styles.fullLogBtnText,
+                  fullScrollbackText !== null && styles.fullLogBtnTextActive,
+                ]}
+              >
+                Full Log
+              </Text>
+            </TouchableOpacity>
+          )}
+
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleShare}
@@ -285,6 +357,7 @@ const styles = StyleSheet.create({
     color: '#e6edf3',
     fontSize: 12,
     fontWeight: '700',
+    flexShrink: 1,
   },
   toolbarMeta: {
     color: '#8b949e',
@@ -294,6 +367,29 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
+  },
+  fullLogBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 7,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  fullLogBtnActive: {
+    backgroundColor: '#1f6feb22',
+    borderColor: '#388bfd',
+  },
+  fullLogBtnText: {
+    color: '#c9d1d9',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  fullLogBtnTextActive: {
+    color: '#79c0ff',
   },
   shareBtn: {
     flexDirection: 'row',

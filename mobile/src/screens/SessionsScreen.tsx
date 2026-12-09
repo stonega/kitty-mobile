@@ -39,7 +39,8 @@ import type {
 interface SessionsScreenProps {
   config: ServerConfig | null;
   activeRoute?: RouteType | null;
-  onRouteResolved?: (url: string, route: RouteType) => void;
+  activeLatencyMs?: number | null;
+  onRouteResolved?: (url: string, route: RouteType, latencyMs?: number | null) => void;
   profiles: ServerProfile[];
   activeProfile: ServerProfile | null;
   onSwitchProfile: (profileId: string) => Promise<void>;
@@ -73,6 +74,7 @@ function getWindowBadge(win: KittyWindow): { label: string; isRunning: boolean; 
 export function SessionsScreen({
   config,
   activeRoute,
+  activeLatencyMs,
   onRouteResolved,
   profiles,
   activeProfile,
@@ -216,7 +218,7 @@ export function SessionsScreen({
         let targetConfig = config;
         if (isRefresh) {
           const resolved = await resolveBestEndpoint(config);
-          onRouteResolved?.(resolved.url, resolved.route);
+          onRouteResolved?.(resolved.url, resolved.route, resolved.latencyMs ?? null);
           targetConfig = { ...config, url: resolved.url };
         }
         let res;
@@ -226,7 +228,7 @@ export function SessionsScreen({
           if (!isRefresh && (config.localUrl || config.remoteUrl)) {
             const resolved = await resolveBestEndpoint(config);
             if (resolved.url !== targetConfig.url) {
-              onRouteResolved?.(resolved.url, resolved.route);
+              onRouteResolved?.(resolved.url, resolved.route, resolved.latencyMs ?? null);
               res = await fetchSessions({ ...config, url: resolved.url });
             } else {
               throw firstErr;
@@ -668,6 +670,7 @@ export function SessionsScreen({
                   ]}
                 >
                   {activeRoute === 'lan' ? 'LAN' : 'REMOTE'}
+                  {typeof activeLatencyMs === 'number' ? ` ${Math.round(activeLatencyMs)}ms` : ''}
                 </Text>
               </View>
             )}

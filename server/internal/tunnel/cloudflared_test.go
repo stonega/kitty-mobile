@@ -227,3 +227,196 @@ while true; do sleep 1; done
 		t.Fatalf("Stop() error = %v", err)
 	}
 }
+
+func TestDetectCloudflaredConfig(t *testing.T) {
+	t.Run("standard config.yml", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yml")
+		content := `tunnel: 6ff42ae2-765d-4adf-8112-31c55c1551ef
+credentials-file: /home/user/.cloudflared/6ff42ae2-765d-4adf-8112-31c55c1551ef.json
+
+ingress:
+  - hostname: kitty.example.com
+    service: http://127.0.0.1:8787
+  - hostname: other.example.com
+    service: http://127.0.0.1:9999
+  - service: http_status:404
+`
+		if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+
+		ref, host, ok := DetectCloudflaredConfig(cfgPath)
+		if !ok {
+			t.Fatal("expected ok=true")
+		}
+		if ref != "6ff42ae2-765d-4adf-8112-31c55c1551ef" {
+			t.Fatalf("tunnelRef = %q", ref)
+		}
+		if host != "kitty.example.com" {
+			t.Fatalf("hostname = %q, want kitty.example.com", host)
+		}
+	})
+
+	t.Run("quotes, comments, and service-first ingress entry", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.yml")
+		content := `# cloudflared config
+tunnel: "my-kitty-tunnel" # primary tunnel
+ingress:
+- service: http://127.0.0.1:8787
+  hostname: 'term.example.org' # exposed host
+- service: http_status:404
+`
+		if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+			t.Fatalf("write config: %v", err)
+		}
+
+		ref, host, ok := DetectCloudflaredConfig(cfgPath)
+		if !ok || ref != "my-kitty-tunnel" || host != "term.example.org" {
+			t.Fatalf("got (%q, %q, %v), want (my-kitty-tunnel, term.example.org, true)", ref, host, ok)
+		}
+	})
+
+	t.Run("tilde expansion uses HOME", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		cfDir := filepath.Join(home, ".cloudflared")
+		if err := os.MkdirAll(cfDir, 0o700); err != nil {
+			t.Fatalf("mkdir: %v", err)
+		}
+		content := "tunnel: home-tun\ningress:\n  - hostname: home.example.com\n    service: http://127.0.0.1:8787\n"
+		if err := os.WriteFile(filepath.Join(cfDir, "config.yml"), []byte(content), 0o600); err != nil {
+			t.Fatalf("write: %v", err)
+		}
+
+		ref, host, ok := DetectCloudflaredConfig("~/.cloudflared/config.yml")
+		if !ok || ref != "home-tun" || host != "home.example.com" {
+			t.Fatalf("got (%q, %q, %v)", ref, host, ok)
+		}
+	})
+
+	t.Run("missing tunnel or hostname returns false", func(t *testing.T) {
+		dir := t.TempDir()
+		noHost := filepath.Join(dir, "no-host.yml")
+		_ = os.WriteFile(noHost, []byte("tunnel: only-tunnel\ningress:\n  - service: http_status:404\n"), 0o600)
+		if _, _, ok := DetectCloudflaredConfig(noHost); ok {
+			t.Fatal("expected ok=false when hostname is missing")
+		}
+
+		noTunnel := filepath.Join(dir, "no-tunnel.yml")
+		_ = os.WriteFile(noTunnel, []byte("ingress:\n  - hostname: a.example.com\n    service: http://127.0.0.1:8787\n"), 0o600)
+		if _, _, ok := DetectCloudflaredConfig(noTunnel); ok {
+			t.Fatal("expected ok=false when tunnel is missing")
+		}
+
+		if _, _, ok := DetectCloudflaredConfig(filepath.Join(dir, "does-not-exist.yml")); ok {
+			t.Fatal("expected ok=false for missing file")
+		}
+	})
+}
+
+func clearAllProxyEnvs(t *testing.T) {
+	t.Helper()
+	for _, k := range proxyEnvVars {
+		t.Setenv(k, "")
+	}
+}
+
+func TestStartQuickTunnel429ProxyBypassRetry(t *testing.T) {
+	clearAllProxyEnvs(t)
+	binDir := t.TempDir()
+	attemptsFile := filepath.Join(binDir, "attempts.txt")
+
+	script := `#!/bin/sh
+echo "attempt" >> "` + attemptsFile + `"
+if [ -n "$HTTPS_PROXY" ] || [ -n "$https_proxy" ] || [ -n "$HTTP_PROXY" ] || [ -n "$http_proxy" ] || [ -n "$ALL_PROXY" ] || [ -n "$all_proxy" ]; then
+  echo "failed to request quick Tunnel: status code: 429 Too Many Requests" >&2
+  exit 1
+fi
+echo "2026-04-01T00:00:00Z INF |  https://retry-direct-42.trycloudflare.com  |" >&2
+trap 'exit 0' TERM INT
+while true; do sleep 1; done
+`
+	writeFakeCloudflared(t, binDir, script)
+	t.Setenv("PATH", binDir)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+	t.Setenv("http_proxy", "http://127.0.0.1:7890")
+
+	tun, err := StartQuickTunnel(context.Background(), "8787")
+	if err != nil {
+		t.Fatalf("StartQuickTunnel() error = %v, want retry success", err)
+	}
+	defer tun.Stop()
+
+	if tun.URL != "https://retry-direct-42.trycloudflare.com" {
+		t.Fatalf("tun.URL = %q, want %q", tun.URL, "https://retry-direct-42.trycloudflare.com")
+	}
+
+	b, err := os.ReadFile(attemptsFile)
+	if err != nil {
+		t.Fatalf("read attempts: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 attempts (initial + proxy-bypass retry), got %d", len(lines))
+	}
+}
+
+func TestStartQuickTunnel429WithoutProxyNoRetry(t *testing.T) {
+	clearAllProxyEnvs(t)
+	binDir := t.TempDir()
+	attemptsFile := filepath.Join(binDir, "attempts.txt")
+
+	script := `#!/bin/sh
+echo "attempt" >> "` + attemptsFile + `"
+echo "429 Too Many Requests" >&2
+exit 1
+`
+	writeFakeCloudflared(t, binDir, script)
+	t.Setenv("PATH", binDir)
+	t.Setenv("HOME", t.TempDir())
+
+	_, err := StartQuickTunnel(context.Background(), "8787")
+	if err == nil || !strings.Contains(err.Error(), "429") {
+		t.Fatalf("expected 429 error, got %v", err)
+	}
+	b, err := os.ReadFile(attemptsFile)
+	if err != nil {
+		t.Fatalf("read attempts: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 attempt without proxy env, got %d", len(lines))
+	}
+}
+
+func TestStartQuickTunnelNon429WithProxyNoRetry(t *testing.T) {
+	clearAllProxyEnvs(t)
+	binDir := t.TempDir()
+	attemptsFile := filepath.Join(binDir, "attempts.txt")
+
+	script := `#!/bin/sh
+echo "attempt" >> "` + attemptsFile + `"
+echo "500 Internal Server Error" >&2
+exit 1
+`
+	writeFakeCloudflared(t, binDir, script)
+	t.Setenv("PATH", binDir)
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:1080")
+
+	_, err := StartQuickTunnel(context.Background(), "8787")
+	if err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("expected 500 error, got %v", err)
+	}
+	b, err := os.ReadFile(attemptsFile)
+	if err != nil {
+		t.Fatalf("read attempts: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 attempt for non-429 error, got %d", len(lines))
+	}
+}

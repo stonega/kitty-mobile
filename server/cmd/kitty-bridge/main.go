@@ -25,7 +25,7 @@ import (
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 )
 
-var version = "0.5.0"
+var version = "0.6.0"
 
 type pairingPayload struct {
 	URL      string `json:"url"`
@@ -38,7 +38,7 @@ func main() {
 	token := flag.String("token", os.Getenv("KITTY_BRIDGE_TOKEN"), "Bearer auth token (persisted in ~/.config/kitty-mobile/token if omitted)")
 	socketGlob := flag.String("socket-glob", envOr("KITTY_SOCKET_GLOB", "/tmp/kitty-*"), "Glob pattern for Kitty Unix sockets")
 	publicURL := flag.String("public-url", os.Getenv("KITTY_BRIDGE_PUBLIC_URL"), "Public URL (e.g. https://kitty.example.com) for pairing QR code")
-	enableTunnel := flag.Bool("tunnel", envBool("KITTY_BRIDGE_TUNNEL", false), "Start a Cloudflare Quick Tunnel (trycloudflare.com)")
+	enableTunnel := flag.Bool("tunnel", envBool("KITTY_BRIDGE_TUNNEL", false), "Start a Cloudflare Tunnel (auto-detects ~/.cloudflared/config.yml or uses trycloudflare.com quick tunnel)")
 	tunnelName := flag.String("tunnel-name", strings.TrimSpace(os.Getenv("KITTY_BRIDGE_TUNNEL_NAME")), "Start a named Cloudflare Tunnel (cloudflared tunnel run <name>)")
 	showQR := flag.Bool("qr", true, "Print pairing QR code on startup")
 	showVersion := flag.Bool("version", false, "Print version and exit")
@@ -120,9 +120,15 @@ func main() {
 	defer stopSignals()
 
 	var activeTunnel *tunnel.Tunnel
-	resolvedPublicURL := strings.TrimRight(strings.TrimSpace(*publicURL), "/")
-
-	trimmedTunnelName := strings.TrimSpace(*tunnelName)
+	trimmedTunnelName, resolvedPublicURL, autoDetectedTunnel := resolveTunnelConfig(
+		*enableTunnel,
+		*tunnelName,
+		*publicURL,
+		tunnel.DetectCloudflaredConfig,
+	)
+	if autoDetectedTunnel {
+		log.Printf("detected configured cloudflare named tunnel %q (%s) from ~/.cloudflared/config.yml", trimmedTunnelName, resolvedPublicURL)
+	}
 	if trimmedTunnelName != "" {
 		log.Printf("starting cloudflare named tunnel %q...", trimmedTunnelName)
 		t, err := tunnel.StartNamedTunnel(ctx, trimmedTunnelName)
@@ -196,6 +202,33 @@ func resolveListenAddr(addr string, addrExplicit bool, enableTunnel bool, tunnel
 		return "0.0.0.0:8787"
 	}
 	return addr
+}
+
+func resolveTunnelConfig(
+	enableTunnel bool,
+	tunnelName string,
+	publicURL string,
+	detectFn func(string) (string, string, bool),
+) (resolvedTunnelName string, resolvedPublicURL string, autoDetected bool) {
+	resolvedPublicURL = strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	resolvedTunnelName = strings.TrimSpace(tunnelName)
+	if resolvedTunnelName != "" || !enableTunnel || detectFn == nil {
+		return resolvedTunnelName, resolvedPublicURL, false
+	}
+	ref, host, ok := detectFn("~/.cloudflared/config.yml")
+	ref = strings.TrimSpace(ref)
+	host = strings.TrimRight(strings.TrimSpace(host), "/")
+	if !ok || ref == "" {
+		return "", resolvedPublicURL, false
+	}
+	resolvedTunnelName = ref
+	if resolvedPublicURL == "" && host != "" {
+		if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
+			host = "https://" + host
+		}
+		resolvedPublicURL = host
+	}
+	return resolvedTunnelName, resolvedPublicURL, true
 }
 
 func buildPairingPayload(listenAddr, publicURL, token string, outboundIPFn func() string) pairingPayload {

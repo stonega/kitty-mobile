@@ -58,7 +58,7 @@ func NewServer(cfg Config) *Server {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.5.0"
+		cfg.Version = "0.6.0"
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = defaultWSPingInterval
@@ -100,6 +100,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/sessions", s.withAuth(s.handleListSessions))
 	s.mux.HandleFunc("GET /api/window/text", s.withAuth(s.handleGetWindowText))
 	s.mux.HandleFunc("GET /api/window/plain", s.withAuth(s.handleGetWindowPlain))
+	s.mux.HandleFunc("GET /api/window/export", s.withAuth(s.handleExportWindow))
 	s.mux.HandleFunc("POST /api/window/text", s.withAuth(s.handleSendText))
 	s.mux.HandleFunc("POST /api/window/key", s.withAuth(s.handleSendKey))
 	s.mux.HandleFunc("POST /api/window/focus", s.withAuth(s.handleFocusWindow))
@@ -324,6 +325,94 @@ func (s *Server) handleGetWindowPlain(w http.ResponseWriter, r *http.Request) {
 		resp["cwd"] = meta.Cwd
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleExportWindow(w http.ResponseWriter, r *http.Request) {
+	socketPath := r.URL.Query().Get("socket")
+	id, err := strconv.Atoi(r.URL.Query().Get("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid id"})
+		return
+	}
+	if err := s.validateSocketAndID(socketPath, id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "md"
+	}
+	if format != "md" && format != "txt" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid format: must be \"md\" or \"txt\""})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
+	defer cancel()
+
+	raw, err := kitty.GetText(ctx, socketPath, id, "all", false, false)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	text, _ := sanitizePlainText(raw)
+	meta, _ := kitty.GetWindowMeta(ctx, socketPath, id)
+
+	filename := fmt.Sprintf("kitty-window-%d.%s", id, format)
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+
+	if format == "txt" {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(text))
+		return
+	}
+
+	title := ""
+	cwd := ""
+	if meta != nil {
+		title = strings.TrimSpace(meta.Title)
+		cwd = strings.TrimSpace(meta.Cwd)
+	}
+	body := formatMarkdownExport(id, title, cwd, time.Now().UTC(), text)
+	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(body))
+}
+
+func formatMarkdownExport(id int, title, cwd string, ts time.Time, text string) string {
+	heading := title
+	if heading == "" {
+		heading = fmt.Sprintf("Kitty Window %d", id)
+	}
+
+	fence := "```"
+	for strings.Contains(text, fence) {
+		fence += "`"
+	}
+
+	var b strings.Builder
+	b.WriteString("# ")
+	b.WriteString(heading)
+	b.WriteString("\n\n")
+	if cwd != "" {
+		b.WriteString("- **CWD**: `")
+		b.WriteString(cwd)
+		b.WriteString("`\n")
+	}
+	b.WriteString("- **Timestamp**: ")
+	b.WriteString(ts.Format(time.RFC3339))
+	b.WriteString("\n\n")
+	b.WriteString(fence)
+	b.WriteString("text\n")
+	b.WriteString(text)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		b.WriteString("\n")
+	}
+	b.WriteString(fence)
+	b.WriteString("\n")
+	return b.String()
 }
 
 type sendTextRequest struct {
