@@ -2,8 +2,8 @@
 
 Control your **already-open [Kitty](https://sw.kovidgoyal.net/kitty/) terminal sessions** from your phone — over LAN or anywhere on 4G/5G — purpose-built for AI coding workflows (**Codex**, **agy CLI**, **Claude Code**, and interactive TUIs).
 
-- **Desktop Daemon (`server/` — `kitty-bridge`)**: Single-binary Go daemon that speaks Kitty's native DCS remote-control protocol directly over local Unix Domain Sockets (`/tmp/kitty-*`) with zero subprocess fork overhead. Provides a REST API (including window title renaming via `POST /api/window/title`, screen clearing via `POST /api/window/clear`, runtime observability via `GET /api/metrics`, and enhanced session metadata with live `preview_line` output snippets), SHA-256 deduplicated WebSocket streaming with 25s keepalive, constant-time Bearer token auth, and a terminal pairing QR code.
-- **Mobile App (`mobile/`)**: Expo (React Native + TypeScript) client with custom Kitty Mobile app & adaptive icons, an offline-bundled `xterm.js` WebView (flicker-free DEC 2026 synchronized output) with 4 color themes (`GitHub Dark`, `Catppuccin Mocha`, `Tokyo Night`, `Solarized Dark`), multi-server profiles & quick switcher, live last-line output previews (`preview_line`) with 5s auto-refresh, session search and `All` / `AI` / `Running` filter chips, an in-terminal quick session switcher sheet, custom tab/window launch dialog, desktop window focus/rename/close actions, a native multiline prompt composer with AI CLI quick-action keys and an expandable 2nd-row power shortcut bar (`Shift+Tab`, `Ctrl+L/A/E/R/Z`, `PgUp/PgDn`, `Home/End`), quick AI coding prompt templates, persistent command history recall, plain-text ANSI-stripped reader & share/copy mode, agent completion (`running` → `idle`) haptic & banner alerts, a live server diagnostics card in Settings (`GET /api/metrics`), and QR code pairing.
+- **Desktop Daemon (`server/` — `kitty-bridge`)**: Single-binary Go daemon that speaks Kitty's native DCS remote-control protocol directly over local Unix Domain Sockets (`/tmp/kitty-*`) with zero subprocess fork overhead. Provides a REST API (including window title renaming via `POST /api/window/title`, screen clearing via `POST /api/window/clear`, remote scrolling via `POST /api/window/scroll`, ANSI-stripped plain-text retrieval via `GET /api/window/plain`, runtime observability via `GET /api/metrics`, and enhanced session metadata with live `preview_line` output snippets), SHA-256 deduplicated WebSocket streaming with 25s keepalive, constant-time Bearer token auth, and a terminal pairing QR code.
+- **Mobile App (`mobile/`)**: Expo (React Native + TypeScript) client with custom Kitty Mobile app & adaptive icons, an offline-bundled `xterm.js` WebView (flicker-free DEC 2026 synchronized output) with 4 color themes (`GitHub Dark`, `Catppuccin Mocha`, `Tokyo Night`, `Solarized Dark`) and persistent font size with quick presets, multi-server profiles & quick switcher, pinned/favorite sessions with top sorting, live last-line output previews (`preview_line`) with 5s auto-refresh, session search and `All` / `Pinned` / `AI` / `Running` filter chips, background agent completion alerts (`running` → `idle` tappable toast + haptic) on the Sessions list and in-terminal banner, an in-terminal quick session switcher sheet, contextual AI approval quick-action bar (`Yes` / `No` / `Enter` / `Esc`), custom tab/window launch dialog, desktop window focus/rename/close actions, a native multiline prompt composer with an AI CLI slash-command quick-picker (`/compact`, `/status`, `/diff`, `/clear`, `/help`, `/model`, `/plan`), AI CLI quick-action keys and an expandable 2nd-row power shortcut bar (`Shift+Tab`, `Ctrl+L/A/E/R/Z`, `PgUp/PgDn`, `Home/End`), quick AI coding prompt templates, persistent command history recall, plain-text ANSI-stripped reader with search/line filter & share/copy mode, Android hardware Back button / gesture navigation (with double-back to exit), a live server diagnostics card in Settings (`GET /api/metrics`), and QR code pairing.
 
 ---
 
@@ -28,7 +28,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--install-dir DIR` | `INSTALL_DIR` | `$HOME/.local/bin` | Binary installation directory |
-| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.3.0`) |
+| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.4.0`) |
 | `--repo OWNER/REPO` | `KITTY_MOBILE_REPO` | `stonega/kitty-mobile` | GitHub repository for releases/source |
 | `--from-source` | — | off | Force building from Go source |
 | `--source-dir DIR` | `KITTY_MOBILE_SOURCE_DIR` | — | Local repository path for source build |
@@ -225,8 +225,10 @@ All endpoints except `GET /api/health` require `Authorization: Bearer <token>` (
 | `GET /api/sessions` | Discover running Kitty instances, tabs, and windows (with per-window `preview_line` output snippets), plus top-level `server_version` and `active_ws_clients` |
 | `GET /api/metrics` | Daemon metrics: `{version, uptime_sec, active_ws_clients, discovered_sockets, timestamp}` |
 | `GET /api/window/text` | Fetch current terminal screen contents for a window (`socket`, `id`) |
+| `GET /api/window/plain` | Fetch ANSI-stripped plain-text terminal contents (`socket`, `id`, optional `extent=screen\|all`) returning `{text, lines, cols, rows, title, cwd}` |
 | `POST /api/window/text` | Send text/prompt input to a window (`{socket, id, text, enter}`) |
 | `POST /api/window/key` | Send a special key sequence (e.g. `Enter`, `Esc`, `Tab`, `Ctrl+C`) to a window |
+| `POST /api/window/scroll` | Scroll a Kitty window (`{socket, id, amount}`: `"page_up"`, `"page_down"`, `"home"`, `"end"`, or integer line delta) |
 | `POST /api/window/clear` | Clear/redraw a Kitty window's terminal screen (`{socket, id}`) |
 | `POST /api/window/focus` | Focus a Kitty window on the desktop (`{socket, id}`) |
 | `POST /api/window/title` | Rename a Kitty window title (`{socket, id, title}`) |

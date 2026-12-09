@@ -300,6 +300,11 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 				return false, nil, "no such window"
 			}
 			return true, nil, ""
+		case "scroll-window":
+			if req.Payload["match"] == "id:999" {
+				return false, nil, "no such window"
+			}
+			return true, nil, ""
 		default:
 			return false, nil, "unsupported cmd: " + req.Cmd
 		}
@@ -479,6 +484,53 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 
 		if err := SetWindowTitle(ctx, fake.socketPath, 999, "nope"); err == nil {
 			t.Fatal("expected error setting title on unknown window")
+		}
+	})
+
+	t.Run("scroll-window", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			amount any
+			want   []any
+		}{
+			{name: "page_up", amount: "page_up", want: []any{"page_up"}},
+			{name: "page_down", amount: "page_down", want: []any{"page_down"}},
+			{name: "home maps to start", amount: "home", want: []any{"start"}},
+			{name: "end", amount: "end", want: []any{"end"}},
+			{name: "positive int", amount: 5, want: []any{float64(5), "v"}},
+			{name: "negative int", amount: -10, want: []any{float64(-10), "v"}},
+			{name: "whole float64", amount: float64(3), want: []any{float64(3), "v"}},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := ScrollWindow(ctx, fake.socketPath, 42, tc.amount); err != nil {
+					t.Fatalf("ScrollWindow(%v): %v", tc.amount, err)
+				}
+				req, ok := fake.lastRequest()
+				if !ok || req.Cmd != "scroll-window" || req.Payload["match"] != "id:42" {
+					t.Fatalf("unexpected scroll-window req: %+v", req)
+				}
+				gotAmt, ok := req.Payload["amount"].([]any)
+				if !ok || len(gotAmt) != len(tc.want) {
+					t.Fatalf("got amount %#v, want %#v", req.Payload["amount"], tc.want)
+				}
+				for i := range tc.want {
+					if gotAmt[i] != tc.want[i] {
+						t.Fatalf("amount[%d] = %#v, want %#v", i, gotAmt[i], tc.want[i])
+					}
+				}
+			})
+		}
+
+		invalidAmounts := []any{nil, "", "sideways", 1.5, true, []any{}}
+		for _, bad := range invalidAmounts {
+			if err := ScrollWindow(ctx, fake.socketPath, 42, bad); err == nil {
+				t.Fatalf("expected error for invalid amount %#v", bad)
+			}
+		}
+
+		if err := ScrollWindow(ctx, fake.socketPath, 999, "page_up"); err == nil {
+			t.Fatal("expected error scrolling unknown window")
 		}
 	})
 

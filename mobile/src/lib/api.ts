@@ -169,6 +169,62 @@ export async function clearWindow(
   }
 }
 
+export type ScrollAmount = 'page_up' | 'page_down' | 'home' | 'end' | number;
+
+export async function scrollWindow(
+  cfg: ServerConfig,
+  socket: string,
+  id: number,
+  amount: ScrollAmount
+): Promise<void> {
+  const base = normalizeBaseUrl(cfg.url);
+  const res = await fetch(`${base}/api/window/scroll`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ socket, id, amount }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to scroll window'));
+  }
+}
+
+export interface PlainTextResponse {
+  text: string;
+  lines: number;
+  cols?: number;
+  rows?: number;
+  title?: string;
+  cwd?: string;
+}
+
+export async function fetchPlainText(
+  cfg: ServerConfig,
+  socket: string,
+  id: number,
+  extent?: 'screen' | 'all'
+): Promise<PlainTextResponse> {
+  const base = normalizeBaseUrl(cfg.url);
+  const params = new URLSearchParams({
+    socket,
+    id: String(id),
+  });
+  if (extent) {
+    params.set('extent', extent);
+  }
+  const res = await fetch(`${base}/api/window/plain?${params.toString()}`, {
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to fetch plain text'));
+  }
+  return res.json();
+}
+
 export function buildWindowWsUrl(cfg: ServerConfig, socket: string, windowId: number): string {
   const base = normalizeBaseUrl(cfg.url);
   const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');

@@ -1,10 +1,11 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Platform,
   ScrollView,
   Share,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from 'react-native';
@@ -45,25 +46,103 @@ export function stripAnsi(input: string): string {
     .replace(/\n+$/, '');
 }
 
+function renderHighlightedLine(
+  line: string,
+  lowerQuery: string,
+  lineIdx: number
+): React.ReactNode[] {
+  const lowerLine = line.toLowerCase();
+  const queryLen = lowerQuery.length;
+  const parts: React.ReactNode[] = [];
+  let cursor = 0;
+  let matchIdx = 0;
+
+  while (cursor < line.length) {
+    const found = lowerLine.indexOf(lowerQuery, cursor);
+    if (found === -1) {
+      parts.push(line.slice(cursor));
+      break;
+    }
+    if (found > cursor) {
+      parts.push(line.slice(cursor, found));
+    }
+    parts.push(
+      <Text key={`m-${lineIdx}-${matchIdx++}`} style={styles.highlight}>
+        {line.slice(found, found + queryLen)}
+      </Text>
+    );
+    cursor = found + queryLen;
+  }
+
+  return parts;
+}
+
 export function PlainTextReader({
   ansi,
   fontSize = 12,
   onClose,
 }: PlainTextReaderProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterOnly, setFilterOnly] = useState(false);
+
   const plainText = useMemo(() => stripAnsi(ansi), [ansi]);
-  const lineCount = useMemo(
-    () => (plainText ? plainText.split('\n').length : 0),
+  const lines = useMemo(
+    () => (plainText ? plainText.split('\n') : []),
     [plainText]
   );
+  const lineCount = lines.length;
+
+  const trimmedQuery = searchQuery.trim();
+  const lowerQuery = trimmedQuery.toLowerCase();
+
+  const { matchedLines, matchCount } = useMemo(() => {
+    if (!lowerQuery) {
+      return { matchedLines: lines, matchCount: 0 };
+    }
+    const matched: string[] = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].toLowerCase().includes(lowerQuery)) {
+        matched.push(lines[i]);
+      }
+    }
+    return { matchedLines: matched, matchCount: matched.length };
+  }, [lines, lowerQuery]);
+
+  const renderedContent = useMemo(() => {
+    if (!plainText) return null;
+    if (!lowerQuery) return plainText;
+
+    const targetLines = filterOnly ? matchedLines : lines;
+    if (targetLines.length === 0) return null;
+
+    const nodes: React.ReactNode[] = [];
+    for (let i = 0; i < targetLines.length; i++) {
+      const line = targetLines[i];
+      if (i > 0) nodes.push('\n');
+      if (line.toLowerCase().includes(lowerQuery)) {
+        nodes.push(...renderHighlightedLine(line, lowerQuery, i));
+      } else {
+        nodes.push(line);
+      }
+    }
+    return nodes;
+  }, [plainText, lowerQuery, filterOnly, matchedLines, lines]);
 
   const handleShare = async () => {
-    if (!plainText) return;
+    const textToShare =
+      lowerQuery && filterOnly ? matchedLines.join('\n') : plainText;
+    if (!textToShare) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     try {
-      await Share.share({ message: plainText });
+      await Share.share({ message: textToShare });
     } catch {
       // ignore share dismissal or error
     }
+  };
+
+  const handleToggleFilter = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setFilterOnly((v) => !v);
   };
 
   const readerFontSize = Math.max(11, Math.min(18, fontSize + 1));
@@ -81,8 +160,12 @@ export function PlainTextReader({
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleShare}
-            disabled={!plainText}
-            style={[styles.shareBtn, !plainText && styles.shareBtnDisabled]}
+            disabled={!plainText || (Boolean(lowerQuery) && filterOnly && matchCount === 0)}
+            style={[
+              styles.shareBtn,
+              (!plainText || (Boolean(lowerQuery) && filterOnly && matchCount === 0)) &&
+                styles.shareBtnDisabled,
+            ]}
           >
             <Ionicons name="share-outline" size={14} color="#e6edf3" />
             <Text style={styles.shareBtnText}>Share / Copy</Text>
@@ -100,20 +183,77 @@ export function PlainTextReader({
         </View>
       </View>
 
+      <View style={styles.searchRow}>
+        <View style={styles.searchInputWrap}>
+          <Ionicons name="search-outline" size={14} color="#8b949e" />
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder="Search or grep lines..."
+            placeholderTextColor="#6e7681"
+            style={styles.searchInput}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+          />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity
+              onPress={() => setSearchQuery('')}
+              hitSlop={8}
+              style={styles.clearBtn}
+              accessibilityLabel="Clear search"
+            >
+              <Ionicons name="close-circle" size={15} color="#8b949e" />
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {lowerQuery.length > 0 && (
+          <Text style={styles.matchCount}>
+            {matchCount} {matchCount === 1 ? 'match' : 'matches'}
+          </Text>
+        )}
+
+        <TouchableOpacity
+          activeOpacity={0.75}
+          onPress={handleToggleFilter}
+          style={[styles.filterBtn, filterOnly && styles.filterBtnActive]}
+          accessibilityLabel={filterOnly ? 'Show all lines' : 'Filter matching lines'}
+        >
+          <Ionicons
+            name="funnel-outline"
+            size={13}
+            color={filterOnly ? '#79c0ff' : '#8b949e'}
+          />
+          <Text style={[styles.filterBtnText, filterOnly && styles.filterBtnTextActive]}>
+            Filter
+          </Text>
+        </TouchableOpacity>
+      </View>
+
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator
+        keyboardShouldPersistTaps="handled"
       >
-        <Text
-          selectable
-          style={[
-            styles.text,
-            { fontSize: readerFontSize, lineHeight: Math.round(readerFontSize * 1.45) },
-          ]}
-        >
-          {plainText || '(No terminal output yet)'}
-        </Text>
+        {renderedContent !== null ? (
+          <Text
+            selectable
+            style={[
+              styles.text,
+              { fontSize: readerFontSize, lineHeight: Math.round(readerFontSize * 1.45) },
+            ]}
+          >
+            {renderedContent}
+          </Text>
+        ) : (
+          <Text style={styles.emptyText}>
+            {plainText
+              ? `No lines matching "${trimmedQuery}"`
+              : '(No terminal output yet)'}
+          </Text>
+        )}
       </ScrollView>
     </View>
   );
@@ -182,6 +322,66 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  searchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: '#12171e',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#30363d',
+  },
+  searchInputWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 30,
+    paddingHorizontal: 8,
+    borderRadius: 7,
+    backgroundColor: '#0d1117',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  searchInput: {
+    flex: 1,
+    color: '#e6edf3',
+    fontSize: 12,
+    paddingVertical: 0,
+  },
+  clearBtn: {
+    padding: 2,
+  },
+  matchCount: {
+    color: '#8b949e',
+    fontSize: 11,
+    fontWeight: '600',
+    fontVariant: ['tabular-nums'],
+  },
+  filterBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    height: 30,
+    paddingHorizontal: 8,
+    borderRadius: 7,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  filterBtnActive: {
+    backgroundColor: '#1f6feb22',
+    borderColor: '#388bfd',
+  },
+  filterBtnText: {
+    color: '#8b949e',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  filterBtnTextActive: {
+    color: '#79c0ff',
+  },
   scroll: {
     flex: 1,
   },
@@ -192,5 +392,16 @@ const styles = StyleSheet.create({
   text: {
     color: '#e6edf3',
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  highlight: {
+    backgroundColor: '#d2992244',
+    color: '#f2cc60',
+    fontWeight: '700',
+  },
+  emptyText: {
+    color: '#8b949e',
+    fontSize: 13,
+    textAlign: 'center',
+    marginTop: 24,
   },
 });

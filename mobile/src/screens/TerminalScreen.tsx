@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -6,6 +6,7 @@ import {
   Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -16,9 +17,15 @@ import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { buildWindowWsUrl, formatCwd } from '../lib/api';
 import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  loadTerminalFontSize,
   loadTerminalTheme,
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
   recordCommandHistory,
+  saveTerminalFontSize,
   saveTerminalTheme,
+  TERMINAL_FONT_SIZE_PRESETS,
   TERMINAL_THEMES,
   type TerminalThemeId,
 } from '../lib/promptStore';
@@ -28,8 +35,34 @@ import { PromptInputBar } from '../components/PromptInputBar';
 import { PromptTemplatesSheet } from '../components/PromptTemplatesSheet';
 import { HistorySheet } from '../components/HistorySheet';
 import { SessionSwitcherSheet } from '../components/SessionSwitcherSheet';
-import { PlainTextReader } from '../components/PlainTextReader';
+import { PlainTextReader, stripAnsi } from '../components/PlainTextReader';
 import type { ScreenFrameMessage, SelectedWindow, ServerConfig } from '../types/kitty';
+
+const APPROVAL_PROMPT_PATTERNS: RegExp[] = [
+  /\(\s*y\s*\/\s*n\s*\)/i,
+  /\[\s*y\s*\/\s*n\s*\]/i,
+  /\b(approve|allow|confirm)\b/i,
+  /\bcontinue\s*\?/i,
+  /\bpress\s+enter\b/i,
+  /\bdo\s+you\s+want\s+to\b/i,
+];
+
+function detectApprovalPromptKey(ansi: string): string | null {
+  if (!ansi) return null;
+  const tail = ansi.length > 4000 ? ansi.slice(-4000) : ansi;
+  const cleaned = stripAnsi(tail);
+  if (!cleaned) return null;
+  const nonEmptyLines = cleaned
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (nonEmptyLines.length === 0) return null;
+
+  const recentLines = nonEmptyLines.slice(-6);
+  const recentBlock = recentLines.join('\n');
+  const matched = APPROVAL_PROMPT_PATTERNS.some((pattern) => pattern.test(recentBlock));
+  return matched ? recentBlock : null;
+}
 
 interface TerminalScreenProps {
   config: ServerConfig;
@@ -59,7 +92,7 @@ export function TerminalScreen({
   const [title, setTitle] = useState(selected.window.title || selected.tabTitle);
   const [cwd, setCwd] = useState(selected.window.cwd || '');
   const [status, setStatus] = useState<'running' | 'idle'>('idle');
-  const [fontSize, setFontSize] = useState(10);
+  const [fontSize, setFontSize] = useState(DEFAULT_TERMINAL_FONT_SIZE);
   const [theme, setTheme] = useState<TerminalThemeId>('github-dark');
   const [scrollbackMode, setScrollbackMode] = useState(false);
   const [readerMode, setReaderMode] = useState(false);
@@ -67,6 +100,7 @@ export function TerminalScreen({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [agentFinishedBanner, setAgentFinishedBanner] = useState(false);
+  const [dismissedApprovalKey, setDismissedApprovalKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [renameOpen, setRenameOpen] = useState(false);
@@ -82,6 +116,9 @@ export function TerminalScreen({
     loadTerminalTheme()
       .then((saved) => setTheme(saved))
       .catch(() => {});
+    loadTerminalFontSize()
+      .then((saved) => setFontSize(saved))
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -94,6 +131,7 @@ export function TerminalScreen({
     prevStatusRef.current = 'idle';
     setScrollbackMode(false);
     setAgentFinishedBanner(false);
+    setDismissedApprovalKey(null);
     setErrorMsg(null);
   }, [activeSelected.socket, activeSelected.window.id]);
 
@@ -274,6 +312,64 @@ export function TerminalScreen({
     });
   }, []);
 
+  const updateFontSize = useCallback((updater: (current: number) => number) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setFontSize((current) => {
+      const next = Math.max(
+        MIN_TERMINAL_FONT_SIZE,
+        Math.min(MAX_TERMINAL_FONT_SIZE, updater(current))
+      );
+      if (next !== current) {
+        saveTerminalFontSize(next).catch(() => {});
+      }
+      return next;
+    });
+  }, []);
+
+  const handleCycleFontSizePreset = useCallback(() => {
+    updateFontSize((current) => {
+      const nextPreset = TERMINAL_FONT_SIZE_PRESETS.find((preset) => preset > current);
+      return nextPreset ?? TERMINAL_FONT_SIZE_PRESETS[0];
+    });
+  }, [updateFontSize]);
+
+  const approvalPromptKey = useMemo(() => {
+    if (!connected || scrollbackMode) return null;
+    return detectApprovalPromptKey(ansi);
+  }, [ansi, connected, scrollbackMode]);
+
+  const showApprovalStrip =
+    approvalPromptKey !== null && approvalPromptKey !== dismissedApprovalKey;
+
+  const handleApprovalAction = useCallback(
+    (action: 'yes' | 'no' | 'enter' | 'escape') => {
+      if (action === 'yes') {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+        handleSendText('y', true);
+      } else if (action === 'no') {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        handleSendText('n', true);
+      } else if (action === 'enter') {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        handleSendKey('enter');
+      } else {
+        Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        handleSendKey('escape');
+      }
+      if (approvalPromptKey) {
+        setDismissedApprovalKey(approvalPromptKey);
+      }
+    },
+    [approvalPromptKey, handleSendKey, handleSendText]
+  );
+
+  const handleDismissApproval = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (approvalPromptKey) {
+      setDismissedApprovalKey(approvalPromptKey);
+    }
+  }, [approvalPromptKey]);
+
   const handleSelectWindow = useCallback(
     (next: SelectedWindow) => {
       setSwitcherOpen(false);
@@ -414,14 +510,23 @@ export function TerminalScreen({
               <Ionicons name="color-palette-outline" size={15} color="#c9d1d9" />
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={() => setFontSize((s) => Math.max(7, s - 1))}
+              onPress={() => updateFontSize((s) => s - 1)}
               style={styles.ctrlBtn}
+              accessibilityLabel="Decrease font size"
             >
               <Text style={styles.ctrlText}>A-</Text>
             </TouchableOpacity>
             <TouchableOpacity
-              onPress={() => setFontSize((s) => Math.min(18, s + 1))}
+              onPress={handleCycleFontSizePreset}
+              style={styles.fontSizeBadge}
+              accessibilityLabel={`Cycle font size preset, current ${fontSize}`}
+            >
+              <Text style={styles.fontSizeBadgeText}>{fontSize}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => updateFontSize((s) => s + 1)}
               style={styles.ctrlBtn}
+              accessibilityLabel="Increase font size"
             >
               <Text style={styles.ctrlText}>A+</Text>
             </TouchableOpacity>
@@ -541,6 +646,66 @@ export function TerminalScreen({
           scrollToBottom={scrollbackMode}
           theme={theme}
         />
+      )}
+
+      {showApprovalStrip && (
+        <View style={styles.approvalStrip}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            contentContainerStyle={styles.approvalActions}
+            style={styles.approvalScroll}
+          >
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => handleApprovalAction('yes')}
+              style={[styles.approvalBtn, styles.approvalBtnYes]}
+              accessibilityLabel="Send yes and Enter"
+            >
+              <Text style={[styles.approvalBtnText, styles.approvalBtnTextYes]}>
+                ✓ Yes
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => handleApprovalAction('no')}
+              style={[styles.approvalBtn, styles.approvalBtnNo]}
+              accessibilityLabel="Send no and Enter"
+            >
+              <Text style={[styles.approvalBtnText, styles.approvalBtnTextNo]}>
+                ✗ No
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => handleApprovalAction('enter')}
+              style={[styles.approvalBtn, styles.approvalBtnPrimary]}
+              accessibilityLabel="Send Enter"
+            >
+              <Text style={[styles.approvalBtnText, styles.approvalBtnTextPrimary]}>
+                ↵ Enter
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => handleApprovalAction('escape')}
+              style={styles.approvalBtn}
+              accessibilityLabel="Send Escape"
+            >
+              <Text style={styles.approvalBtnText}>Esc</Text>
+            </TouchableOpacity>
+          </ScrollView>
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={handleDismissApproval}
+            hitSlop={8}
+            style={styles.approvalDismissBtn}
+            accessibilityLabel="Dismiss quick approval bar"
+          >
+            <Ionicons name="close" size={15} color="#8b949e" />
+          </TouchableOpacity>
+        </View>
       )}
 
       <ShortcutBar onSendKey={handleSendKey} onSendText={handleSendText} />
@@ -759,8 +924,8 @@ const styles = StyleSheet.create({
   },
   ctrlBtn: {
     height: 30,
-    minWidth: 30,
-    paddingHorizontal: 6,
+    minWidth: 28,
+    paddingHorizontal: 5,
     borderRadius: 6,
     backgroundColor: '#21262d',
     alignItems: 'center',
@@ -770,6 +935,85 @@ const styles = StyleSheet.create({
     color: '#c9d1d9',
     fontSize: 11,
     fontWeight: '700',
+  },
+  fontSizeBadge: {
+    height: 30,
+    minWidth: 24,
+    paddingHorizontal: 5,
+    borderRadius: 6,
+    backgroundColor: '#1f6feb22',
+    borderWidth: 1,
+    borderColor: '#388bfd66',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fontSizeBadgeText: {
+    color: '#79c0ff',
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  approvalStrip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#161b22',
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#d2992266',
+    paddingRight: 8,
+  },
+  approvalScroll: {
+    flex: 1,
+  },
+  approvalActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    gap: 6,
+  },
+  approvalBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  approvalBtnYes: {
+    backgroundColor: '#23863633',
+    borderColor: '#3fb950',
+  },
+  approvalBtnNo: {
+    backgroundColor: '#f8514922',
+    borderColor: '#f85149',
+  },
+  approvalBtnPrimary: {
+    backgroundColor: '#1f6feb22',
+    borderColor: '#388bfd',
+  },
+  approvalBtnText: {
+    color: '#e6edf3',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  approvalBtnTextYes: {
+    color: '#3fb950',
+  },
+  approvalBtnTextNo: {
+    color: '#ff7b72',
+  },
+  approvalBtnTextPrimary: {
+    color: '#79c0ff',
+  },
+  approvalDismissBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 7,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   errorBar: {
     flexDirection: 'row',

@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
+import * as Haptics from 'expo-haptics';
 import {
   closeWindow,
   fetchSessions,
@@ -23,8 +24,10 @@ import {
   launchWindow,
   setWindowTitle,
 } from '../lib/api';
+import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
 import type {
   KittyInstance,
+  KittyTab,
   KittyWindow,
   SelectedWindow,
   ServerConfig,
@@ -40,9 +43,13 @@ interface SessionsScreenProps {
   onOpenSettings: () => void;
 }
 
-type FilterMode = 'all' | 'ai' | 'running';
+type FilterMode = 'all' | 'pinned' | 'ai' | 'running';
 
 const AI_APPS = new Set(['codex', 'agy', 'claude', 'opencode', 'gemini', 'aider']);
+
+function getWindowKey(socket: string, windowId: number): string {
+  return `${socket}::${windowId}`;
+}
 
 function getWindowBadge(win: KittyWindow): { label: string; isRunning: boolean; isAI: boolean } {
   const proc = getPrimaryProcessName(win.foreground_processes, win.cmdline);
@@ -74,6 +81,19 @@ export function SessionsScreen({
   const [notice, setNotice] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const inFlightRef = useRef(false);
+
+  // Pinned windows state (`${socket}::${windowId}`)
+  const [pinnedKeys, setPinnedKeys] = useState<string[]>([]);
+  const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
+
+  // Background agent completion alert state (running -> idle on auto-refresh)
+  const [completionAlert, setCompletionAlert] = useState<{
+    title: string;
+    selected: SelectedWindow;
+  } | null>(null);
+  const prevRunningRef = useRef<Map<string, boolean>>(new Map());
+  const hasBaselineRef = useRef(false);
+  const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -128,11 +148,52 @@ export function SessionsScreen({
     return () => sub.remove();
   }, [switcherOpen, launchTarget, renameTarget, searchQuery, filterMode]);
 
+  useEffect(() => {
+    loadPinnedWindows()
+      .then((keys) => setPinnedKeys(keys))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (completionTimerRef.current) {
+        clearTimeout(completionTimerRef.current);
+      }
+    };
+  }, []);
+
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
     setTimeout(() => {
       setNotice((prev) => (prev === msg ? null : prev));
     }, 2200);
+  }, []);
+
+  const triggerCompletionAlert = useCallback((title: string, selected: SelectedWindow) => {
+    if (Platform.OS !== 'web') {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    }
+    setCompletionAlert({ title, selected });
+    if (completionTimerRef.current) {
+      clearTimeout(completionTimerRef.current);
+    }
+    completionTimerRef.current = setTimeout(() => {
+      setCompletionAlert(null);
+      completionTimerRef.current = null;
+    }, 8000);
+  }, []);
+
+  const togglePin = useCallback((socket: string, windowId: number) => {
+    const key = getWindowKey(socket, windowId);
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    setPinnedKeys((prev) => {
+      const exists = prev.includes(key);
+      const next = exists ? prev.filter((k) => k !== key) : [key, ...prev];
+      void savePinnedWindows(next).catch(() => {});
+      return next;
+    });
   }, []);
 
   const load = useCallback(
@@ -147,7 +208,45 @@ export function SessionsScreen({
       }
       try {
         const res = await fetchSessions(config);
-        setInstances(res.instances || []);
+        const nextInstances = res.instances || [];
+
+        const nextRunning = new Map<string, boolean>();
+        let completed: { title: string; selected: SelectedWindow } | null = null;
+        for (const inst of nextInstances) {
+          for (const osw of inst.os_windows) {
+            for (const tab of osw.tabs) {
+              for (const win of tab.windows) {
+                const key = getWindowKey(inst.socket, win.id);
+                const badge = getWindowBadge(win);
+                nextRunning.set(key, badge.isRunning);
+                if (
+                  silent &&
+                  hasBaselineRef.current &&
+                  prevRunningRef.current.get(key) === true &&
+                  !badge.isRunning &&
+                  !completed
+                ) {
+                  completed = {
+                    title: win.title || tab.title || `Window #${win.id}`,
+                    selected: {
+                      socket: inst.socket,
+                      instanceName: inst.name,
+                      tabTitle: tab.title,
+                      window: win,
+                    },
+                  };
+                }
+              }
+            }
+          }
+        }
+        prevRunningRef.current = nextRunning;
+        hasBaselineRef.current = true;
+
+        setInstances(nextInstances);
+        if (completed) {
+          triggerCompletionAlert(completed.title, completed.selected);
+        }
         if (silent) {
           setError(null);
         }
@@ -163,11 +262,14 @@ export function SessionsScreen({
         }
       }
     },
-    [config]
+    [config, triggerCompletionAlert]
   );
 
   useEffect(() => {
     setInstances([]);
+    prevRunningRef.current.clear();
+    hasBaselineRef.current = false;
+    setCompletionAlert(null);
     load(false);
   }, [load]);
 
@@ -181,6 +283,7 @@ export function SessionsScreen({
 
   const counts = useMemo(() => {
     let all = 0;
+    let pinned = 0;
     let ai = 0;
     let running = 0;
     for (const inst of instances) {
@@ -188,6 +291,7 @@ export function SessionsScreen({
         for (const tab of osw.tabs) {
           for (const win of tab.windows) {
             all += 1;
+            if (pinnedSet.has(getWindowKey(inst.socket, win.id))) pinned += 1;
             const b = getWindowBadge(win);
             if (b.isAI) ai += 1;
             if (b.isRunning) running += 1;
@@ -195,8 +299,8 @@ export function SessionsScreen({
         }
       }
     }
-    return { all, ai, running };
-  }, [instances]);
+    return { all, pinned, ai, running };
+  }, [instances, pinnedSet]);
 
   const filteredInstances = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -210,6 +314,9 @@ export function SessionsScreen({
               .map((tab) => {
                 const windows = tab.windows.filter((win) => {
                   const badge = getWindowBadge(win);
+                  if (filterMode === 'pinned' && !pinnedSet.has(getWindowKey(inst.socket, win.id))) {
+                    return false;
+                  }
                   if (filterMode === 'ai' && !badge.isAI) return false;
                   if (filterMode === 'running' && !badge.isRunning) return false;
                   if (q) {
@@ -239,14 +346,60 @@ export function SessionsScreen({
         return { ...inst, os_windows };
       })
       .filter((inst) => !isFiltering || inst.os_windows.length > 0);
-  }, [instances, searchQuery, filterMode]);
+  }, [instances, searchQuery, filterMode, pinnedSet]);
+
+  const pinnedEntries = useMemo(() => {
+    const entries: { inst: KittyInstance; tab: KittyTab; win: KittyWindow; key: string }[] = [];
+    for (const inst of filteredInstances) {
+      for (const osw of inst.os_windows) {
+        for (const tab of osw.tabs) {
+          for (const win of tab.windows) {
+            const key = getWindowKey(inst.socket, win.id);
+            if (pinnedSet.has(key)) {
+              entries.push({ inst, tab, win, key });
+            }
+          }
+        }
+      }
+    }
+    const order = new Map<string, number>();
+    pinnedKeys.forEach((k, idx) => order.set(k, idx));
+    entries.sort((a, b) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0));
+    return entries;
+  }, [filteredInstances, pinnedSet, pinnedKeys]);
+
+  const unpinnedInstances = useMemo(() => {
+    if (filterMode === 'pinned') return [];
+    const q = searchQuery.trim().toLowerCase();
+    const isFiltering = q.length > 0 || filterMode !== 'all';
+
+    return filteredInstances
+      .map((inst) => {
+        const os_windows = inst.os_windows
+          .map((osw) => {
+            const tabs = osw.tabs
+              .map((tab) => {
+                const windows = tab.windows.filter(
+                  (win) => !pinnedSet.has(getWindowKey(inst.socket, win.id))
+                );
+                return { ...tab, windows };
+              })
+              .filter((tab) => tab.windows.length > 0);
+            return { ...osw, tabs };
+          })
+          .filter((osw) => osw.tabs.length > 0);
+        return { ...inst, os_windows };
+      })
+      .filter((inst) => !isFiltering || inst.os_windows.length > 0);
+  }, [filteredInstances, filterMode, searchQuery, pinnedSet]);
 
   const hasVisibleWindows = useMemo(
     () =>
-      filteredInstances.some((inst) =>
+      pinnedEntries.length > 0 ||
+      unpinnedInstances.some((inst) =>
         inst.os_windows.some((osw) => osw.tabs.some((tab) => tab.windows.length > 0))
       ),
-    [filteredInstances]
+    [pinnedEntries, unpinnedInstances]
   );
 
   const openLaunchDialog = (inst: KittyInstance) => {
@@ -343,6 +496,129 @@ export function SessionsScreen({
 
   const canQuickSwitch = profiles.length > 1;
 
+  const renderWindowCard = (
+    inst: KittyInstance,
+    tab: KittyTab,
+    win: KittyWindow,
+    showInstanceTag = false
+  ) => {
+    const badge = getWindowBadge(win);
+    const winKey = getWindowKey(inst.socket, win.id);
+    const busyKey = `${inst.socket}-${win.id}`;
+    const isBusy = busyWindowKey === busyKey;
+    const isPinned = pinnedSet.has(winKey);
+    return (
+      <TouchableOpacity
+        key={winKey}
+        activeOpacity={0.75}
+        onPress={() =>
+          onSelectWindow({
+            socket: inst.socket,
+            instanceName: inst.name,
+            tabTitle: tab.title,
+            window: win,
+          })
+        }
+        style={[styles.card, isPinned && styles.cardPinned]}
+      >
+        <View style={styles.cardTop}>
+          <View style={styles.badges}>
+            <View style={[styles.procBadge, badge.isAI && styles.procBadgeAI]}>
+              <View
+                style={[
+                  styles.statusDot,
+                  badge.isRunning
+                    ? styles.dotRunning
+                    : win.needs_attention
+                      ? styles.dotAttention
+                      : styles.dotIdle,
+                ]}
+              />
+              <Text style={[styles.procBadgeText, badge.isAI && styles.procBadgeTextAI]}>
+                {badge.label}
+              </Text>
+            </View>
+            {win.is_focused && <Text style={styles.focusedTag}>ACTIVE</Text>}
+            {showInstanceTag && (
+              <Text style={styles.instanceTag} numberOfLines={1}>
+                {inst.name}
+              </Text>
+            )}
+          </View>
+          <View style={styles.cardTopRight}>
+            <Text style={styles.dims}>
+              {win.columns}×{win.lines}
+            </Text>
+            <TouchableOpacity
+              onPress={() => togglePin(inst.socket, win.id)}
+              style={styles.pinBtn}
+              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+              accessibilityLabel={isPinned ? 'Unpin session' : 'Pin session'}
+            >
+              <Ionicons
+                name={isPinned ? 'star' : 'star-outline'}
+                size={16}
+                color={isPinned ? '#e3b341' : '#6e7681'}
+              />
+            </TouchableOpacity>
+          </View>
+        </View>
+
+        <Text style={styles.cardTitle} numberOfLines={2}>
+          {win.title || tab.title || `Window #${win.id}`}
+        </Text>
+
+        {Boolean(win.preview_line?.trim()) && (
+          <View style={styles.previewBox}>
+            <Text style={styles.previewPrefix}>›</Text>
+            <Text style={styles.previewText} numberOfLines={1} ellipsizeMode="tail">
+              {win.preview_line!.trim()}
+            </Text>
+          </View>
+        )}
+
+        <View style={styles.cardBottomRow}>
+          <Text style={styles.cardCwd} numberOfLines={1}>
+            {win.cwd ? formatCwd(win.cwd) : ''}
+          </Text>
+
+          <View style={styles.cardActions}>
+            {isBusy ? (
+              <ActivityIndicator size="small" color="#79c0ff" />
+            ) : (
+              <>
+                <TouchableOpacity
+                  onPress={() => handleFocusWindow(inst.socket, win)}
+                  style={styles.cardActionBtn}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  accessibilityLabel="Focus on Desktop"
+                >
+                  <Ionicons name="desktop-outline" size={15} color="#8b949e" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => openRenameDialog(inst.socket, win, tab.title)}
+                  style={styles.cardActionBtn}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  accessibilityLabel="Rename Window"
+                >
+                  <Ionicons name="create-outline" size={15} color="#8b949e" />
+                </TouchableOpacity>
+                <TouchableOpacity
+                  onPress={() => handleCloseWindow(inst.socket, win, tab.title)}
+                  style={styles.cardActionBtn}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  accessibilityLabel="Close Window"
+                >
+                  <Ionicons name="close-circle-outline" size={16} color="#f85149" />
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+        </View>
+      </TouchableOpacity>
+    );
+  };
+
   return (
     <View style={styles.container}>
       <View style={styles.header}>
@@ -435,24 +711,82 @@ export function SessionsScreen({
             {(
               [
                 { id: 'all', label: `All (${counts.all})` },
+                { id: 'pinned', label: `Pinned (${counts.pinned})` },
                 { id: 'ai', label: `AI (${counts.ai})` },
                 { id: 'running', label: `Running (${counts.running})` },
               ] as const
             ).map((chip) => {
               const active = filterMode === chip.id;
+              const isPinnedChip = chip.id === 'pinned';
               return (
                 <TouchableOpacity
                   key={chip.id}
                   onPress={() => setFilterMode(chip.id)}
-                  style={[styles.chip, active && styles.chipActive]}
+                  style={[
+                    styles.chip,
+                    active && (isPinnedChip ? styles.chipPinnedActive : styles.chipActive),
+                  ]}
                 >
-                  <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                    {chip.label}
-                  </Text>
+                  <View style={styles.chipInner}>
+                    {isPinnedChip && (
+                      <Ionicons
+                        name={active ? 'star' : 'star-outline'}
+                        size={12}
+                        color={active ? '#e3b341' : '#8b949e'}
+                      />
+                    )}
+                    <Text
+                      style={[
+                        styles.chipText,
+                        active &&
+                          (isPinnedChip ? styles.chipPinnedTextActive : styles.chipTextActive),
+                      ]}
+                    >
+                      {chip.label}
+                    </Text>
+                  </View>
                 </TouchableOpacity>
               );
             })}
           </View>
+        </View>
+      )}
+
+      {completionAlert && (
+        <View style={styles.completionBanner}>
+          <TouchableOpacity
+            style={styles.completionContent}
+            activeOpacity={0.75}
+            onPress={() => {
+              const target = completionAlert.selected;
+              setCompletionAlert(null);
+              if (completionTimerRef.current) {
+                clearTimeout(completionTimerRef.current);
+                completionTimerRef.current = null;
+              }
+              onSelectWindow(target);
+            }}
+          >
+            <Ionicons name="checkmark-done-circle" size={18} color="#3fb950" />
+            <Text style={styles.completionText} numberOfLines={2}>
+              "{completionAlert.title}" 已完成 — 点击查看
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color="#56d364" />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => {
+              setCompletionAlert(null);
+              if (completionTimerRef.current) {
+                clearTimeout(completionTimerRef.current);
+                completionTimerRef.current = null;
+              }
+            }}
+            style={styles.completionDismissBtn}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityLabel="Dismiss completion alert"
+          >
+            <Ionicons name="close" size={16} color="#8b949e" />
+          </TouchableOpacity>
         </View>
       )}
 
@@ -551,7 +885,19 @@ export function SessionsScreen({
             </View>
           )}
 
-          {filteredInstances.map((inst) => (
+          {pinnedEntries.length > 0 && (
+            <View style={styles.instanceSection}>
+              <View style={styles.pinnedSectionHeader}>
+                <Ionicons name="star" size={13} color="#e3b341" />
+                <Text style={styles.pinnedSectionTitle}>
+                  PINNED ({pinnedEntries.length})
+                </Text>
+              </View>
+              {pinnedEntries.map(({ inst, tab, win }) => renderWindowCard(inst, tab, win, true))}
+            </View>
+          )}
+
+          {unpinnedInstances.map((inst) => (
             <View key={inst.socket} style={styles.instanceSection}>
               <View style={styles.instanceHeaderRow}>
                 <Text style={styles.instanceHeader} numberOfLines={1}>
@@ -568,134 +914,7 @@ export function SessionsScreen({
 
               {inst.os_windows.map((osw) =>
                 osw.tabs.map((tab) =>
-                  tab.windows.map((win) => {
-                    const badge = getWindowBadge(win);
-                    const winKey = `${inst.socket}-${win.id}`;
-                    const isBusy = busyWindowKey === winKey;
-                    return (
-                      <TouchableOpacity
-                        key={winKey}
-                        activeOpacity={0.75}
-                        onPress={() =>
-                          onSelectWindow({
-                            socket: inst.socket,
-                            instanceName: inst.name,
-                            tabTitle: tab.title,
-                            window: win,
-                          })
-                        }
-                        style={styles.card}
-                      >
-                        <View style={styles.cardTop}>
-                          <View style={styles.badges}>
-                            <View
-                              style={[
-                                styles.procBadge,
-                                badge.isAI && styles.procBadgeAI,
-                              ]}
-                            >
-                              <View
-                                style={[
-                                  styles.statusDot,
-                                  badge.isRunning
-                                    ? styles.dotRunning
-                                    : win.needs_attention
-                                      ? styles.dotAttention
-                                      : styles.dotIdle,
-                                ]}
-                              />
-                              <Text
-                                style={[
-                                  styles.procBadgeText,
-                                  badge.isAI && styles.procBadgeTextAI,
-                                ]}
-                              >
-                                {badge.label}
-                              </Text>
-                            </View>
-                            {win.is_focused && (
-                              <Text style={styles.focusedTag}>ACTIVE</Text>
-                            )}
-                          </View>
-                          <Text style={styles.dims}>
-                            {win.columns}×{win.lines}
-                          </Text>
-                        </View>
-
-                        <Text style={styles.cardTitle} numberOfLines={2}>
-                          {win.title || tab.title || `Window #${win.id}`}
-                        </Text>
-
-                        {Boolean(win.preview_line?.trim()) && (
-                          <View style={styles.previewBox}>
-                            <Text style={styles.previewPrefix}>›</Text>
-                            <Text
-                              style={styles.previewText}
-                              numberOfLines={1}
-                              ellipsizeMode="tail"
-                            >
-                              {win.preview_line!.trim()}
-                            </Text>
-                          </View>
-                        )}
-
-                        <View style={styles.cardBottomRow}>
-                          <Text style={styles.cardCwd} numberOfLines={1}>
-                            {win.cwd ? formatCwd(win.cwd) : ''}
-                          </Text>
-
-                          <View style={styles.cardActions}>
-                            {isBusy ? (
-                              <ActivityIndicator size="small" color="#79c0ff" />
-                            ) : (
-                              <>
-                                <TouchableOpacity
-                                  onPress={() => handleFocusWindow(inst.socket, win)}
-                                  style={styles.cardActionBtn}
-                                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                                  accessibilityLabel="Focus on Desktop"
-                                >
-                                  <Ionicons
-                                    name="desktop-outline"
-                                    size={15}
-                                    color="#8b949e"
-                                  />
-                                </TouchableOpacity>
-                                <TouchableOpacity
-                                  onPress={() =>
-                                    openRenameDialog(inst.socket, win, tab.title)
-                                  }
-                                  style={styles.cardActionBtn}
-                                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                                  accessibilityLabel="Rename Window"
-                                >
-                                  <Ionicons
-                                    name="create-outline"
-                                    size={15}
-                                    color="#8b949e"
-                                  />
-                                </TouchableOpacity>
-                                <TouchableOpacity
-                                  onPress={() =>
-                                    handleCloseWindow(inst.socket, win, tab.title)
-                                  }
-                                  style={styles.cardActionBtn}
-                                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                                  accessibilityLabel="Close Window"
-                                >
-                                  <Ionicons
-                                    name="close-circle-outline"
-                                    size={16}
-                                    color="#f85149"
-                                  />
-                                </TouchableOpacity>
-                              </>
-                            )}
-                          </View>
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })
+                  tab.windows.map((win) => renderWindowCard(inst, tab, win, false))
                 )
               )}
             </View>
@@ -1078,6 +1297,7 @@ const styles = StyleSheet.create({
   },
   chipsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
   },
@@ -1089,9 +1309,18 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#30363d',
   },
+  chipInner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
   chipActive: {
     backgroundColor: '#1f6feb22',
     borderColor: '#388bfd',
+  },
+  chipPinnedActive: {
+    backgroundColor: '#e3b34122',
+    borderColor: '#e3b341',
   },
   chipText: {
     color: '#8b949e',
@@ -1100,6 +1329,42 @@ const styles = StyleSheet.create({
   },
   chipTextActive: {
     color: '#79c0ff',
+  },
+  chipPinnedTextActive: {
+    color: '#e3b341',
+  },
+  completionBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 14,
+    marginTop: 10,
+    paddingLeft: 12,
+    paddingRight: 8,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#23863628',
+    borderWidth: 1,
+    borderColor: '#3fb950',
+    gap: 6,
+  },
+  completionContent: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  completionText: {
+    color: '#7ee787',
+    fontSize: 13,
+    fontWeight: '600',
+    flex: 1,
+  },
+  completionDismissBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   noticeBanner: {
     flexDirection: 'row',
@@ -1246,6 +1511,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  pinnedSectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 4,
+  },
+  pinnedSectionTitle: {
+    color: '#e3b341',
+    fontSize: 12,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+  },
   card: {
     backgroundColor: '#161b22',
     borderRadius: 12,
@@ -1254,10 +1531,31 @@ const styles = StyleSheet.create({
     borderColor: '#30363d',
     gap: 6,
   },
+  cardPinned: {
+    borderColor: '#e3b34155',
+  },
   cardTop: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 8,
+  },
+  cardTopRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  pinBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  instanceTag: {
+    color: '#8b949e',
+    fontSize: 11,
+    maxWidth: 110,
   },
   badges: {
     flexDirection: 'row',

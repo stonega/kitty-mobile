@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-09
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **Window Scrolling (`POST /api/window/scroll`)**: Authenticated endpoint accepting `{socket, id, amount}` (`"page_up"`, `"page_down"`, `"home"`, `"end"`, or an integer line delta) via Kitty's native `scroll-window` remote-control RPC, plus server version bump to `0.4.0`.
+- **Plain-Text Window Retrieval (`GET /api/window/plain`)**: Authenticated endpoint accepting `socket`, `id`, and optional `extent=screen|all` to fetch ANSI-stripped terminal text (`{text, lines, cols, rows, title, cwd}`) for fast plain-text search and copying.
+
+#### Mobile App (`mobile/`)
+- **Pinned / Favorite Sessions**: Pin favorite Kitty windows from session cards with persistent storage, top-of-list sorting, and a `Pinned` filter chip alongside `All` / `AI` / `Running`.
+- **Background Agent Completion Alerts on Sessions List**: Tracks `running` → `idle` status transitions across auto-refreshes and triggers a haptic notification plus a tappable top toast banner to open the completed session directly.
+- **Contextual AI Approval Quick-Action Bar**: Detects interactive AI CLI confirmation prompts in the Terminal screen and shows a dismissible 1-tap haptic action strip (`Yes`, `No`, `Enter`, `Esc`) above the shortcut bar.
+- **AI CLI Slash-Command Quick-Picker**: Compact `/` button in `PromptInputBar` toggling a horizontal strip of common AI CLI slash commands (`/compact`, `/status`, `/diff`, `/clear`, `/help`, `/model`, `/plan`).
+- **In-Reader Plain-Text Search & Line Filter**: Search input in `PlainTextReader` with case-insensitive matching, live match counter, clear button, and line-filter toggle for quickly scanning long outputs and error traces.
+- **Persistent Terminal Font Size & Quick Size Presets**: Persists terminal font size across sessions and adds a tappable size badge between `A-` and `A+` to cycle quick presets (`8` / `10` / `12` / `14`).
+- **Android Hardware Back Button & Gesture Navigation**: Full `BackHandler` support across all screens and modals (dismissing open modals, pickers, and active filters first) with double-back to exit on the Sessions screen.
+
+### Fixed
+- **WebView Regex Escape Hotfix**: Fixed regex escaping in the bundled `xterm.js` WebView script so terminal output renders reliably without syntax errors.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

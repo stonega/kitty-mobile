@@ -6,6 +6,7 @@ const KEY_URL = 'kitty_mobile_server_url';
 const KEY_TOKEN = 'kitty_mobile_server_token';
 const KEY_PROFILES = 'kitty_mobile_server_profiles';
 const KEY_ACTIVE_PROFILE_ID = 'kitty_mobile_active_profile_id';
+const KEY_PINNED_WINDOWS = 'kitty_mobile_pinned_windows';
 
 async function setItem(key: string, value: string): Promise<void> {
   if (Platform.OS === 'web') {
@@ -146,4 +147,36 @@ export async function saveServerConfig(cfg: ServerConfig): Promise<void> {
     p.id === targetId ? { ...p, url: normalizedUrl, token: normalizedToken } : p
   );
   await saveServerProfiles(updated, targetId);
+}
+
+export async function loadPinnedWindows(): Promise<string[]> {
+  const raw = await getItem(KEY_PINNED_WINDOWS);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === 'string' && item.trim().length > 0 && !seen.has(item)) {
+        seen.add(item);
+        result.push(item);
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+export async function savePinnedWindows(keys: string[]): Promise<void> {
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const key of keys) {
+    if (typeof key === 'string' && key.trim().length > 0 && !seen.has(key)) {
+      seen.add(key);
+      normalized.push(key);
+    }
+  }
+  await setItem(KEY_PINNED_WINDOWS, JSON.stringify(normalized));
 }

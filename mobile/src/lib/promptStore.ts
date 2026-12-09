@@ -64,7 +64,13 @@ export const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
 const KEY_CUSTOM_TEMPLATES = 'kitty_mobile_prompt_templates';
 const KEY_COMMAND_HISTORY = 'kitty_mobile_command_history';
 const KEY_TERMINAL_THEME = 'kitty_mobile_terminal_theme';
+const KEY_TERMINAL_FONT_SIZE = 'kitty_mobile_terminal_font_size';
 const MAX_HISTORY_ENTRIES = 40;
+
+export const DEFAULT_TERMINAL_FONT_SIZE = 10;
+export const MIN_TERMINAL_FONT_SIZE = 7;
+export const MAX_TERMINAL_FONT_SIZE = 18;
+export const TERMINAL_FONT_SIZE_PRESETS = [8, 10, 12, 14] as const;
 
 async function setItem(key: string, value: string): Promise<void> {
   try {
@@ -216,4 +222,26 @@ export async function loadTerminalTheme(): Promise<TerminalThemeId> {
 
 export async function saveTerminalTheme(theme: TerminalThemeId): Promise<void> {
   await setItem(KEY_TERMINAL_THEME, theme);
+}
+
+export async function loadTerminalFontSize(): Promise<number> {
+  const raw = await getItem(KEY_TERMINAL_FONT_SIZE);
+  if (!raw) return DEFAULT_TERMINAL_FONT_SIZE;
+  const parsed = Number.parseInt(raw, 10);
+  if (
+    Number.isFinite(parsed) &&
+    parsed >= MIN_TERMINAL_FONT_SIZE &&
+    parsed <= MAX_TERMINAL_FONT_SIZE
+  ) {
+    return parsed;
+  }
+  return DEFAULT_TERMINAL_FONT_SIZE;
+}
+
+export async function saveTerminalFontSize(size: number): Promise<void> {
+  const clamped = Math.max(
+    MIN_TERMINAL_FONT_SIZE,
+    Math.min(MAX_TERMINAL_FONT_SIZE, Math.round(size))
+  );
+  await setItem(KEY_TERMINAL_FONT_SIZE, String(clamped));
 }

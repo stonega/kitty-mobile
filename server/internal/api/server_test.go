@@ -49,6 +49,10 @@ type fakeKitty struct {
 		Match string
 		Title string
 	}
+	scrollCalls []struct {
+		Match  string
+		Amount []any
+	}
 }
 
 func startTestKitty(t *testing.T, dir, name string) *fakeKitty {
@@ -173,6 +177,9 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 			time.Sleep(delay)
 			f.mu.Lock()
 		}
+		if match, _ := req.Payload["match"].(string); match == "id:999" {
+			return map[string]any{"ok": false, "error": "no such window"}
+		}
 		if req.Payload["extent"] == "all" {
 			return map[string]any{"ok": true, "data": f.scrollback}
 		}
@@ -222,6 +229,18 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 			Match string
 			Title string
 		}{Match: match, Title: title})
+		return map[string]any{"ok": true}
+
+	case "scroll-window":
+		match, _ := req.Payload["match"].(string)
+		if match == "id:999" {
+			return map[string]any{"ok": false, "error": "no such window"}
+		}
+		amt, _ := req.Payload["amount"].([]any)
+		f.scrollCalls = append(f.scrollCalls, struct {
+			Match  string
+			Amount []any
+		}{Match: match, Amount: amt})
 		return map[string]any{"ok": true}
 
 	default:
@@ -355,6 +374,24 @@ func TestAuthMiddlewareAndCORS(t *testing.T) {
 		srv.ServeHTTP(rr, req)
 		if rr.Code != http.StatusUnauthorized {
 			t.Fatalf("window clear without token: got %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("window scroll requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/window/scroll", strings.NewReader(`{}`))
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("window scroll without token: got %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("window plain requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/window/plain?socket=/tmp/kitty-1&id=1", nil)
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("window plain without token: got %d, want 401", rr.Code)
 		}
 	})
 }
@@ -713,6 +750,212 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 			t.Fatalf("kitty error: got %d, want 502", rr.Code)
 		}
 	})
+
+	t.Run("POST /api/window/scroll", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.scrollCalls = nil
+		fk.mu.Unlock()
+
+		validCases := []struct {
+			amount any
+			want   []any
+		}{
+			{amount: "page_up", want: []any{"page_up"}},
+			{amount: "page_down", want: []any{"page_down"}},
+			{amount: "home", want: []any{"start"}},
+			{amount: "end", want: []any{"end"}},
+			{amount: 12, want: []any{float64(12), "v"}},
+			{amount: -4, want: []any{float64(-4), "v"}},
+		}
+		for _, tc := range validCases {
+			rr := doReq(http.MethodPost, "/api/window/scroll", map[string]any{
+				"socket": fk.socketPath,
+				"id":     7,
+				"amount": tc.amount,
+			})
+			if rr.Code != http.StatusOK {
+				t.Fatalf("scroll(%v) status %d: %s", tc.amount, rr.Code, rr.Body.String())
+			}
+			var resp map[string]any
+			if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("unmarshal scroll resp: %v", err)
+			}
+			if resp["ok"] != true {
+				t.Fatalf("expected ok=true, got %+v", resp)
+			}
+		}
+
+		fk.mu.Lock()
+		calls := append([]struct {
+			Match  string
+			Amount []any
+		}(nil), fk.scrollCalls...)
+		fk.mu.Unlock()
+		if len(calls) != len(validCases) {
+			t.Fatalf("got %d scroll calls, want %d", len(calls), len(validCases))
+		}
+		for i, tc := range validCases {
+			if calls[i].Match != "id:7" || len(calls[i].Amount) != len(tc.want) {
+				t.Fatalf("call %d = %+v, want match id:7 amount %#v", i, calls[i], tc.want)
+			}
+			for j := range tc.want {
+				if calls[i].Amount[j] != tc.want[j] {
+					t.Fatalf("call %d amount[%d] = %#v, want %#v", i, j, calls[i].Amount[j], tc.want[j])
+				}
+			}
+		}
+
+		// Invalid amounts -> 400
+		for _, badAmt := range []any{nil, "", "bogus", 1.5, true, []any{"page_up"}} {
+			rr := doReq(http.MethodPost, "/api/window/scroll", map[string]any{
+				"socket": fk.socketPath,
+				"id":     7,
+				"amount": badAmt,
+			})
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("bad amount %#v: got %d, want 400", badAmt, rr.Code)
+			}
+		}
+
+		// Invalid id -> 400
+		rr := doReq(http.MethodPost, "/api/window/scroll", map[string]any{
+			"socket": fk.socketPath,
+			"id":     0,
+			"amount": "page_up",
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid id 0: got %d, want 400", rr.Code)
+		}
+
+		// Disallowed socket -> 400
+		rr = doReq(http.MethodPost, "/api/window/scroll", map[string]any{
+			"socket": outside.socketPath,
+			"id":     7,
+			"amount": "page_up",
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("disallowed socket: got %d, want 400", rr.Code)
+		}
+
+		// Invalid JSON -> 400
+		badReq := httptest.NewRequest(http.MethodPost, "/api/window/scroll", strings.NewReader("{bad"))
+		badReq.Header.Set("Authorization", "Bearer "+tok)
+		badRR := httptest.NewRecorder()
+		srv.ServeHTTP(badRR, badReq)
+		if badRR.Code != http.StatusBadRequest {
+			t.Fatalf("invalid json: got %d, want 400", badRR.Code)
+		}
+
+		// Kitty RC error -> 502
+		rr = doReq(http.MethodPost, "/api/window/scroll", map[string]any{
+			"socket": fk.socketPath,
+			"id":     999,
+			"amount": "page_up",
+		})
+		if rr.Code != http.StatusBadGateway {
+			t.Fatalf("kitty error: got %d, want 502", rr.Code)
+		}
+	})
+
+	t.Run("GET /api/window/plain", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.screenText = "\x1b]0;title\x07\x1b[32mline one\x1b[0m\r\n\x07line\ttwo\x00\n"
+		fk.scrollback = "\x1b[31mhist1\x1b[0m\nhist2\nprompt$ \n"
+		fk.requests = nil
+		fk.mu.Unlock()
+
+		q := url.Values{}
+		q.Set("socket", fk.socketPath)
+		q.Set("id", "7")
+		rr := doReq(http.MethodGet, "/api/window/plain?"+q.Encode(), nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Text  string   `json:"text"`
+			Lines []string `json:"lines"`
+			Cols  int      `json:"cols"`
+			Rows  int      `json:"rows"`
+			Title string   `json:"title"`
+			Cwd   string   `json:"cwd"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal plain resp: %v", err)
+		}
+		if resp.Text != "line one\nline\ttwo\n" {
+			t.Fatalf("got text %q, want %q", resp.Text, "line one\nline\ttwo\n")
+		}
+		if len(resp.Lines) != 2 || resp.Lines[0] != "line one" || resp.Lines[1] != "line\ttwo" {
+			t.Fatalf("unexpected lines: %#v", resp.Lines)
+		}
+		if resp.Cols != 100 || resp.Rows != 30 || resp.Title != "zsh" || resp.Cwd != "/tmp/work" {
+			t.Fatalf("unexpected meta: %+v", resp)
+		}
+
+		// Verify Kitty get-text was called with ansi=false, cursor=false, extent=screen
+		fk.mu.Lock()
+		var gotGetText *fakeRCRequest
+		for i := range fk.requests {
+			if fk.requests[i].Cmd == "get-text" {
+				r := fk.requests[i]
+				gotGetText = &r
+				break
+			}
+		}
+		fk.mu.Unlock()
+		if gotGetText == nil {
+			t.Fatal("expected get-text RC call")
+		}
+		if gotGetText.Payload["extent"] != "screen" || gotGetText.Payload["ansi"] != false || gotGetText.Payload["cursor"] != false {
+			t.Fatalf("unexpected get-text payload: %+v", gotGetText.Payload)
+		}
+
+		// extent=all returns stripped scrollback
+		q.Set("extent", "all")
+		rr = doReq(http.MethodGet, "/api/window/plain?"+q.Encode(), nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("extent=all status %d: %s", rr.Code, rr.Body.String())
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal plain all resp: %v", err)
+		}
+		if resp.Text != "hist1\nhist2\nprompt$ \n" {
+			t.Fatalf("got scrollback text %q", resp.Text)
+		}
+		if len(resp.Lines) != 3 || resp.Lines[0] != "hist1" || resp.Lines[1] != "hist2" || resp.Lines[2] != "prompt$ " {
+			t.Fatalf("unexpected scrollback lines: %#v", resp.Lines)
+		}
+
+		// Invalid extent -> 400
+		q.Set("extent", "bogus")
+		rr = doReq(http.MethodGet, "/api/window/plain?"+q.Encode(), nil)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid extent: got %d, want 400", rr.Code)
+		}
+
+		// Disallowed socket -> 400
+		q.Set("extent", "screen")
+		q.Set("socket", outside.socketPath)
+		rr = doReq(http.MethodGet, "/api/window/plain?"+q.Encode(), nil)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("disallowed socket: got %d, want 400", rr.Code)
+		}
+
+		// Invalid id -> 400
+		q.Set("socket", fk.socketPath)
+		q.Set("id", "0")
+		rr = doReq(http.MethodGet, "/api/window/plain?"+q.Encode(), nil)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid id 0: got %d, want 400", rr.Code)
+		}
+
+		// Kitty RC error -> 502
+		q.Set("id", "999")
+		rr = doReq(http.MethodGet, "/api/window/plain?"+q.Encode(), nil)
+		if rr.Code != http.StatusBadGateway {
+			t.Fatalf("kitty error: got %d, want 502", rr.Code)
+		}
+	})
 }
 
 func TestSessionsPreviewAndStatus(t *testing.T) {
@@ -777,8 +1020,8 @@ func TestSessionsPreviewAndStatus(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp.ServerVersion != "0.3.0" {
-			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.3.0")
+		if resp.ServerVersion != "0.4.0" {
+			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.4.0")
 		}
 		wins := resp.Instances[0].OSWindows[0].Tabs[0].Windows
 		if len(wins) != 3 {

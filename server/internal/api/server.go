@@ -58,7 +58,7 @@ func NewServer(cfg Config) *Server {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.3.0"
+		cfg.Version = "0.4.0"
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = defaultWSPingInterval
@@ -99,6 +99,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/metrics", s.withAuth(s.handleMetrics))
 	s.mux.HandleFunc("GET /api/sessions", s.withAuth(s.handleListSessions))
 	s.mux.HandleFunc("GET /api/window/text", s.withAuth(s.handleGetWindowText))
+	s.mux.HandleFunc("GET /api/window/plain", s.withAuth(s.handleGetWindowPlain))
 	s.mux.HandleFunc("POST /api/window/text", s.withAuth(s.handleSendText))
 	s.mux.HandleFunc("POST /api/window/key", s.withAuth(s.handleSendKey))
 	s.mux.HandleFunc("POST /api/window/focus", s.withAuth(s.handleFocusWindow))
@@ -106,6 +107,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/window/launch", s.withAuth(s.handleLaunchWindow))
 	s.mux.HandleFunc("POST /api/window/close", s.withAuth(s.handleCloseWindow))
 	s.mux.HandleFunc("POST /api/window/clear", s.withAuth(s.handleClearWindow))
+	s.mux.HandleFunc("POST /api/window/scroll", s.withAuth(s.handleScrollWindow))
 	s.mux.HandleFunc("GET /ws/window", s.withAuth(s.handleWindowWS))
 }
 
@@ -266,6 +268,54 @@ func (s *Server) handleGetWindowText(w http.ResponseWriter, r *http.Request) {
 	meta, _ := kitty.GetWindowMeta(ctx, socketPath, id)
 	resp := map[string]any{
 		"text": text,
+	}
+	if meta != nil {
+		resp["cols"] = meta.Columns
+		resp["rows"] = meta.Lines
+		resp["title"] = meta.Title
+		resp["cwd"] = meta.Cwd
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleGetWindowPlain(w http.ResponseWriter, r *http.Request) {
+	socketPath := r.URL.Query().Get("socket")
+	id, err := strconv.Atoi(r.URL.Query().Get("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid id"})
+		return
+	}
+	if err := s.validateSocketAndID(socketPath, id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	extent := strings.TrimSpace(r.URL.Query().Get("extent"))
+	if extent == "" {
+		extent = "screen"
+	}
+	if extent != "screen" && extent != "all" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid extent: must be \"screen\" or \"all\""})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	raw, err := kitty.GetText(ctx, socketPath, id, extent, false, false)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	text, lines := sanitizePlainText(raw)
+	meta, _ := kitty.GetWindowMeta(ctx, socketPath, id)
+	resp := map[string]any{
+		"text":  text,
+		"lines": lines,
+		"cols":  0,
+		"rows":  0,
+		"title": "",
+		"cwd":   "",
 	}
 	if meta != nil {
 		resp["cols"] = meta.Columns
@@ -465,6 +515,44 @@ func (s *Server) handleClearWindow(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := kitty.SendKey(ctx, req.Socket, req.ID, []string{"ctrl+l"}); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type scrollWindowRequest struct {
+	Socket string `json:"socket"`
+	ID     int    `json:"id"`
+	Amount any    `json:"amount"`
+}
+
+func (s *Server) handleScrollWindow(w http.ResponseWriter, r *http.Request) {
+	var req scrollWindowRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	// HTTP API only accepts shortcut strings or integer line deltas (not arbitrary JSON arrays).
+	switch req.Amount.(type) {
+	case string, float64, int, int64, json.Number:
+		if _, err := kitty.NormalizeScrollAmount(req.Amount); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid scroll amount: must be \"page_up\", \"page_down\", \"home\", \"end\", or an integer"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := kitty.ScrollWindow(ctx, req.Socket, req.ID, req.Amount); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -739,6 +827,26 @@ func deriveSessionWindowStatus(meta *kitty.Window) string {
 
 func stripANSI(s string) string {
 	return ansiEscapeRe.ReplaceAllString(s, "")
+}
+
+func sanitizePlainText(raw string) (string, []string) {
+	cleaned := stripANSI(raw)
+	cleaned = strings.ReplaceAll(cleaned, "\r\n", "\n")
+	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
+	cleaned = strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
+		}
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, cleaned)
+	trimmed := strings.TrimSuffix(cleaned, "\n")
+	if trimmed == "" {
+		return cleaned, []string{}
+	}
+	return cleaned, strings.Split(trimmed, "\n")
 }
 
 func extractPreviewLine(raw string) string {
