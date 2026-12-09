@@ -449,6 +449,21 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 		if req.Payload["type"] != "tab" || req.Payload["tab_title"] != "logs" || req.Payload["window_title"] != "logs" {
 			t.Fatalf("unexpected tab launch req: %+v", req)
 		}
+		if _, hasLocation := req.Payload["location"]; hasLocation {
+			t.Fatalf("launch without location should omit location key: %+v", req.Payload)
+		}
+
+		splitID, err := LaunchWindow(ctx, fake.socketPath, "/tmp", "pane", "window", "vsplit")
+		if err != nil {
+			t.Fatalf("LaunchWindow vsplit: %v", err)
+		}
+		if splitID != 76 {
+			t.Fatalf("got split id %d, want 76", splitID)
+		}
+		req, _ = fake.lastRequest()
+		if req.Payload["type"] != "window" || req.Payload["location"] != "vsplit" {
+			t.Fatalf("unexpected vsplit launch req: %+v", req)
+		}
 	})
 
 	t.Run("close-window", func(t *testing.T) {

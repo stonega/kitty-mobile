@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0] - 2026-12-09
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **Built-in Desktop Autostart Service CLI (`-install-service`, `-uninstall-service`, `-service-status`)**: One-command background service management for Linux (`systemd --user`, writing `~/.config/kitty-mobile/env` with automatic `KITTY_BRIDGE_TUNNEL=1` when `~/.cloudflared/config.yml` exists and `~/.config/systemd/user/kitty-bridge.service` pointing to the resolved binary) and macOS (`launchd` via `~/Library/LaunchAgents/com.kitty-mobile.bridge.plist`), plus live service status inspection and clean uninstall.
+- **Multi-Window Broadcast Endpoint (`POST /api/windows/broadcast`)**: Authenticated endpoint accepting `{targets: [{socket, id}], text?, keys?, submit?, bracketed_paste?}` that validates each target against the socket allowlist, dispatches concurrently, and returns per-target results (`{ok: true, results: [{socket, id, ok, error?}]}`).
+- **Split-Pane Launch Support (`POST /api/window/launch`)**: Added optional `location` (`"hsplit"` | `"vsplit"`) parameter forwarded to Kitty's native `launch` remote-control RPC while preserving backwards compatibility.
+
+#### Mobile App (`mobile/`)
+- **Multi-Select & Broadcast Command Mode on Sessions List**: Added a header select-mode toggle (`checkbox-outline` / `checkmark-done`) to select multiple Kitty sessions and broadcast text commands or `Ctrl+C` concurrently via `POST /api/windows/broadcast` from a bottom Broadcast bar (with `All` / `Clear` controls, summary notice, and Android Back button exit support).
+- **Split-Pane Launch Options (`Split H` / `Split V`)**: Added `Split H` (`location: "hsplit"`) and `Split V` (`location: "vsplit"`) alongside `Tab` and `Window` in the Custom Launch modal.
+- **Raw Key Mode (`RAW` / `CHAT`) in `PromptInputBar`**: Added a compact `RAW` toggle chip that switches from the multiline prompt composer (`CHAT` mode) to live single-line keystroke streaming (immediately forwarding typed characters, Backspace, and Enter without cluttering command history) for `vim`, `fzf`, `lazygit`, and interactive TUIs.
+- **Edge-to-Edge Kitty Sync Background Harmonization**: Applies the synced Kitty `background` color (including OLED `#000000` or custom themes) to the `TerminalScreen` root container when `Kitty Sync` is active for a seamless edge-to-edge appearance.
+
+## [0.6.1] - 2026-12-09
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **Live Kitty Color Palette Endpoint (`GET /api/window/colors`)**: Authenticated endpoint querying Kitty's native `get-colors` remote-control RPC to return the active window's live foreground, background, cursor, selection, and 16-color ANSI palette.
+
+#### Mobile App (`mobile/`)
+- **`Kitty Sync` Default Terminal Theme**: Added `Kitty Sync` as the default `xterm.js` color theme, automatically fetching and applying the desktop Kitty window's live color palette via `GET /api/window/colors` alongside the built-in themes (`GitHub Dark`, `Catppuccin Mocha`, `Tokyo Night`, `Solarized Dark`).
+
 ## [0.6.0] - 2026-12-09
 
 ### Added

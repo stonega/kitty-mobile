@@ -1,0 +1,309 @@
+package service
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+type recordedCmd struct {
+	Name string
+	Args []string
+}
+
+func TestRenderEnvFile(t *testing.T) {
+	withCF := RenderEnvFile(true)
+	if !strings.Contains(withCF, "\nKITTY_BRIDGE_TUNNEL=1\n") {
+		t.Fatalf("expected active KITTY_BRIDGE_TUNNEL=1, got:\n%s", withCF)
+	}
+
+	withoutCF := RenderEnvFile(false)
+	if strings.Contains(withoutCF, "\nKITTY_BRIDGE_TUNNEL=1\n") {
+		t.Fatalf("expected KITTY_BRIDGE_TUNNEL=1 to be commented out when no cloudflared config, got:\n%s", withoutCF)
+	}
+	if !strings.Contains(withoutCF, "# KITTY_BRIDGE_TUNNEL=1") {
+		t.Fatalf("expected commented example in env file, got:\n%s", withoutCF)
+	}
+}
+
+func TestEnsureEnvFile(t *testing.T) {
+	t.Run("creates env with tunnel enabled when cloudflared config exists", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfPath := filepath.Join(tmp, ".cloudflared", "config.yml")
+		if err := os.MkdirAll(filepath.Dir(cfPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfPath, []byte("tunnel: abc\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		envPath := filepath.Join(tmp, ".config", "kitty-mobile", "env")
+		created, autoTunnel, err := EnsureEnvFile(envPath, cfPath, false)
+		if err != nil {
+			t.Fatalf("EnsureEnvFile: %v", err)
+		}
+		if !created || !autoTunnel {
+			t.Fatalf("got created=%v autoTunnel=%v, want true/true", created, autoTunnel)
+		}
+		data, err := os.ReadFile(envPath)
+		if err != nil {
+			t.Fatalf("read env: %v", err)
+		}
+		if !strings.Contains(string(data), "KITTY_BRIDGE_TUNNEL=1\n") {
+			t.Fatalf("unexpected env content:\n%s", string(data))
+		}
+	})
+
+	t.Run("preserves existing user env unless overwrite is true", func(t *testing.T) {
+		tmp := t.TempDir()
+		cfPath := filepath.Join(tmp, ".cloudflared", "config.yml")
+		if err := os.MkdirAll(filepath.Dir(cfPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfPath, []byte("tunnel: abc\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		envPath := filepath.Join(tmp, ".config", "kitty-mobile", "env")
+		if err := os.MkdirAll(filepath.Dir(envPath), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		custom := "KITTY_BRIDGE_ADDR=127.0.0.1:9999\n"
+		if err := os.WriteFile(envPath, []byte(custom), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		created, _, err := EnsureEnvFile(envPath, cfPath, false)
+		if err != nil {
+			t.Fatalf("EnsureEnvFile preserve: %v", err)
+		}
+		if created {
+			t.Fatal("expected created=false when preserving existing env")
+		}
+		data, _ := os.ReadFile(envPath)
+		if string(data) != custom {
+			t.Fatalf("existing env was modified: got %q, want %q", string(data), custom)
+		}
+
+		// With overwrite=true it replaces the file
+		created, autoTunnel, err := EnsureEnvFile(envPath, cfPath, true)
+		if err != nil {
+			t.Fatalf("EnsureEnvFile overwrite: %v", err)
+		}
+		if !created || !autoTunnel {
+			t.Fatalf("overwrite: got created=%v autoTunnel=%v, want true/true", created, autoTunnel)
+		}
+		data, _ = os.ReadFile(envPath)
+		if !strings.Contains(string(data), "KITTY_BRIDGE_TUNNEL=1\n") {
+			t.Fatalf("overwritten env missing KITTY_BRIDGE_TUNNEL=1:\n%s", string(data))
+		}
+	})
+}
+
+func TestRenderSystemdUnit(t *testing.T) {
+	unit := RenderSystemdUnit("/home/alice/.local/bin/kitty-bridge", "/home/alice/.config/kitty-mobile/env")
+	for _, want := range []string{
+		"[Unit]",
+		"[Service]",
+		"EnvironmentFile=-/home/alice/.config/kitty-mobile/env",
+		"ExecStart=/home/alice/.local/bin/kitty-bridge -qr=false",
+		"Restart=on-failure",
+		"[Install]",
+		"WantedBy=default.target",
+	} {
+		if !strings.Contains(unit, want) {
+			t.Fatalf("systemd unit missing %q:\n%s", want, unit)
+		}
+	}
+}
+
+func TestRenderLaunchdPlist(t *testing.T) {
+	plist := RenderLaunchdPlist("/Users/alice/.local/bin/kitty-bridge", "/Users/alice", true)
+	for _, want := range []string{
+		"<string>com.kitty-mobile.bridge</string>",
+		"<string>/Users/alice/.local/bin/kitty-bridge</string>",
+		"<string>-qr=false</string>",
+		"<key>KITTY_BRIDGE_TUNNEL</key>",
+		"<string>1</string>",
+		"<key>RunAtLoad</key>",
+		"<key>KeepAlive</key>",
+		"<string>/Users/alice/Library/Logs/kitty-bridge.log</string>",
+		"<string>/Users/alice/Library/Logs/kitty-bridge.err.log</string>",
+	} {
+		if !strings.Contains(plist, want) {
+			t.Fatalf("launchd plist missing %q:\n%s", want, plist)
+		}
+	}
+
+	plistNoTunnel := RenderLaunchdPlist("/Users/alice/.local/bin/kitty-bridge", "/Users/alice", false)
+	if strings.Contains(plistNoTunnel, "KITTY_BRIDGE_TUNNEL") {
+		t.Fatalf("launchd plist should omit KITTY_BRIDGE_TUNNEL when disabled:\n%s", plistNoTunnel)
+	}
+}
+
+func TestLinuxInstallStatusUninstall(t *testing.T) {
+	tmp := t.TempDir()
+	cfPath := CloudflaredConfigPath(tmp)
+	if err := os.MkdirAll(filepath.Dir(cfPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfPath, []byte("tunnel: demo\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var cmds []recordedCmd
+	runner := func(name string, args ...string) (string, error) {
+		cmds = append(cmds, recordedCmd{Name: name, Args: append([]string(nil), args...)})
+		if name == "systemctl" && len(args) >= 2 && args[1] == "status" {
+			return "● kitty-bridge.service - active (running)", nil
+		}
+		return "", nil
+	}
+
+	cfg := Config{
+		OS:             "linux",
+		HomeDir:        tmp,
+		ExecutablePath: "/usr/local/bin/kitty-bridge",
+		Run:            runner,
+	}
+
+	out, err := Install(cfg)
+	if err != nil {
+		t.Fatalf("Install(linux): %v", err)
+	}
+	if !strings.Contains(out, "KITTY_BRIDGE_TUNNEL=1") {
+		t.Fatalf("expected tunnel auto-enable message, got:\n%s", out)
+	}
+
+	unitPath := SystemdUnitPath(filepath.Join(tmp, ".config"))
+	unitBytes, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatalf("read unit file: %v", err)
+	}
+	if !strings.Contains(string(unitBytes), "ExecStart=/usr/local/bin/kitty-bridge -qr=false") {
+		t.Fatalf("unexpected unit content:\n%s", string(unitBytes))
+	}
+
+	envPath := EnvFilePath(filepath.Join(tmp, ".config"))
+	envBytes, err := os.ReadFile(envPath)
+	if err != nil {
+		t.Fatalf("read env file: %v", err)
+	}
+	if !strings.Contains(string(envBytes), "KITTY_BRIDGE_TUNNEL=1") {
+		t.Fatalf("unexpected env content:\n%s", string(envBytes))
+	}
+
+	if len(cmds) != 2 {
+		t.Fatalf("expected 2 systemctl calls, got %d: %+v", len(cmds), cmds)
+	}
+	if cmds[0].Name != "systemctl" || strings.Join(cmds[0].Args, " ") != "--user daemon-reload" {
+		t.Fatalf("cmd[0] = %+v", cmds[0])
+	}
+	if cmds[1].Name != "systemctl" || strings.Join(cmds[1].Args, " ") != "--user enable --now kitty-bridge.service" {
+		t.Fatalf("cmd[1] = %+v", cmds[1])
+	}
+
+	// Status
+	statusOut, err := Status(cfg)
+	if err != nil {
+		t.Fatalf("Status(linux): %v", err)
+	}
+	if !strings.Contains(statusOut, "active (running)") {
+		t.Fatalf("unexpected status output: %q", statusOut)
+	}
+
+	// Uninstall removes unit but preserves env
+	cmds = nil
+	if _, err := Uninstall(cfg); err != nil {
+		t.Fatalf("Uninstall(linux): %v", err)
+	}
+	if fileExists(unitPath) {
+		t.Fatalf("expected unit file %s to be removed", unitPath)
+	}
+	if !fileExists(envPath) {
+		t.Fatalf("expected env file %s to be preserved", envPath)
+	}
+	if len(cmds) != 2 || strings.Join(cmds[0].Args, " ") != "--user disable --now kitty-bridge.service" {
+		t.Fatalf("unexpected uninstall cmds: %+v", cmds)
+	}
+
+	// Status after uninstall reports not installed
+	statusOut, err = Status(cfg)
+	if err != nil {
+		t.Fatalf("Status after uninstall: %v", err)
+	}
+	if !strings.Contains(statusOut, "not installed") {
+		t.Fatalf("expected not installed message, got: %q", statusOut)
+	}
+}
+
+func TestDarwinInstallStatusUninstall(t *testing.T) {
+	tmp := t.TempDir()
+	var cmds []recordedCmd
+	runner := func(name string, args ...string) (string, error) {
+		cmds = append(cmds, recordedCmd{Name: name, Args: append([]string(nil), args...)})
+		if name == "launchctl" && len(args) > 0 && args[0] == "list" {
+			return `"PID" = 12345;`, nil
+		}
+		return "", nil
+	}
+
+	cfg := Config{
+		OS:             "darwin",
+		HomeDir:        tmp,
+		ExecutablePath: "/opt/homebrew/bin/kitty-bridge",
+		Run:            runner,
+	}
+
+	if _, err := Install(cfg); err != nil {
+		t.Fatalf("Install(darwin): %v", err)
+	}
+
+	plistPath := LaunchdPlistPath(tmp)
+	plistBytes, err := os.ReadFile(plistPath)
+	if err != nil {
+		t.Fatalf("read plist: %v", err)
+	}
+	if !strings.Contains(string(plistBytes), "<string>/opt/homebrew/bin/kitty-bridge</string>") {
+		t.Fatalf("unexpected plist:\n%s", string(plistBytes))
+	}
+
+	foundLoad := false
+	for _, c := range cmds {
+		if c.Name == "launchctl" && len(c.Args) == 3 && c.Args[0] == "load" && c.Args[1] == "-w" && c.Args[2] == plistPath {
+			foundLoad = true
+		}
+	}
+	if !foundLoad {
+		t.Fatalf("expected launchctl load -w %s, got %+v", plistPath, cmds)
+	}
+
+	statusOut, err := Status(cfg)
+	if err != nil {
+		t.Fatalf("Status(darwin): %v", err)
+	}
+	if !strings.Contains(statusOut, "12345") {
+		t.Fatalf("unexpected darwin status: %q", statusOut)
+	}
+
+	if _, err := Uninstall(cfg); err != nil {
+		t.Fatalf("Uninstall(darwin): %v", err)
+	}
+	if fileExists(plistPath) {
+		t.Fatalf("expected plist %s to be removed", plistPath)
+	}
+}
+
+func TestUnsupportedOS(t *testing.T) {
+	cfg := Config{OS: "plan9", HomeDir: t.TempDir(), ExecutablePath: "/bin/kitty-bridge"}
+	if _, err := Install(cfg); err == nil {
+		t.Fatal("expected error for unsupported OS on Install")
+	}
+	if _, err := Uninstall(cfg); err == nil {
+		t.Fatal("expected error for unsupported OS on Uninstall")
+	}
+	if _, err := Status(cfg); err == nil {
+		t.Fatal("expected error for unsupported OS on Status")
+	}
+}

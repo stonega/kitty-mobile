@@ -22,10 +22,11 @@ import (
 	"github.com/mdp/qrterminal/v3"
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
+	"github.com/stonega/kitty-mobile/server/internal/service"
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 )
 
-var version = "0.6.1"
+var version = "0.7.0"
 
 type pairingPayload struct {
 	URL      string `json:"url"`
@@ -44,10 +45,40 @@ func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	printToken := flag.Bool("print-token", false, "Print the current auth token and exit")
 	doRotateToken := flag.Bool("rotate-token", false, "Generate and persist a new auth token, print it, and exit")
+	installService := flag.Bool("install-service", false, "Install and enable kitty-bridge as a user autostart service (systemd/launchd) and exit")
+	uninstallService := flag.Bool("uninstall-service", false, "Disable and remove the kitty-bridge user autostart service and exit")
+	serviceStatus := flag.Bool("service-status", false, "Show kitty-bridge user autostart service status and exit")
 	flag.Parse()
 
 	if *showVersion {
 		fmt.Printf("kitty-bridge v%s\n", version)
+		return
+	}
+
+	if *installService {
+		out, err := service.Install(service.Config{})
+		if err != nil {
+			log.Fatalf("failed to install service: %v", err)
+		}
+		fmt.Println(out)
+		return
+	}
+
+	if *uninstallService {
+		out, err := service.Uninstall(service.Config{})
+		if err != nil {
+			log.Fatalf("failed to uninstall service: %v", err)
+		}
+		fmt.Println(out)
+		return
+	}
+
+	if *serviceStatus {
+		out, err := service.Status(service.Config{})
+		if err != nil {
+			log.Fatalf("failed to check service status: %v", err)
+		}
+		fmt.Println(out)
 		return
 	}
 

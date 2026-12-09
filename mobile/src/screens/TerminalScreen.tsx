@@ -381,6 +381,13 @@ export function TerminalScreen({
     [sendWS]
   );
 
+  const handleSendRawText = useCallback(
+    (text: string) => {
+      handleSendText(text, false);
+    },
+    [handleSendText]
+  );
+
   const handleSendKey = useCallback(
     (key: string) => {
       setScrollbackMode(false);
@@ -588,10 +595,17 @@ export function TerminalScreen({
   };
 
   const statusLabel = !connected ? 'OFFLINE' : status === 'running' ? 'LIVE' : 'IDLE';
+  const rootBackgroundColor =
+    theme === 'kitty-sync' && kittyColors?.background
+      ? kittyColors.background
+      : undefined;
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[
+        styles.container,
+        rootBackgroundColor ? { backgroundColor: rootBackgroundColor } : null,
+      ]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 48 : 0}
     >
@@ -965,7 +979,12 @@ export function TerminalScreen({
       )}
 
       <ShortcutBar onSendKey={handleSendKey} onSendText={handleSendText} />
-      <PromptInputBar onSend={handleSendText} disabled={!connected} />
+      <PromptInputBar
+        onSend={handleSendText}
+        onSendRawText={handleSendRawText}
+        onSendRawKey={handleSendKey}
+        disabled={!connected}
+      />
 
       <PromptTemplatesSheet
         visible={templatesOpen}

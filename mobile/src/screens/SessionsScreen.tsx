@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   RefreshControl,
@@ -16,6 +17,7 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
+  broadcastToWindows,
   closeWindow,
   fetchSessions,
   focusWindow,
@@ -49,6 +51,20 @@ interface SessionsScreenProps {
 }
 
 type FilterMode = 'all' | 'pinned' | 'ai' | 'running';
+type LaunchMode = 'tab' | 'window' | 'hsplit' | 'vsplit';
+
+const LAUNCH_MODES: {
+  id: LaunchMode;
+  label: string;
+  type: 'tab' | 'window';
+  location?: 'hsplit' | 'vsplit';
+  notice: string;
+}[] = [
+  { id: 'tab', label: 'Tab', type: 'tab', notice: '已新建标签页' },
+  { id: 'window', label: 'Window', type: 'window', notice: '已新建窗口' },
+  { id: 'hsplit', label: 'Split H', type: 'window', location: 'hsplit', notice: '已新建水平分屏' },
+  { id: 'vsplit', label: 'Split V', type: 'window', location: 'vsplit', notice: '已新建垂直分屏' },
+];
 
 const AI_APPS = new Set(['codex', 'agy', 'claude', 'opencode', 'gemini', 'aider']);
 
@@ -110,9 +126,16 @@ export function SessionsScreen({
   // Profile quick-switcher modal
   const [switcherOpen, setSwitcherOpen] = useState(false);
 
+  // Multi-select & broadcast mode state
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const [broadcastText, setBroadcastText] = useState('');
+  const [broadcasting, setBroadcasting] = useState(false);
+
   // Custom Launch modal state
   const [launchTarget, setLaunchTarget] = useState<{ socket: string; name: string } | null>(null);
-  const [launchType, setLaunchType] = useState<'tab' | 'window'>('tab');
+  const [launchMode, setLaunchMode] = useState<LaunchMode>('tab');
   const [launchTitle, setLaunchTitle] = useState('');
   const [launchCwd, setLaunchCwd] = useState('');
   const [launching, setLaunching] = useState(false);
@@ -128,9 +151,19 @@ export function SessionsScreen({
   // Per-window busy key for focus/close actions
   const [busyWindowKey, setBusyWindowKey] = useState<string | null>(null);
 
+  const exitSelectMode = useCallback(() => {
+    setSelectMode(false);
+    setSelectedKeys([]);
+    setBroadcastText('');
+  }, []);
+
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (selectMode) {
+        exitSelectMode();
+        return true;
+      }
       if (switcherOpen) {
         setSwitcherOpen(false);
         return true;
@@ -154,7 +187,7 @@ export function SessionsScreen({
       return false;
     });
     return () => sub.remove();
-  }, [switcherOpen, launchTarget, renameTarget, searchQuery, filterMode]);
+  }, [selectMode, exitSelectMode, switcherOpen, launchTarget, renameTarget, searchQuery, filterMode]);
 
   useEffect(() => {
     loadPinnedWindows()
@@ -299,6 +332,9 @@ export function SessionsScreen({
     prevRunningRef.current.clear();
     hasBaselineRef.current = false;
     setCompletionAlert(null);
+    setSelectMode(false);
+    setSelectedKeys([]);
+    setBroadcastText('');
     load(false);
   }, [load]);
 
@@ -431,9 +467,115 @@ export function SessionsScreen({
     [pinnedEntries, unpinnedInstances]
   );
 
+  const allWindowTargetMap = useMemo(() => {
+    const map = new Map<string, { socket: string; id: number }>();
+    for (const inst of instances) {
+      for (const osw of inst.os_windows) {
+        for (const tab of osw.tabs) {
+          for (const win of tab.windows) {
+            map.set(getWindowKey(inst.socket, win.id), { socket: inst.socket, id: win.id });
+          }
+        }
+      }
+    }
+    return map;
+  }, [instances]);
+
+  const visibleWindowKeys = useMemo(() => {
+    const keys: string[] = [];
+    for (const entry of pinnedEntries) {
+      keys.push(entry.key);
+    }
+    for (const inst of unpinnedInstances) {
+      for (const osw of inst.os_windows) {
+        for (const tab of osw.tabs) {
+          for (const win of tab.windows) {
+            keys.push(getWindowKey(inst.socket, win.id));
+          }
+        }
+      }
+    }
+    return keys;
+  }, [pinnedEntries, unpinnedInstances]);
+
+  const selectedTargets = useMemo(() => {
+    const targets: { socket: string; id: number }[] = [];
+    for (const key of selectedKeys) {
+      const target = allWindowTargetMap.get(key);
+      if (target) targets.push(target);
+    }
+    return targets;
+  }, [selectedKeys, allWindowTargetMap]);
+
+  const allVisibleSelected =
+    visibleWindowKeys.length > 0 && visibleWindowKeys.every((k) => selectedSet.has(k));
+
+  const toggleSelectMode = useCallback(() => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    setSelectMode((prev) => {
+      if (prev) {
+        setSelectedKeys([]);
+        setBroadcastText('');
+      }
+      return !prev;
+    });
+  }, []);
+
+  const toggleSelectWindow = useCallback((socket: string, windowId: number) => {
+    const key = getWindowKey(socket, windowId);
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    setSelectedKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  }, []);
+
+  const handleToggleSelectAll = useCallback(() => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    if (allVisibleSelected) {
+      setSelectedKeys([]);
+    } else {
+      setSelectedKeys(visibleWindowKeys);
+    }
+  }, [allVisibleSelected, visibleWindowKeys]);
+
+  const handleBroadcast = useCallback(
+    async (opts: { text?: string; keys?: string[]; submit?: boolean }) => {
+      if (!config || broadcasting || selectedTargets.length === 0) return;
+      setBroadcasting(true);
+      setError(null);
+      try {
+        const res = await broadcastToWindows(config, selectedTargets, opts);
+        const total = res.results?.length ?? selectedTargets.length;
+        const okCount = res.results?.filter((r) => r.ok).length ?? (res.ok ? total : 0);
+        if (Platform.OS !== 'web') {
+          Haptics.notificationAsync(
+            okCount > 0
+              ? Haptics.NotificationFeedbackType.Success
+              : Haptics.NotificationFeedbackType.Error
+          ).catch(() => {});
+        }
+        if (opts.text !== undefined) {
+          setBroadcastText('');
+        }
+        showNotice(`Sent to ${okCount}/${total} sessions`);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '广播发送失败');
+      } finally {
+        setBroadcasting(false);
+      }
+    },
+    [config, broadcasting, selectedTargets, showNotice]
+  );
+
   const openLaunchDialog = (inst: KittyInstance) => {
     setLaunchTarget({ socket: inst.socket, name: inst.name });
-    setLaunchType('tab');
+    setLaunchMode('tab');
     setLaunchTitle('');
     setLaunchCwd('');
   };
@@ -443,14 +585,16 @@ export function SessionsScreen({
     setLaunching(true);
     setError(null);
     try {
+      const modeConfig = LAUNCH_MODES.find((m) => m.id === launchMode) ?? LAUNCH_MODES[0];
       await launchWindow(config, launchTarget.socket, {
-        type: launchType,
+        type: modeConfig.type,
+        location: modeConfig.location,
         title: launchTitle.trim() || undefined,
         cwd: launchCwd.trim() || undefined,
       });
       setLaunchTarget(null);
       await load(true);
-      showNotice(launchType === 'tab' ? '已新建标签页' : '已新建窗口');
+      showNotice(modeConfig.notice);
     } catch (err) {
       setError(err instanceof Error ? err.message : '新建窗口失败');
     } finally {
@@ -536,22 +680,38 @@ export function SessionsScreen({
     const busyKey = `${inst.socket}-${win.id}`;
     const isBusy = busyWindowKey === busyKey;
     const isPinned = pinnedSet.has(winKey);
+    const isSelected = selectedSet.has(winKey);
     return (
       <TouchableOpacity
         key={winKey}
         activeOpacity={0.75}
-        onPress={() =>
+        onPress={() => {
+          if (selectMode) {
+            toggleSelectWindow(inst.socket, win.id);
+            return;
+          }
           onSelectWindow({
             socket: inst.socket,
             instanceName: inst.name,
             tabTitle: tab.title,
             window: win,
-          })
-        }
-        style={[styles.card, isPinned && styles.cardPinned]}
+          });
+        }}
+        style={[
+          styles.card,
+          isPinned && styles.cardPinned,
+          selectMode && isSelected && styles.cardSelected,
+        ]}
       >
         <View style={styles.cardTop}>
           <View style={styles.badges}>
+            {selectMode && (
+              <Ionicons
+                name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
+                size={20}
+                color={isSelected ? '#58a6ff' : '#6e7681'}
+              />
+            )}
             <View style={[styles.procBadge, badge.isAI && styles.procBadgeAI]}>
               <View
                 style={[
@@ -649,7 +809,10 @@ export function SessionsScreen({
   };
 
   return (
-    <View style={styles.container}>
+    <KeyboardAvoidingView
+      style={styles.container}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+    >
       <View style={styles.header}>
         <View style={styles.headerLeft}>
           <View style={styles.headerTitleRow}>
@@ -723,6 +886,19 @@ export function SessionsScreen({
                 >
                   5s
                 </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={toggleSelectMode}
+                style={[styles.iconBtn, selectMode && styles.selectModeBtnActive]}
+                accessibilityLabel={
+                  selectMode ? 'Exit multi-select mode' : 'Enter multi-select mode'
+                }
+              >
+                <Ionicons
+                  name={selectMode ? 'checkmark-done' : 'checkbox-outline'}
+                  size={19}
+                  color={selectMode ? '#79c0ff' : '#e6edf3'}
+                />
               </TouchableOpacity>
               <TouchableOpacity onPress={() => load(true)} style={styles.iconBtn}>
                 <Ionicons name="refresh" size={20} color="#e6edf3" />
@@ -973,6 +1149,84 @@ export function SessionsScreen({
         </ScrollView>
       )}
 
+      {config && selectMode && (
+        <View style={styles.broadcastBar}>
+          <View style={styles.broadcastTopRow}>
+            <View style={styles.broadcastCountRow}>
+              <View style={styles.broadcastCountDot} />
+              <Text style={styles.broadcastCountText}>
+                {selectedTargets.length} selected
+              </Text>
+            </View>
+            <View style={styles.broadcastQuickActions}>
+              <TouchableOpacity
+                onPress={handleToggleSelectAll}
+                disabled={visibleWindowKeys.length === 0}
+                style={[
+                  styles.broadcastPillBtn,
+                  visibleWindowKeys.length === 0 && styles.broadcastBtnDisabled,
+                ]}
+              >
+                <Text style={styles.broadcastPillText}>
+                  {allVisibleSelected ? 'Clear' : 'All'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => handleBroadcast({ keys: ['ctrl+c'] })}
+                disabled={selectedTargets.length === 0 || broadcasting}
+                style={[
+                  styles.broadcastCtrlCBtn,
+                  (selectedTargets.length === 0 || broadcasting) && styles.broadcastBtnDisabled,
+                ]}
+              >
+                <Text style={styles.broadcastCtrlCText}>Ctrl+C</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={styles.broadcastInputRow}>
+            <TextInput
+              value={broadcastText}
+              onChangeText={setBroadcastText}
+              placeholder="Broadcast command..."
+              placeholderTextColor="#6e7681"
+              autoCapitalize="none"
+              autoCorrect={false}
+              returnKeyType="send"
+              onSubmitEditing={() => {
+                if (broadcastText.trim()) {
+                  void handleBroadcast({ text: broadcastText, submit: true });
+                }
+              }}
+              style={styles.broadcastInput}
+            />
+            <TouchableOpacity
+              onPress={() => {
+                if (broadcastText.trim()) {
+                  void handleBroadcast({ text: broadcastText, submit: true });
+                }
+              }}
+              disabled={selectedTargets.length === 0 || !broadcastText.trim() || broadcasting}
+              style={[
+                styles.broadcastSendBtn,
+                (selectedTargets.length === 0 || !broadcastText.trim() || broadcasting) &&
+                  styles.broadcastBtnDisabled,
+              ]}
+              accessibilityLabel="Broadcast to selected sessions"
+            >
+              {broadcasting ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <>
+                  <Ionicons name="send" size={14} color="#ffffff" />
+                  <Text style={styles.broadcastSendText}>Send</Text>
+                </>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
+
       {/* Multi-Server Quick Switcher Modal */}
       <Modal
         visible={switcherOpen}
@@ -1072,12 +1326,12 @@ export function SessionsScreen({
             <View style={styles.modalField}>
               <Text style={styles.modalLabel}>打开方式</Text>
               <View style={styles.segmentedRow}>
-                {(['tab', 'window'] as const).map((t) => {
-                  const selected = launchType === t;
+                {LAUNCH_MODES.map((m) => {
+                  const selected = launchMode === m.id;
                   return (
                     <TouchableOpacity
-                      key={t}
-                      onPress={() => setLaunchType(t)}
+                      key={m.id}
+                      onPress={() => setLaunchMode(m.id)}
                       style={[
                         styles.segmentedBtn,
                         selected && styles.segmentedBtnActive,
@@ -1089,7 +1343,7 @@ export function SessionsScreen({
                           selected && styles.segmentedTextActive,
                         ]}
                       >
-                        {t === 'tab' ? 'Tab (标签页)' : 'Window (分屏窗口)'}
+                        {m.label}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -1212,7 +1466,7 @@ export function SessionsScreen({
           </View>
         </TouchableOpacity>
       </Modal>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 
@@ -1349,6 +1603,11 @@ const styles = StyleSheet.create({
     backgroundColor: '#21262d',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  selectModeBtnActive: {
+    backgroundColor: '#1f6feb33',
+    borderWidth: 1,
+    borderColor: '#388bfd',
   },
   toolbar: {
     paddingHorizontal: 14,
@@ -1615,6 +1874,10 @@ const styles = StyleSheet.create({
   cardPinned: {
     borderColor: '#e3b34155',
   },
+  cardSelected: {
+    borderColor: '#58a6ff',
+    backgroundColor: '#1f6feb18',
+  },
   cardTop: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1832,11 +2095,12 @@ const styles = StyleSheet.create({
   },
   segmentedRow: {
     flexDirection: 'row',
-    gap: 8,
+    gap: 6,
   },
   segmentedBtn: {
     flex: 1,
     paddingVertical: 9,
+    paddingHorizontal: 4,
     borderRadius: 8,
     backgroundColor: '#0d1117',
     borderWidth: 1,
@@ -1849,7 +2113,7 @@ const styles = StyleSheet.create({
   },
   segmentedText: {
     color: '#8b949e',
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
   },
   segmentedTextActive: {
@@ -1884,5 +2148,103 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 14,
     fontWeight: '700',
+  },
+  broadcastBar: {
+    borderTopWidth: 1,
+    borderTopColor: '#30363d',
+    backgroundColor: '#161b22',
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 12,
+    gap: 10,
+  },
+  broadcastTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  broadcastCountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  broadcastCountDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: '#58a6ff',
+  },
+  broadcastCountText: {
+    color: '#e6edf3',
+    fontSize: 13,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  broadcastQuickActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  broadcastPillBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  broadcastPillText: {
+    color: '#c9d1d9',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  broadcastCtrlCBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: '#f8514922',
+    borderWidth: 1,
+    borderColor: '#f8514988',
+  },
+  broadcastCtrlCText: {
+    color: '#ff7b72',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  broadcastInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  broadcastInput: {
+    flex: 1,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: 10,
+    backgroundColor: '#0d1117',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    color: '#e6edf3',
+    fontSize: 14,
+  },
+  broadcastSendBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+    backgroundColor: '#1f6feb',
+    minWidth: 74,
+  },
+  broadcastSendText: {
+    color: '#ffffff',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  broadcastBtnDisabled: {
+    opacity: 0.45,
   },
 });

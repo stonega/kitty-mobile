@@ -58,7 +58,7 @@ func NewServer(cfg Config) *Server {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.6.1"
+		cfg.Version = "0.7.0"
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = defaultWSPingInterval
@@ -110,6 +110,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/window/close", s.withAuth(s.handleCloseWindow))
 	s.mux.HandleFunc("POST /api/window/clear", s.withAuth(s.handleClearWindow))
 	s.mux.HandleFunc("POST /api/window/scroll", s.withAuth(s.handleScrollWindow))
+	s.mux.HandleFunc("POST /api/windows/broadcast", s.withAuth(s.handleBroadcast))
 	s.mux.HandleFunc("GET /ws/window", s.withAuth(s.handleWindowWS))
 }
 
@@ -523,10 +524,11 @@ func (s *Server) handleSetWindowTitle(w http.ResponseWriter, r *http.Request) {
 }
 
 type launchWindowRequest struct {
-	Socket string `json:"socket"`
-	Cwd    string `json:"cwd,omitempty"`
-	Title  string `json:"title,omitempty"`
-	Type   string `json:"type,omitempty"`
+	Socket   string `json:"socket"`
+	Cwd      string `json:"cwd,omitempty"`
+	Title    string `json:"title,omitempty"`
+	Type     string `json:"type,omitempty"`
+	Location string `json:"location,omitempty"`
 }
 
 func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
@@ -547,11 +549,16 @@ func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid launch type: must be \"window\" or \"tab\""})
 		return
 	}
+	location := strings.TrimSpace(req.Location)
+	if location != "" && location != "hsplit" && location != "vsplit" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid launch location: must be \"hsplit\" or \"vsplit\""})
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	id, err := kitty.LaunchWindow(ctx, req.Socket, req.Cwd, req.Title, launchType)
+	id, err := kitty.LaunchWindow(ctx, req.Socket, req.Cwd, req.Title, launchType, location)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -647,6 +654,103 @@ func (s *Server) handleScrollWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type broadcastTarget struct {
+	Socket string `json:"socket"`
+	ID     int    `json:"id"`
+}
+
+type broadcastRequest struct {
+	Targets        []broadcastTarget `json:"targets"`
+	Text           string            `json:"text,omitempty"`
+	Keys           []string          `json:"keys,omitempty"`
+	Submit         bool              `json:"submit,omitempty"`
+	BracketedPaste string            `json:"bracketed_paste,omitempty"`
+}
+
+type broadcastResult struct {
+	Socket string `json:"socket"`
+	ID     int    `json:"id"`
+	OK     bool   `json:"ok"`
+	Error  string `json:"error,omitempty"`
+}
+
+const broadcastConcurrency = 16
+
+func (s *Server) handleBroadcast(w http.ResponseWriter, r *http.Request) {
+	var req broadcastRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if len(req.Targets) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "targets must not be empty"})
+		return
+	}
+	if req.Text == "" && len(req.Keys) == 0 && !req.Submit {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "at least one of text, keys, or submit is required"})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+
+	results := make([]broadcastResult, len(req.Targets))
+	sem := make(chan struct{}, broadcastConcurrency)
+	var wg sync.WaitGroup
+
+	for i, tgt := range req.Targets {
+		wg.Add(1)
+		go func(idx int, target broadcastTarget) {
+			defer wg.Done()
+			res := broadcastResult{
+				Socket: target.Socket,
+				ID:     target.ID,
+			}
+			if err := s.validateSocketAndID(target.Socket, target.ID); err != nil {
+				res.Error = err.Error()
+				results[idx] = res
+				return
+			}
+
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				res.Error = ctx.Err().Error()
+				results[idx] = res
+				return
+			}
+
+			tCtx, tCancel := context.WithTimeout(ctx, 4*time.Second)
+			defer tCancel()
+
+			if req.Text != "" || req.Submit {
+				if err := sendTextWithOptionalSubmit(tCtx, target.Socket, target.ID, req.Text, req.BracketedPaste, req.Submit); err != nil {
+					res.Error = err.Error()
+					results[idx] = res
+					return
+				}
+			}
+			if len(req.Keys) > 0 {
+				if err := kitty.SendKey(tCtx, target.Socket, target.ID, req.Keys); err != nil {
+					res.Error = err.Error()
+					results[idx] = res
+					return
+				}
+			}
+
+			res.OK = true
+			results[idx] = res
+		}(i, tgt)
+	}
+
+	wg.Wait()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":      true,
+		"results": results,
+	})
 }
 
 func sendTextWithOptionalSubmit(ctx context.Context, socketPath string, windowID int, text, bracketedPaste string, submit bool) error {

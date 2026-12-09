@@ -163,6 +163,7 @@ export interface LaunchWindowOptions {
   cwd?: string;
   title?: string;
   type?: 'tab' | 'window';
+  location?: 'hsplit' | 'vsplit';
 }
 
 export interface LaunchWindowResponse {
@@ -193,6 +194,7 @@ export async function launchWindow(
   if (opts.cwd) payload.cwd = opts.cwd;
   if (opts.title) payload.title = opts.title;
   if (opts.type) payload.type = opts.type;
+  if (opts.location) payload.location = opts.location;
 
   const res = await fetch(`${base}/api/window/launch`, {
     method: 'POST',
@@ -204,6 +206,34 @@ export async function launchWindow(
   });
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, 'Failed to launch window'));
+  }
+  return res.json();
+}
+
+export async function broadcastToWindows(
+  cfg: ServerConfig,
+  targets: { socket: string; id: number }[],
+  opts: { text?: string; keys?: string[]; submit?: boolean }
+): Promise<{
+  ok: boolean;
+  results: { socket: string; id: number; ok: boolean; error?: string }[];
+}> {
+  const base = normalizeBaseUrl(cfg.url);
+  const payload: Record<string, unknown> = { targets };
+  if (opts.text !== undefined) payload.text = opts.text;
+  if (opts.keys !== undefined) payload.keys = opts.keys;
+  if (opts.submit !== undefined) payload.submit = opts.submit;
+
+  const res = await fetch(`${base}/api/windows/broadcast`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to broadcast to windows'));
   }
   return res.json();
 }

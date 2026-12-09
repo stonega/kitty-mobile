@@ -364,7 +364,8 @@ func FocusWindow(ctx context.Context, socketPath string, windowID int) error {
 }
 
 // LaunchWindow launches a new Kitty window or tab and returns the created window ID.
-func LaunchWindow(ctx context.Context, socketPath, cwd, title, launchType string) (int, error) {
+// Optional location (e.g. "hsplit", "vsplit") is passed to Kitty RC when non-empty.
+func LaunchWindow(ctx context.Context, socketPath, cwd, title, launchType string, location ...string) (int, error) {
 	if launchType == "" {
 		launchType = "window"
 	}
@@ -378,6 +379,11 @@ func LaunchWindow(ctx context.Context, socketPath, cwd, title, launchType string
 		payload["window_title"] = title
 		if launchType == "tab" {
 			payload["tab_title"] = title
+		}
+	}
+	if len(location) > 0 {
+		if loc := strings.TrimSpace(location[0]); loc != "" {
+			payload["location"] = loc
 		}
 	}
 	data, err := SendCommand(ctx, socketPath, "launch", payload)

@@ -186,6 +186,9 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 		return map[string]any{"ok": true, "data": f.screenText}
 
 	case "send-text":
+		if match, _ := req.Payload["match"].(string); match == "id:999" {
+			return map[string]any{"ok": false, "error": "no such window"}
+		}
 		if d, ok := req.Payload["data"].(string); ok {
 			f.sentTexts = append(f.sentTexts, d)
 		}
@@ -403,6 +406,15 @@ func TestAuthMiddlewareAndCORS(t *testing.T) {
 			t.Fatalf("window export without token: got %d, want 401", rr.Code)
 		}
 	})
+
+	t.Run("windows broadcast requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/windows/broadcast", strings.NewReader(`{}`))
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("windows broadcast without token: got %d, want 401", rr.Code)
+		}
+	})
 }
 
 func TestHTTPEndpointsAndValidation(t *testing.T) {
@@ -588,6 +600,46 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 		_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 		if !resp.OK || resp.ID != 100 {
 			t.Fatalf("unexpected launch resp: %+v", resp)
+		}
+
+		// Split pane launch with location=hsplit and vsplit
+		for _, loc := range []string{"hsplit", "vsplit"} {
+			fk.mu.Lock()
+			fk.requests = nil
+			fk.mu.Unlock()
+
+			rr = doReq(http.MethodPost, "/api/window/launch", map[string]any{
+				"socket":   fk.socketPath,
+				"cwd":      "/tmp",
+				"title":    "split-" + loc,
+				"type":     "window",
+				"location": loc,
+			})
+			if rr.Code != http.StatusOK {
+				t.Fatalf("launch location=%s status %d: %s", loc, rr.Code, rr.Body.String())
+			}
+			fk.mu.Lock()
+			var launchReq *fakeRCRequest
+			for i := range fk.requests {
+				if fk.requests[i].Cmd == "launch" {
+					r := fk.requests[i]
+					launchReq = &r
+					break
+				}
+			}
+			fk.mu.Unlock()
+			if launchReq == nil || launchReq.Payload["location"] != loc {
+				t.Fatalf("expected launch payload location=%q, got %+v", loc, launchReq)
+			}
+		}
+
+		// Invalid location -> 400
+		rr = doReq(http.MethodPost, "/api/window/launch", map[string]any{
+			"socket":   fk.socketPath,
+			"location": "diagonal",
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid launch location: got %d, want 400", rr.Code)
 		}
 
 		// Invalid type -> 400
@@ -1064,6 +1116,110 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 			t.Fatalf("kitty error: got %d, want 502", rr.Code)
 		}
 	})
+
+	t.Run("POST /api/windows/broadcast", func(t *testing.T) {
+		fk2 := startTestKitty(t, dir, "kitty-second")
+
+		fk.mu.Lock()
+		fk.sentTexts = nil
+		fk.sentKeys = nil
+		fk.mu.Unlock()
+
+		// Broadcast text + submit to two valid targets and two invalid targets (disallowed socket, id=0) + one RC error (id=999)
+		rr := doReq(http.MethodPost, "/api/windows/broadcast", map[string]any{
+			"targets": []map[string]any{
+				{"socket": fk.socketPath, "id": 7},
+				{"socket": fk2.socketPath, "id": 8},
+				{"socket": outside.socketPath, "id": 7},
+				{"socket": fk.socketPath, "id": 0},
+				{"socket": fk.socketPath, "id": 999},
+			},
+			"text":   "echo hello",
+			"submit": true,
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("broadcast status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			OK      bool              `json:"ok"`
+			Results []broadcastResult `json:"results"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal broadcast resp: %v", err)
+		}
+		if !resp.OK || len(resp.Results) != 5 {
+			t.Fatalf("unexpected broadcast resp: %+v", resp)
+		}
+		if !resp.Results[0].OK || resp.Results[0].Socket != fk.socketPath || resp.Results[0].ID != 7 || resp.Results[0].Error != "" {
+			t.Fatalf("result[0] = %+v, want ok", resp.Results[0])
+		}
+		if !resp.Results[1].OK || resp.Results[1].Socket != fk2.socketPath || resp.Results[1].ID != 8 {
+			t.Fatalf("result[1] = %+v, want ok", resp.Results[1])
+		}
+		if resp.Results[2].OK || !strings.Contains(resp.Results[2].Error, "not allowed") {
+			t.Fatalf("result[2] = %+v, want disallowed socket error", resp.Results[2])
+		}
+		if resp.Results[3].OK || !strings.Contains(resp.Results[3].Error, "invalid window id") {
+			t.Fatalf("result[3] = %+v, want invalid window id error", resp.Results[3])
+		}
+		if resp.Results[4].OK || !strings.Contains(resp.Results[4].Error, "no such window") {
+			t.Fatalf("result[4] = %+v, want kitty rc error", resp.Results[4])
+		}
+
+		fk.mu.Lock()
+		fkTexts, fkKeys := len(fk.sentTexts), len(fk.sentKeys)
+		fk.mu.Unlock()
+		fk2.mu.Lock()
+		fk2Texts, fk2Keys := len(fk2.sentTexts), len(fk2.sentKeys)
+		fk2.mu.Unlock()
+		if fkTexts != 1 || fkKeys != 1 || fk2Texts != 1 || fk2Keys != 1 {
+			t.Fatalf("expected 1 text + 1 enter key on each valid target, got fk=(%d,%d) fk2=(%d,%d)", fkTexts, fkKeys, fk2Texts, fk2Keys)
+		}
+
+		// Broadcast keys only
+		rr = doReq(http.MethodPost, "/api/windows/broadcast", map[string]any{
+			"targets": []map[string]any{
+				{"socket": fk.socketPath, "id": 7},
+				{"socket": fk2.socketPath, "id": 8},
+			},
+			"keys": []string{"ctrl+c"},
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("broadcast keys status %d: %s", rr.Code, rr.Body.String())
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal keys resp: %v", err)
+		}
+		if !resp.OK || len(resp.Results) != 2 || !resp.Results[0].OK || !resp.Results[1].OK {
+			t.Fatalf("unexpected keys broadcast resp: %+v", resp)
+		}
+
+		// Empty targets -> 400
+		rr = doReq(http.MethodPost, "/api/windows/broadcast", map[string]any{
+			"targets": []map[string]any{},
+			"text":    "hi",
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("empty targets: got %d, want 400", rr.Code)
+		}
+
+		// Missing text/keys/submit -> 400
+		rr = doReq(http.MethodPost, "/api/windows/broadcast", map[string]any{
+			"targets": []map[string]any{{"socket": fk.socketPath, "id": 7}},
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("missing action: got %d, want 400", rr.Code)
+		}
+
+		// Invalid JSON -> 400
+		badReq := httptest.NewRequest(http.MethodPost, "/api/windows/broadcast", strings.NewReader("{bad"))
+		badReq.Header.Set("Authorization", "Bearer "+tok)
+		badRR := httptest.NewRecorder()
+		srv.ServeHTTP(badRR, badReq)
+		if badRR.Code != http.StatusBadRequest {
+			t.Fatalf("invalid json: got %d, want 400", badRR.Code)
+		}
+	})
 }
 
 func TestSessionsPreviewAndStatus(t *testing.T) {
@@ -1128,8 +1284,8 @@ func TestSessionsPreviewAndStatus(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp.ServerVersion != "0.6.1" {
-			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.6.1")
+		if resp.ServerVersion != "0.7.0" {
+			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.7.0")
 		}
 		wins := resp.Instances[0].OSWindows[0].Tabs[0].Windows
 		if len(wins) != 3 {
