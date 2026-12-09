@@ -2,12 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 import { XTERM_HTML } from '../lib/xtermHtml';
+import type { TerminalThemeColors } from '../types/kitty';
 
 const TypedWebView = WebView as unknown as React.ComponentType<
   WebViewProps & { ref?: React.Ref<WebView> }
 >;
 
 const THEME_BACKGROUNDS: Record<string, string> = {
+  'kitty-sync': '#0d1117',
   'github-dark': '#0d1117',
   'catppuccin-mocha': '#1e1e2e',
   'tokyo-night': '#1a1b26',
@@ -21,6 +23,7 @@ interface TerminalViewProps {
   fontSize: number;
   scrollToBottom?: boolean;
   theme?: string;
+  customTheme?: TerminalThemeColors | null;
 }
 
 export function TerminalView({
@@ -30,6 +33,7 @@ export function TerminalView({
   fontSize,
   scrollToBottom = false,
   theme,
+  customTheme,
 }: TerminalViewProps) {
   const webViewRef = useRef<WebView>(null);
   const [ready, setReady] = useState(false);
@@ -48,9 +52,13 @@ export function TerminalView({
   }, [ready, fontSize]);
 
   useEffect(() => {
-    if (!ready || !theme) return;
-    sendPayload({ type: 'theme', name: theme });
-  }, [ready, theme]);
+    if (!ready) return;
+    if (theme === 'kitty-sync' && customTheme) {
+      sendPayload({ type: 'customTheme', theme: customTheme });
+    } else if (theme && theme !== 'kitty-sync') {
+      sendPayload({ type: 'theme', name: theme });
+    }
+  }, [ready, theme, customTheme]);
 
   useEffect(() => {
     if (!ready) return;
@@ -63,7 +71,10 @@ export function TerminalView({
     });
   }, [ready, ansi, cols, rows, scrollToBottom]);
 
-  const bgColor = (theme && THEME_BACKGROUNDS[theme]) || '#0d1117';
+  const bgColor =
+    (theme === 'kitty-sync' && customTheme?.background) ||
+    (theme && THEME_BACKGROUNDS[theme]) ||
+    '#0d1117';
 
   return (
     <View style={[styles.container, { backgroundColor: bgColor }]}>

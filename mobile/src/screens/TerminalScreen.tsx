@@ -45,6 +45,7 @@ import type {
   ScreenFrameMessage,
   SelectedWindow,
   ServerConfig,
+  TerminalThemeColors,
 } from '../types/kitty';
 
 const APPROVAL_PROMPT_PATTERNS: RegExp[] = [
@@ -119,7 +120,8 @@ export function TerminalScreen({
   const [cwd, setCwd] = useState(selected.window.cwd || '');
   const [status, setStatus] = useState<'running' | 'idle'>('idle');
   const [fontSize, setFontSize] = useState(DEFAULT_TERMINAL_FONT_SIZE);
-  const [theme, setTheme] = useState<TerminalThemeId>('github-dark');
+  const [theme, setTheme] = useState<TerminalThemeId>('kitty-sync');
+  const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
   const [keepAwake, setKeepAwake] = useState(false);
   const [scrollControlsOpen, setScrollControlsOpen] = useState(false);
   const [scrollbackMode, setScrollbackMode] = useState(false);
@@ -294,6 +296,7 @@ export function TerminalScreen({
             }
             if (msg.title) setTitle(msg.title);
             if (msg.cwd) setCwd(msg.cwd);
+            if (msg.colors) setKittyColors(msg.colors);
             if (msg.status) {
               const prevStatus = prevStatusRef.current;
               if (connectedRef.current && prevStatus === 'running' && msg.status === 'idle') {
@@ -856,6 +859,7 @@ export function TerminalScreen({
           fontSize={fontSize}
           scrollToBottom={scrollbackMode}
           theme={theme}
+          customTheme={theme === 'kitty-sync' ? kittyColors : null}
         />
       )}
 

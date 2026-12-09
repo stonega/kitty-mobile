@@ -97,6 +97,30 @@ export interface SelectedWindow {
   window: KittyWindow;
 }
 
+export interface TerminalThemeColors {
+  background?: string;
+  foreground?: string;
+  cursor?: string;
+  selectionBackground?: string;
+  selectionForeground?: string;
+  black?: string;
+  red?: string;
+  green?: string;
+  yellow?: string;
+  blue?: string;
+  magenta?: string;
+  cyan?: string;
+  white?: string;
+  brightBlack?: string;
+  brightRed?: string;
+  brightGreen?: string;
+  brightYellow?: string;
+  brightBlue?: string;
+  brightMagenta?: string;
+  brightCyan?: string;
+  brightWhite?: string;
+}
+
 export interface ScreenFrameMessage {
   type: 'screen' | 'scrollback' | 'error' | 'pong';
   ansi?: string;
@@ -106,6 +130,7 @@ export interface ScreenFrameMessage {
   cwd?: string;
   status?: 'running' | 'idle';
   program_status?: ProgramStatus[];
+  colors?: TerminalThemeColors;
   error?: string;
   ts?: number;
 }

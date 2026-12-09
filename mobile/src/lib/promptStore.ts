@@ -14,12 +14,14 @@ export interface CommandHistoryEntry {
 }
 
 export type TerminalThemeId =
+  | 'kitty-sync'
   | 'github-dark'
   | 'catppuccin-mocha'
   | 'tokyo-night'
   | 'solarized-dark';
 
 export const TERMINAL_THEMES: { id: TerminalThemeId; label: string; background: string }[] = [
+  { id: 'kitty-sync', label: 'Kitty Sync', background: '#0d1117' },
   { id: 'github-dark', label: 'GitHub Dark', background: '#0d1117' },
   { id: 'catppuccin-mocha', label: 'Catppuccin Mocha', background: '#1e1e2e' },
   { id: 'tokyo-night', label: 'Tokyo Night', background: '#1a1b26' },
@@ -218,7 +220,7 @@ export async function loadTerminalTheme(): Promise<TerminalThemeId> {
   if (raw && VALID_THEME_IDS.has(raw)) {
     return raw as TerminalThemeId;
   }
-  return 'github-dark';
+  return 'kitty-sync';
 }
 
 export async function saveTerminalTheme(theme: TerminalThemeId): Promise<void> {

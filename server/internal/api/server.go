@@ -58,7 +58,7 @@ func NewServer(cfg Config) *Server {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.6.0"
+		cfg.Version = "0.6.1"
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = defaultWSPingInterval
@@ -101,6 +101,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/window/text", s.withAuth(s.handleGetWindowText))
 	s.mux.HandleFunc("GET /api/window/plain", s.withAuth(s.handleGetWindowPlain))
 	s.mux.HandleFunc("GET /api/window/export", s.withAuth(s.handleExportWindow))
+	s.mux.HandleFunc("GET /api/window/colors", s.withAuth(s.handleGetWindowColors))
 	s.mux.HandleFunc("POST /api/window/text", s.withAuth(s.handleSendText))
 	s.mux.HandleFunc("POST /api/window/key", s.withAuth(s.handleSendKey))
 	s.mux.HandleFunc("POST /api/window/focus", s.withAuth(s.handleFocusWindow))
@@ -687,7 +688,31 @@ type wsScreenMsg struct {
 	Cwd           string                `json:"cwd"`
 	Status        string                `json:"status"` // "running" | "idle"
 	ProgramStatus []kitty.ProgramStatus `json:"program_status,omitempty"`
+	Colors        *kitty.ThemeColors    `json:"colors,omitempty"`
 	TS            int64                 `json:"ts"`
+}
+
+func (s *Server) handleGetWindowColors(w http.ResponseWriter, r *http.Request) {
+	socketPath := r.URL.Query().Get("socket")
+	id, err := strconv.Atoi(r.URL.Query().Get("id"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid id"})
+		return
+	}
+	if err := s.validateSocketAndID(socketPath, id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	colors, err := kitty.GetColors(ctx, socketPath, id)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"colors": colors})
 }
 
 func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
@@ -792,12 +817,15 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 
 	// Adaptive polling loop
 	var (
-		lastHash      [32]byte
-		hasSentOnce   bool
-		lastChangeAt  = time.Now()
-		lastMetaFetch time.Time
-		cachedMeta    *kitty.Window
-		lastStatus    string
+		lastHash        [32]byte
+		hasSentOnce     bool
+		lastChangeAt    = time.Now()
+		lastMetaFetch   time.Time
+		lastColorsFetch time.Time
+		cachedMeta      *kitty.Window
+		cachedColors    *kitty.ThemeColors
+		lastColorsJSON  string
+		lastStatus      string
 	)
 
 	pollOnce := func() bool {
@@ -809,6 +837,21 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 			if meta, err := kitty.GetWindowMeta(pollCtx, socketPath, id); err == nil {
 				cachedMeta = meta
 				lastMetaFetch = time.Now()
+			}
+		}
+
+		// Refresh live Kitty color theme on first frame and every ~8s
+		colorsChanged := false
+		if cachedColors == nil || time.Since(lastColorsFetch) >= 8*time.Second {
+			lastColorsFetch = time.Now()
+			if colors, err := kitty.GetColors(pollCtx, socketPath, id); err == nil && colors != nil {
+				if rawColors, err := json.Marshal(colors); err == nil {
+					if string(rawColors) != lastColorsJSON {
+						lastColorsJSON = string(rawColors)
+						cachedColors = colors
+						colorsChanged = true
+					}
+				}
 			}
 		}
 
@@ -828,7 +871,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		}
 
 		status := deriveStatus(cachedMeta, now.Sub(lastChangeAt))
-		if changed || status != lastStatus {
+		if changed || status != lastStatus || colorsChanged {
 			lastStatus = status
 			hasSentOnce = true
 
@@ -837,6 +880,9 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 				ANSI:   ansi,
 				Status: status,
 				TS:     now.UnixMilli(),
+			}
+			if colorsChanged && cachedColors != nil {
+				msg.Colors = cachedColors
 			}
 			if cachedMeta != nil {
 				msg.Cols = cachedMeta.Columns

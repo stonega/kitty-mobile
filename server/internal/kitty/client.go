@@ -418,6 +418,115 @@ func SetWindowTitle(ctx context.Context, socketPath string, windowID int, title 
 	return err
 }
 
+// ThemeColors maps Kitty's live color table to xterm.js ITheme JSON keys.
+type ThemeColors struct {
+	Background          string `json:"background,omitempty"`
+	Foreground          string `json:"foreground,omitempty"`
+	Cursor              string `json:"cursor,omitempty"`
+	SelectionBackground string `json:"selectionBackground,omitempty"`
+	SelectionForeground string `json:"selectionForeground,omitempty"`
+	Black               string `json:"black,omitempty"`
+	Red                 string `json:"red,omitempty"`
+	Green               string `json:"green,omitempty"`
+	Yellow              string `json:"yellow,omitempty"`
+	Blue                string `json:"blue,omitempty"`
+	Magenta             string `json:"magenta,omitempty"`
+	Cyan                string `json:"cyan,omitempty"`
+	White               string `json:"white,omitempty"`
+	BrightBlack         string `json:"brightBlack,omitempty"`
+	BrightRed           string `json:"brightRed,omitempty"`
+	BrightGreen         string `json:"brightGreen,omitempty"`
+	BrightYellow        string `json:"brightYellow,omitempty"`
+	BrightBlue          string `json:"brightBlue,omitempty"`
+	BrightMagenta       string `json:"brightMagenta,omitempty"`
+	BrightCyan          string `json:"brightCyan,omitempty"`
+	BrightWhite         string `json:"brightWhite,omitempty"`
+}
+
+// ParseKittyColors parses key-value color output returned by `kitty @ get-colors`.
+func ParseKittyColors(raw string) *ThemeColors {
+	c := &ThemeColors{}
+	found := false
+	for _, line := range strings.Split(raw, "\n") {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 {
+			continue
+		}
+		key, val := fields[0], fields[1]
+		if !strings.HasPrefix(val, "#") {
+			continue
+		}
+		switch key {
+		case "background":
+			c.Background = val
+			found = true
+		case "foreground":
+			c.Foreground = val
+			found = true
+		case "cursor":
+			c.Cursor = val
+			found = true
+		case "selection_background":
+			c.SelectionBackground = val
+		case "selection_foreground":
+			c.SelectionForeground = val
+		case "color0":
+			c.Black = val
+			found = true
+		case "color1":
+			c.Red = val
+		case "color2":
+			c.Green = val
+		case "color3":
+			c.Yellow = val
+		case "color4":
+			c.Blue = val
+		case "color5":
+			c.Magenta = val
+		case "color6":
+			c.Cyan = val
+		case "color7":
+			c.White = val
+		case "color8":
+			c.BrightBlack = val
+		case "color9":
+			c.BrightRed = val
+		case "color10":
+			c.BrightGreen = val
+		case "color11":
+			c.BrightYellow = val
+		case "color12":
+			c.BrightBlue = val
+		case "color13":
+			c.BrightMagenta = val
+		case "color14":
+			c.BrightCyan = val
+		case "color15":
+			c.BrightWhite = val
+		}
+	}
+	if !found {
+		return nil
+	}
+	return c
+}
+
+// GetColors fetches the live color palette of a Kitty window via `get-colors`.
+func GetColors(ctx context.Context, socketPath string, windowID int) (*ThemeColors, error) {
+	payload := map[string]any{
+		"match": fmt.Sprintf("id:%d", windowID),
+	}
+	data, err := SendCommand(ctx, socketPath, "get-colors", payload)
+	if err != nil {
+		return nil, err
+	}
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("decode get-colors: %w", err)
+	}
+	return ParseKittyColors(raw), nil
+}
+
 // NormalizeScrollAmount converts a scroll shortcut or integer line delta into
 // Kitty's scroll-window RC `amount` payload format.
 func NormalizeScrollAmount(amount any) ([]any, error) {

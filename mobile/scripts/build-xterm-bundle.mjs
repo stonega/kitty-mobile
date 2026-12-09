@@ -207,6 +207,16 @@ html, body {
         document.documentElement.style.background = nextTheme.background;
         document.body.style.background = nextTheme.background;
         document.body.style.color = nextTheme.foreground;
+      } else if (msg.type === 'customTheme' && msg.theme && typeof msg.theme === 'object') {
+        const merged = Object.assign({}, THEMES['github-dark'], msg.theme);
+        term.options.theme = merged;
+        if (merged.background) {
+          document.documentElement.style.background = merged.background;
+          document.body.style.background = merged.background;
+        }
+        if (merged.foreground) {
+          document.body.style.color = merged.foreground;
+        }
       }
     } catch (err) {
       // ignore malformed messages
