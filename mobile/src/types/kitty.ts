@@ -64,9 +64,13 @@ export interface SessionsResponse {
   timestamp: number;
 }
 
+export type RouteType = 'lan' | 'remote';
+
 export interface ServerConfig {
   url: string;
   token: string;
+  localUrl?: string;
+  remoteUrl?: string;
 }
 
 export interface ServerProfile {
@@ -74,6 +78,8 @@ export interface ServerProfile {
   name: string;
   url: string;
   token: string;
+  localUrl?: string;
+  remoteUrl?: string;
 }
 
 export interface ServerMetrics {

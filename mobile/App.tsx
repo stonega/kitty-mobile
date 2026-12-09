@@ -2,21 +2,50 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { resolveBestEndpoint } from './src/lib/api';
 import { loadServerProfiles, saveServerProfiles } from './src/lib/storage';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
-import type { SelectedWindow, ServerConfig, ServerProfile } from './src/types/kitty';
+import type {
+  RouteType,
+  SelectedWindow,
+  ServerConfig,
+  ServerProfile,
+} from './src/types/kitty';
 
 type Route = 'sessions' | 'terminal' | 'settings';
 
 export default function App() {
   const [profiles, setProfiles] = useState<ServerProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
+  const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
+  const [activeRoute, setActiveRoute] = useState<RouteType | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
   const lastBackPressRef = useRef<number>(0);
+  const resolveSeqRef = useRef(0);
+
+  const resolveForProfile = useCallback(async (profile: ServerProfile | null) => {
+    const seq = ++resolveSeqRef.current;
+    if (!profile) {
+      setResolvedUrl(null);
+      setActiveRoute(null);
+      return null;
+    }
+    const res = await resolveBestEndpoint(profile);
+    if (seq === resolveSeqRef.current) {
+      setResolvedUrl(res.url);
+      setActiveRoute(res.route);
+    }
+    return res;
+  }, []);
+
+  const handleRouteResolved = useCallback((url: string, nextRoute: RouteType) => {
+    setResolvedUrl(url);
+    setActiveRoute(nextRoute);
+  }, []);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -37,13 +66,23 @@ export default function App() {
   }, [route]);
 
   useEffect(() => {
+    let cancelled = false;
     loadServerProfiles()
-      .then(({ profiles: savedProfiles, activeId }) => {
+      .then(async ({ profiles: savedProfiles, activeId }) => {
+        if (cancelled) return;
         setProfiles(savedProfiles);
         setActiveProfileId(activeId);
+        const initialActive =
+          savedProfiles.find((p) => p.id === activeId) ?? savedProfiles[0] ?? null;
+        await resolveForProfile(initialActive);
       })
-      .finally(() => setLoaded(true));
-  }, []);
+      .finally(() => {
+        if (!cancelled) setLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [resolveForProfile]);
 
   const activeProfile = useMemo<ServerProfile | null>(() => {
     if (profiles.length === 0) return null;
@@ -52,8 +91,13 @@ export default function App() {
 
   const config = useMemo<ServerConfig | null>(() => {
     if (!activeProfile) return null;
-    return { url: activeProfile.url, token: activeProfile.token };
-  }, [activeProfile]);
+    return {
+      url: resolvedUrl || activeProfile.url,
+      token: activeProfile.token,
+      ...(activeProfile.localUrl ? { localUrl: activeProfile.localUrl } : {}),
+      ...(activeProfile.remoteUrl ? { remoteUrl: activeProfile.remoteUrl } : {}),
+    };
+  }, [activeProfile, resolvedUrl]);
 
   const handleSaveProfiles = useCallback(
     async (nextProfiles: ServerProfile[], nextActiveId: string | null) => {
@@ -62,19 +106,24 @@ export default function App() {
         nextActiveId && nextProfiles.some((p) => p.id === nextActiveId)
           ? nextActiveId
           : nextProfiles[0]?.id ?? null;
+      const nextActive =
+        nextProfiles.find((p) => p.id === resolvedActiveId) ?? nextProfiles[0] ?? null;
       setProfiles(nextProfiles);
       setActiveProfileId(resolvedActiveId);
+      await resolveForProfile(nextActive);
     },
-    []
+    [resolveForProfile]
   );
 
   const handleSwitchProfile = useCallback(
     async (profileId: string) => {
-      if (!profiles.some((p) => p.id === profileId)) return;
+      const target = profiles.find((p) => p.id === profileId);
+      if (!target) return;
       await saveServerProfiles(profiles, profileId);
       setActiveProfileId(profileId);
+      await resolveForProfile(target);
     },
-    [profiles]
+    [profiles, resolveForProfile]
   );
 
   if (!loaded) {
@@ -97,6 +146,8 @@ export default function App() {
         {route === 'terminal' && config && selected && (
           <TerminalScreen
             config={config}
+            activeRoute={activeRoute}
+            onRouteResolved={handleRouteResolved}
             selected={selected}
             onBack={() => setRoute('sessions')}
             onSelectWindow={(win) => setSelected(win)}
@@ -106,6 +157,8 @@ export default function App() {
         {route === 'sessions' && (
           <SessionsScreen
             config={config}
+            activeRoute={activeRoute}
+            onRouteResolved={handleRouteResolved}
             profiles={profiles}
             activeProfile={activeProfile}
             onSwitchProfile={handleSwitchProfile}

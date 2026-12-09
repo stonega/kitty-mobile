@@ -2,23 +2,27 @@
 
 Control your **already-open [Kitty](https://sw.kovidgoyal.net/kitty/) terminal sessions** from your phone — over LAN or anywhere on 4G/5G — purpose-built for AI coding workflows (**Codex**, **agy CLI**, **Claude Code**, and interactive TUIs).
 
-- **Desktop Daemon (`server/` — `kitty-bridge`)**: Single-binary Go daemon that speaks Kitty's native DCS remote-control protocol directly over local Unix Domain Sockets (`/tmp/kitty-*`) with zero subprocess fork overhead. Provides a REST API (including window title renaming via `POST /api/window/title`, screen clearing via `POST /api/window/clear`, remote scrolling via `POST /api/window/scroll`, ANSI-stripped plain-text retrieval via `GET /api/window/plain`, runtime observability via `GET /api/metrics`, and enhanced session metadata with live `preview_line` output snippets), SHA-256 deduplicated WebSocket streaming with 25s keepalive, constant-time Bearer token auth, and a terminal pairing QR code.
-- **Mobile App (`mobile/`)**: Expo (React Native + TypeScript) client with custom Kitty Mobile app & adaptive icons, an offline-bundled `xterm.js` WebView (flicker-free DEC 2026 synchronized output) with 4 color themes (`GitHub Dark`, `Catppuccin Mocha`, `Tokyo Night`, `Solarized Dark`) and persistent font size with quick presets, multi-server profiles & quick switcher, pinned/favorite sessions with top sorting, live last-line output previews (`preview_line`) with 5s auto-refresh, session search and `All` / `Pinned` / `AI` / `Running` filter chips, background agent completion alerts (`running` → `idle` tappable toast + haptic) on the Sessions list and in-terminal banner, an in-terminal quick session switcher sheet, contextual AI approval quick-action bar (`Yes` / `No` / `Enter` / `Esc`), custom tab/window launch dialog, desktop window focus/rename/close actions, a native multiline prompt composer with an AI CLI slash-command quick-picker (`/compact`, `/status`, `/diff`, `/clear`, `/help`, `/model`, `/plan`), AI CLI quick-action keys and an expandable 2nd-row power shortcut bar (`Shift+Tab`, `Ctrl+L/A/E/R/Z`, `PgUp/PgDn`, `Home/End`), quick AI coding prompt templates, persistent command history recall, plain-text ANSI-stripped reader with search/line filter & share/copy mode, Android hardware Back button / gesture navigation (with double-back to exit), a live server diagnostics card in Settings (`GET /api/metrics`), and QR code pairing.
+- **Desktop Daemon (`server/` — `kitty-bridge`)**: Single-binary Go daemon that speaks Kitty's native DCS remote-control protocol directly over local Unix Domain Sockets (`/tmp/kitty-*`) with zero subprocess fork overhead. Features built-in **Cloudflare Tunnel** lifecycle management (`-tunnel` / `-tunnel-name`), dual-URL pairing QR codes (`url` + `local_url` + `token`), a REST API (including window title renaming via `POST /api/window/title`, screen clearing via `POST /api/window/clear`, remote scrolling via `POST /api/window/scroll`, ANSI-stripped plain-text retrieval via `GET /api/window/plain`, runtime observability via `GET /api/metrics`, and enhanced session metadata with live `preview_line` output snippets), SHA-256 deduplicated WebSocket streaming with 25s keepalive, and constant-time Bearer token auth.
+- **Mobile App (`mobile/`)**: Expo (React Native + TypeScript) client with automatic **LAN ↔ Remote failover** (650ms LAN probe with instant fallback to Cloudflare Tunnel on 4G/5G and live `LAN` / `REMOTE` header badges), custom Kitty Mobile app & adaptive icons, an offline-bundled `xterm.js` WebView (flicker-free DEC 2026 synchronized output) with 4 color themes (`GitHub Dark`, `Catppuccin Mocha`, `Tokyo Night`, `Solarized Dark`) and persistent font size with quick presets, multi-server profiles & quick switcher, pinned/favorite sessions with top sorting, live last-line output previews (`preview_line`) with 5s auto-refresh, session search and `All` / `Pinned` / `AI` / `Running` filter chips, background agent completion alerts (`running` → `idle` tappable toast + haptic) on the Sessions list and in-terminal banner, an in-terminal quick session switcher sheet, contextual AI approval quick-action bar (`Yes` / `No` / `Enter` / `Esc`), custom tab/window launch dialog, desktop window focus/rename/close actions, a native multiline prompt composer with an AI CLI slash-command quick-picker (`/compact`, `/status`, `/diff`, `/clear`, `/help`, `/model`, `/plan`), AI CLI quick-action keys and an expandable 2nd-row power shortcut bar (`Shift+Tab`, `Ctrl+L/A/E/R/Z`, `PgUp/PgDn`, `Home/End`), quick AI coding prompt templates, persistent command history recall, plain-text ANSI-stripped reader with search/line filter & share/copy mode, Android hardware Back button / gesture navigation (with double-back to exit), a live server diagnostics card in Settings (`GET /api/metrics`), and dual-URL QR code pairing.
 
 ---
 
 ## One-Line Desktop Install (`curl`)
 
-Install `kitty-bridge` on Linux or macOS (`amd64` / `arm64`):
+Install `kitty-bridge` **and** `cloudflared` together on Linux or macOS (`amd64` / `arm64`) for instant LAN + 4G/5G remote access (recommended):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --with-cloudflared --configure-kitty
 ```
 
-Install with opt-in Kitty configuration and background service (`systemd --user` on Linux, `launchd` on macOS):
+Or install `kitty-bridge` only, or with a background service (`systemd --user` on Linux, `launchd` on macOS):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --configure-kitty --service
+# Bridge binary only
+curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh
+
+# Full setup: kitty-bridge + cloudflared + Kitty config + background service
+curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --with-cloudflared --configure-kitty --service
 ```
 
 > If a prebuilt GitHub Release tarball is unavailable (or `--from-source` is passed) and Go is installed, the installer automatically falls back to building `kitty-bridge` from source. Prebuilt archives are verified against `checksums.txt` (SHA-256).
@@ -28,10 +32,11 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--install-dir DIR` | `INSTALL_DIR` | `$HOME/.local/bin` | Binary installation directory |
-| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.4.0`) |
+| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.5.0`) |
 | `--repo OWNER/REPO` | `KITTY_MOBILE_REPO` | `stonega/kitty-mobile` | GitHub repository for releases/source |
 | `--from-source` | — | off | Force building from Go source |
 | `--source-dir DIR` | `KITTY_MOBILE_SOURCE_DIR` | — | Local repository path for source build |
+| `--with-cloudflared` | `KITTY_MOBILE_WITH_CLOUDFLARED` | `0` | Download and install official `cloudflared` into `INSTALL_DIR` (skips if already installed) |
 | `--configure-kitty` | `KITTY_CONF` | `$HOME/.config/kitty/kitty.conf` | Safely append Kitty remote control config (with timestamped backup) |
 | `--service` | — | off | Install & enable `systemd --user` (Linux) or `launchd` (macOS) service |
 | `--no-verify` | — | off | Skip SHA-256 checksum verification |
@@ -51,26 +56,24 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 
 ## 快速上手（中文）
 
-1. **安装桌面端服务**：
+1. **一键安装桌面端与 Cloudflare Tunnel**：
    ```sh
-   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --configure-kitty
+   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --with-cloudflared --configure-kitty
    ```
    重启 Kitty 使远程控制配置生效（`allow_remote_control yes` 与 `listen_on unix:/tmp/kitty`）。
-2. **启动 `kitty-bridge`**：
+2. **一键启动 `kitty-bridge`（内置 Cloudflare Tunnel + 局域网双通道）**：
    ```sh
-   # 仅本机回环（配合 Cloudflare Tunnel / Tailscale 外网访问，推荐）
-   kitty-bridge -addr 127.0.0.1:8787 -public-url https://kitty.your-domain.com
+   # 推荐：自动拉起 Cloudflare Quick Tunnel 并同时监听局域网，打印双地址配对二维码
+   kitty-bridge -tunnel
 
-   # 或局域网直连测试
+   # 或使用已配置的命名隧道（自定义域名）
+   kitty-bridge -tunnel-name <your-tunnel-name> -public-url https://kitty.your-domain.com
+
+   # 仅局域网直连测试
    kitty-bridge -addr 0.0.0.0:8787
    ```
-   首次运行会在 `~/.config/kitty-mobile/token` 生成持久化 Token，并在终端打印配对二维码。
-3. **开启外网穿透（推荐 Cloudflare Tunnel）**：
-   ```sh
-   cloudflared tunnel --url http://127.0.0.1:8787
-   ```
-   将获得的 `https://...` 地址传入 `kitty-bridge -public-url https://...`。
-4. **打开手机端 App**：使用 **Expo Go** 或自行构建的 **Android APK**，点击设置图标扫描终端二维码即可连接已打开的 Kitty 会话。
+   首次运行会在 `~/.config/kitty-mobile/token` 生成持久化 Token，并在终端打印包含外网隧道地址与局域网地址的双通道配对二维码。
+3. **打开手机端 App 扫码连接**：使用 **Expo Go** 或自行构建的 **Android APK**，点击设置图标扫描终端二维码。手机端会自动执行 **650ms 局域网探测**：在家连 Wi-Fi 时走低延迟 `LAN` 直连，外出切 4G/5G 时自动无缝切换至 `REMOTE`（Cloudflare Tunnel），顶部状态栏实时显示 `LAN` / `REMOTE` 徽章。
 
 ---
 
@@ -94,43 +97,49 @@ ls -la /tmp/kitty-*
 ### 2. Run `kitty-bridge`
 
 ```sh
-# Local loopback (recommended when using Cloudflare Tunnel or Tailscale Serve)
-kitty-bridge -addr 127.0.0.1:8787 -public-url https://kitty.your-domain.com
+# Built-in Cloudflare Quick Tunnel + LAN hybrid mode (recommended — zero manual tunnel setup)
+kitty-bridge -tunnel
 
-# Direct LAN access
+# Built-in Named Cloudflare Tunnel with custom domain
+kitty-bridge -tunnel-name kitty-mobile -public-url https://kitty.your-domain.com
+
+# Direct LAN access only
 kitty-bridge -addr 0.0.0.0:8787
+
+# Loopback only (when managing your own tunnel or Tailscale Serve)
+kitty-bridge -addr 127.0.0.1:8787 -public-url https://kitty.your-domain.com
 ```
 
 **CLI Flags & Environment Variables:**
 
 | Flag | Env Var | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `-addr` | `KITTY_BRIDGE_ADDR` | `127.0.0.1:8787` | HTTP listen address |
+| `-addr` | `KITTY_BRIDGE_ADDR` | `127.0.0.1:8787` (`0.0.0.0:8787` with `-tunnel`) | HTTP listen address |
+| `-tunnel` | `KITTY_BRIDGE_TUNNEL` | `false` | Automatically start a managed Cloudflare Quick Tunnel (`trycloudflare.com`) and emit a dual-URL QR code |
+| `-tunnel-name` | `KITTY_BRIDGE_TUNNEL_NAME` | — | Automatically start a managed named Cloudflare Tunnel (`cloudflared tunnel run <name>`) |
 | `-token` | `KITTY_BRIDGE_TOKEN` | auto-generated | Bearer auth token (persisted in `~/.config/kitty-mobile/token`) |
 | `-socket-glob` | `KITTY_SOCKET_GLOB` | `/tmp/kitty-*` | Glob pattern of allowed Kitty Unix sockets |
-| `-public-url` | `KITTY_BRIDGE_PUBLIC_URL` | auto-detected LAN IP | Public HTTPS URL embedded in the pairing QR code |
-| `-qr` | — | `true` | Print pairing QR code on startup |
-| `-version` | — | — | Print `kitty-bridge` version and exit |
+| `-public-url` | `KITTY_BRIDGE_PUBLIC_URL` | auto-detected tunnel or LAN URL | Public HTTPS URL embedded in the pairing QR code |
+| `-qr` | — | `true` | Print pairing QR code on startup (`url`, `local_url`, and `token`) |
+| `-version` | — | — | Print `kitty-bridge` version (e.g. `v0.5.0`) and exit |
 | `-print-token` | — | — | Print the current persisted auth token and exit |
 | `-rotate-token` | — | — | Generate and persist a new auth token, print it, and exit |
 
-### 3. Remote Access Beyond LAN
+### 3. Remote Access & Automatic LAN ↔ Remote Switching
 
-#### Option A: Cloudflare Tunnel (Recommended)
+#### Option A: Built-in Cloudflare Tunnel (Recommended)
 
-Works over 4G/5G without occupying a mobile VPN slot and terminates TLS automatically.
+Works over 4G/5G without occupying a mobile VPN slot, terminates TLS automatically, and pairs with **automatic LAN ↔ Remote switching** on the mobile app.
 
-**Quick temporary tunnel (no domain required):**
+**One-command Quick Tunnel (no domain required):**
 
-```sh
-cloudflared tunnel --url http://127.0.0.1:8787
-```
-
-Copy the generated `https://<random>.trycloudflare.com` URL and start `kitty-bridge`:
+Install `cloudflared` alongside `kitty-bridge` using `--with-cloudflared`, then run:
 
 ```sh
-kitty-bridge -addr 127.0.0.1:8787 -public-url https://<random>.trycloudflare.com
+kitty-bridge -tunnel
 ```
+
+`kitty-bridge` automatically spawns `cloudflared`, binds `0.0.0.0:8787` so both LAN and tunnel traffic work simultaneously, prints a **dual-URL pairing QR code** (`url` + `local_url` + `token`), and cleanly terminates the tunnel on `SIGINT`/`SIGTERM`.
 
 **Named persistent tunnel (custom domain):**
 
@@ -138,9 +147,14 @@ kitty-bridge -addr 127.0.0.1:8787 -public-url https://<random>.trycloudflare.com
 2. Route your hostname (e.g. `kitty.your-domain.com`) to `http://127.0.0.1:8787`.
 3. Run:
    ```sh
-   cloudflared tunnel run <your-tunnel-name>
-   kitty-bridge -addr 127.0.0.1:8787 -public-url https://kitty.your-domain.com
+   kitty-bridge -addr 0.0.0.0:8787 -tunnel-name kitty-mobile -public-url https://kitty.your-domain.com
    ```
+
+**Automatic LAN ↔ Remote Failover on Mobile:**
+
+When paired with both a LAN URL and a Remote Tunnel URL, the mobile app automatically probes `${lanUrl}/api/health` with a **650ms** timeout on startup, profile switch, pull-to-refresh, and WebSocket reconnect:
+- **On home/office Wi-Fi**: connects directly over LAN for lowest latency and displays a green **`LAN`** badge in the Sessions and Terminal headers.
+- **Walking onto 4G/5G**: instantaneously falls back to the Cloudflare Tunnel (`wss://`) without leaving your active terminal screen and switches the header badge to blue **`REMOTE`**.
 
 #### Option B: Tailscale Serve
 

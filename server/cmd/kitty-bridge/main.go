@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -21,15 +22,24 @@ import (
 	"github.com/mdp/qrterminal/v3"
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
+	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 )
 
-var version = "0.4.0"
+var version = "0.5.0"
+
+type pairingPayload struct {
+	URL      string `json:"url"`
+	LocalURL string `json:"local_url,omitempty"`
+	Token    string `json:"token"`
+}
 
 func main() {
 	addr := flag.String("addr", envOr("KITTY_BRIDGE_ADDR", "127.0.0.1:8787"), "HTTP listen address")
 	token := flag.String("token", os.Getenv("KITTY_BRIDGE_TOKEN"), "Bearer auth token (persisted in ~/.config/kitty-mobile/token if omitted)")
 	socketGlob := flag.String("socket-glob", envOr("KITTY_SOCKET_GLOB", "/tmp/kitty-*"), "Glob pattern for Kitty Unix sockets")
 	publicURL := flag.String("public-url", os.Getenv("KITTY_BRIDGE_PUBLIC_URL"), "Public URL (e.g. https://kitty.example.com) for pairing QR code")
+	enableTunnel := flag.Bool("tunnel", envBool("KITTY_BRIDGE_TUNNEL", false), "Start a Cloudflare Quick Tunnel (trycloudflare.com)")
+	tunnelName := flag.String("tunnel-name", strings.TrimSpace(os.Getenv("KITTY_BRIDGE_TUNNEL_NAME")), "Start a named Cloudflare Tunnel (cloudflared tunnel run <name>)")
 	showQR := flag.Bool("qr", true, "Print pairing QR code on startup")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	printToken := flag.Bool("print-token", false, "Print the current auth token and exit")
@@ -59,6 +69,14 @@ func main() {
 		return
 	}
 
+	addrExplicit := strings.TrimSpace(os.Getenv("KITTY_BRIDGE_ADDR")) != ""
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "addr" {
+			addrExplicit = true
+		}
+	})
+	listenAddr := resolveListenAddr(*addr, addrExplicit, *enableTunnel, *tunnelName)
+
 	resolvedToken, err := loadOrCreateToken(*token)
 	if err != nil {
 		log.Fatalf("failed to initialize auth token: %v", err)
@@ -71,56 +89,163 @@ func main() {
 	})
 
 	httpServer := &http.Server{
-		Addr:              *addr,
+		Addr:              listenAddr,
 		Handler:           srv,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		log.Fatalf("failed to listen on %s: %v", listenAddr, err)
+	}
+
 	// Print startup info & discovered sockets
 	sockets, _ := kitty.DiscoverSockets(*socketGlob)
-	log.Printf("kitty-bridge v%s listening on http://%s", version, *addr)
+	log.Printf("kitty-bridge v%s listening on http://%s", version, listenAddr)
 	log.Printf("discovered %d kitty socket(s) matching %s", len(sockets), *socketGlob)
 	for _, s := range sockets {
 		log.Printf("  - %s", s)
 	}
 	log.Printf("auth token: %s", resolvedToken)
 
-	if *showQR {
-		pairURL := strings.TrimRight(*publicURL, "/")
-		if pairURL == "" {
-			pairURL = guessLocalURL(*addr)
-		}
-		payload, _ := json.Marshal(map[string]string{
-			"url":   pairURL,
-			"token": resolvedToken,
-		})
-		fmt.Printf("\nScan this QR code in Kitty Mobile app (%s):\n\n", pairURL)
-		qrterminal.GenerateHalfBlock(string(payload), qrterminal.L, os.Stdout)
-		fmt.Println()
-	}
-
 	errCh := make(chan error, 1)
 	go func() {
-		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 		close(errCh)
 	}()
 
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stopSignals()
+
+	var activeTunnel *tunnel.Tunnel
+	resolvedPublicURL := strings.TrimRight(strings.TrimSpace(*publicURL), "/")
+
+	trimmedTunnelName := strings.TrimSpace(*tunnelName)
+	if trimmedTunnelName != "" {
+		log.Printf("starting cloudflare named tunnel %q...", trimmedTunnelName)
+		t, err := tunnel.StartNamedTunnel(ctx, trimmedTunnelName)
+		if err != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = httpServer.Shutdown(shutdownCtx)
+			cancel()
+			log.Fatalf("failed to start named tunnel %q: %v", trimmedTunnelName, err)
+		}
+		activeTunnel = t
+		log.Printf("cloudflare named tunnel %q started", trimmedTunnelName)
+	} else if *enableTunnel {
+		_, localPort, err := net.SplitHostPort(ln.Addr().String())
+		if err != nil {
+			_, localPort, _ = net.SplitHostPort(listenAddr)
+		}
+		log.Printf("starting cloudflare quick tunnel for http://127.0.0.1:%s...", localPort)
+		t, err := tunnel.StartQuickTunnel(ctx, localPort)
+		if err != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_ = httpServer.Shutdown(shutdownCtx)
+			cancel()
+			log.Fatalf("failed to start cloudflare quick tunnel: %v", err)
+		}
+		activeTunnel = t
+		log.Printf("cloudflare quick tunnel live: %s", activeTunnel.URL)
+		if resolvedPublicURL == "" {
+			resolvedPublicURL = activeTunnel.URL
+		}
+	}
+	defer func() {
+		if activeTunnel != nil {
+			_ = activeTunnel.Stop()
+		}
+	}()
+
+	if *showQR {
+		pair := buildPairingPayload(listenAddr, resolvedPublicURL, resolvedToken, getOutboundIP)
+		payload, _ := json.Marshal(pair)
+		if pair.LocalURL != "" && pair.LocalURL != pair.URL {
+			fmt.Printf("\nScan this QR code in Kitty Mobile app (%s | LAN: %s):\n\n", pair.URL, pair.LocalURL)
+		} else {
+			fmt.Printf("\nScan this QR code in Kitty Mobile app (%s):\n\n", pair.URL)
+		}
+		qrterminal.GenerateHalfBlock(string(payload), qrterminal.L, os.Stdout)
+		fmt.Println()
+	}
 
 	select {
 	case err := <-errCh:
+		if activeTunnel != nil {
+			_ = activeTunnel.Stop()
+		}
 		if err != nil {
 			log.Fatalf("server error: %v", err)
 		}
-	case sig := <-sigCh:
-		log.Printf("received %s, shutting down...", sig)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	case <-ctx.Done():
+		log.Printf("received shutdown signal, shutting down...")
+		if activeTunnel != nil {
+			log.Printf("stopping cloudflare tunnel...")
+			_ = activeTunnel.Stop()
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = httpServer.Shutdown(ctx)
+		_ = httpServer.Shutdown(shutdownCtx)
 	}
+}
+
+func resolveListenAddr(addr string, addrExplicit bool, enableTunnel bool, tunnelName string) string {
+	if !addrExplicit && (enableTunnel || strings.TrimSpace(tunnelName) != "") {
+		return "0.0.0.0:8787"
+	}
+	return addr
+}
+
+func buildPairingPayload(listenAddr, publicURL, token string, outboundIPFn func() string) pairingPayload {
+	pub := strings.TrimRight(strings.TrimSpace(publicURL), "/")
+	lanURL := deriveLANURL(listenAddr, outboundIPFn)
+
+	primaryURL := pub
+	if primaryURL == "" {
+		if lanURL != "" {
+			primaryURL = lanURL
+		} else {
+			primaryURL = guessLocalURLWithIP(listenAddr, outboundIPFn)
+		}
+	}
+
+	return pairingPayload{
+		URL:      primaryURL,
+		LocalURL: lanURL,
+		Token:    token,
+	}
+}
+
+func deriveLANURL(addr string, outboundIPFn func() string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return ""
+	}
+	if isLoopbackHost(host) {
+		return ""
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		if outboundIPFn != nil {
+			if ip := strings.TrimSpace(outboundIPFn()); ip != "" {
+				return fmt.Sprintf("http://%s:%s", ip, port)
+			}
+		}
+		return ""
+	}
+	return fmt.Sprintf("http://%s:%s", host, port)
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.ToLower(host))
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return false
 }
 
 func envOr(key, fallback string) string {
@@ -128,6 +253,24 @@ func envOr(key, fallback string) string {
 		return v
 	}
 	return fallback
+}
+
+func envBool(key string, fallback bool) bool {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return fallback
+	}
+	if b, err := strconv.ParseBool(v); err == nil {
+		return b
+	}
+	switch strings.ToLower(v) {
+	case "yes", "on":
+		return true
+	case "no", "off":
+		return false
+	default:
+		return fallback
+	}
 }
 
 func tokenFilePath() (string, error) {
@@ -190,13 +333,19 @@ func generateToken() (string, error) {
 }
 
 func guessLocalURL(addr string) string {
+	return guessLocalURLWithIP(addr, getOutboundIP)
+}
+
+func guessLocalURLWithIP(addr string, outboundIPFn func() string) string {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return "http://" + addr
 	}
 	if host == "" || host == "0.0.0.0" || host == "127.0.0.1" || host == "::" {
-		if ip := getOutboundIP(); ip != "" {
-			return fmt.Sprintf("http://%s:%s", ip, port)
+		if outboundIPFn != nil {
+			if ip := strings.TrimSpace(outboundIPFn()); ip != "" {
+				return fmt.Sprintf("http://%s:%s", ip, port)
+			}
 		}
 	}
 	return fmt.Sprintf("http://%s:%s", host, port)

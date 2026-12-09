@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-09
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **Built-in Cloudflare Tunnel Integration (`-tunnel` & `-tunnel-name`)**: Launch a Quick Tunnel (`kitty-bridge -tunnel`, env `KITTY_BRIDGE_TUNNEL`) or Named Tunnel (`kitty-bridge -tunnel-name <name>`, env `KITTY_BRIDGE_TUNNEL_NAME`) directly from `kitty-bridge` with automatic `cloudflared` discovery (`PATH` and `~/.local/bin/cloudflared`) and clean SIGINT/SIGTERM lifecycle management. When `-tunnel` is enabled without an explicit `-addr`, `kitty-bridge` listens on `0.0.0.0:8787` so LAN and Cloudflare Tunnel work simultaneously.
+- **Dual-URL Pairing QR Codes (`url` + `local_url` + `token`)**: Startup pairing QR payloads now embed both the public/tunnel URL (`url`) and the local LAN URL (`local_url`) alongside `token`, enabling zero-config hybrid LAN/Remote onboarding in a single scan.
+
+#### Mobile App (`mobile/`)
+- **Automatic LAN ↔ Remote Failover & Smart Endpoint Switching**: Profiles store both `localUrl` and `remoteUrl` (auto-populated from v0.5.0 dual-URL QR codes and editable in Settings). On app start, profile switch, pull-to-refresh, and WebSocket reconnect, the app probes the LAN `/api/health` endpoint with a 650ms timeout and instantaneously falls back to the Cloudflare Tunnel URL when on 4G/5G.
+- **`LAN` / `REMOTE` Header Route Badge**: Displays a live `LAN` (green) or `REMOTE` (blue) badge in the Sessions and Terminal headers so you always know which transport path is active.
+
+#### Installation & Docs
+- **One-Command Desktop + Tunnel Installer (`scripts/install.sh --with-cloudflared`)**: Added `--with-cloudflared` (and `KITTY_MOBILE_WITH_CLOUDFLARED=1`) to download and install the official `cloudflared` binary into `INSTALL_DIR` for `linux/amd64`, `linux/arm64`, `darwin/amd64`, and `darwin/arm64` (skipping if already installed).
+
 ## [0.4.0] - 2026-12-09
 
 ### Added

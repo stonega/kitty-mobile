@@ -22,6 +22,7 @@ import {
   formatCwd,
   getPrimaryProcessName,
   launchWindow,
+  resolveBestEndpoint,
   setWindowTitle,
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
@@ -29,6 +30,7 @@ import type {
   KittyInstance,
   KittyTab,
   KittyWindow,
+  RouteType,
   SelectedWindow,
   ServerConfig,
   ServerProfile,
@@ -36,6 +38,8 @@ import type {
 
 interface SessionsScreenProps {
   config: ServerConfig | null;
+  activeRoute?: RouteType | null;
+  onRouteResolved?: (url: string, route: RouteType) => void;
   profiles: ServerProfile[];
   activeProfile: ServerProfile | null;
   onSwitchProfile: (profileId: string) => Promise<void>;
@@ -68,6 +72,8 @@ function getWindowBadge(win: KittyWindow): { label: string; isRunning: boolean; 
 
 export function SessionsScreen({
   config,
+  activeRoute,
+  onRouteResolved,
   profiles,
   activeProfile,
   onSwitchProfile,
@@ -207,7 +213,28 @@ export function SessionsScreen({
         setError(null);
       }
       try {
-        const res = await fetchSessions(config);
+        let targetConfig = config;
+        if (isRefresh) {
+          const resolved = await resolveBestEndpoint(config);
+          onRouteResolved?.(resolved.url, resolved.route);
+          targetConfig = { ...config, url: resolved.url };
+        }
+        let res;
+        try {
+          res = await fetchSessions(targetConfig);
+        } catch (firstErr) {
+          if (!isRefresh && (config.localUrl || config.remoteUrl)) {
+            const resolved = await resolveBestEndpoint(config);
+            if (resolved.url !== targetConfig.url) {
+              onRouteResolved?.(resolved.url, resolved.route);
+              res = await fetchSessions({ ...config, url: resolved.url });
+            } else {
+              throw firstErr;
+            }
+          } else {
+            throw firstErr;
+          }
+        }
         const nextInstances = res.instances || [];
 
         const nextRunning = new Map<string, boolean>();
@@ -262,7 +289,7 @@ export function SessionsScreen({
         }
       }
     },
-    [config, triggerCompletionAlert]
+    [config, onRouteResolved, triggerCompletionAlert]
   );
 
   useEffect(() => {
@@ -623,7 +650,28 @@ export function SessionsScreen({
     <View style={styles.container}>
       <View style={styles.header}>
         <View style={styles.headerLeft}>
-          <Text style={styles.headerTitle}>Kitty Sessions</Text>
+          <View style={styles.headerTitleRow}>
+            <Text style={styles.headerTitle}>Kitty Sessions</Text>
+            {config && activeRoute && (
+              <View
+                style={[
+                  styles.routeBadge,
+                  activeRoute === 'lan' ? styles.routeBadgeLan : styles.routeBadgeRemote,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.routeBadgeText,
+                    activeRoute === 'lan'
+                      ? styles.routeBadgeTextLan
+                      : styles.routeBadgeTextRemote,
+                  ]}
+                >
+                  {activeRoute === 'lan' ? 'LAN' : 'REMOTE'}
+                </Text>
+              </View>
+            )}
+          </View>
           {activeProfile ? (
             canQuickSwitch ? (
               <TouchableOpacity
@@ -639,7 +687,7 @@ export function SessionsScreen({
               </TouchableOpacity>
             ) : (
               <Text style={styles.headerSubtitle} numberOfLines={1}>
-                {activeProfile.name} · {activeProfile.url}
+                {activeProfile.name} · {config?.url ?? activeProfile.url}
               </Text>
             )
           ) : (
@@ -1184,10 +1232,40 @@ const styles = StyleSheet.create({
     flex: 1,
     paddingRight: 10,
   },
+  headerTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
   headerTitle: {
     color: '#e6edf3',
     fontSize: 20,
     fontWeight: '700',
+  },
+  routeBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  routeBadgeLan: {
+    backgroundColor: '#23863626',
+    borderColor: '#3fb95055',
+  },
+  routeBadgeRemote: {
+    backgroundColor: '#1f6feb26',
+    borderColor: '#58a6ff55',
+  },
+  routeBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  routeBadgeTextLan: {
+    color: '#3fb950',
+  },
+  routeBadgeTextRemote: {
+    color: '#58a6ff',
   },
   headerSubtitle: {
     color: '#8b949e',

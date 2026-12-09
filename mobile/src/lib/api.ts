@@ -1,7 +1,76 @@
-import type { ServerConfig, ServerMetrics, SessionsResponse } from '../types/kitty';
+import type {
+  RouteType,
+  ServerConfig,
+  ServerMetrics,
+  ServerProfile,
+  SessionsResponse,
+} from '../types/kitty';
 
 function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
+}
+
+export function isLanUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  let hostname = '';
+  try {
+    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+      ? trimmed
+      : `http://${trimmed}`;
+    hostname = new URL(withScheme).hostname.toLowerCase();
+  } catch {
+    const match = trimmed.match(/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)?([^/:?#]+)/);
+    hostname = (match?.[1] ?? '').toLowerCase();
+  }
+  if (!hostname) return false;
+  if (hostname === 'localhost' || hostname === '::1' || hostname === '[::1]') return true;
+  if (hostname.endsWith('.local')) return true;
+  if (hostname.startsWith('127.')) return true;
+  if (hostname.startsWith('10.')) return true;
+  if (hostname.startsWith('192.168.')) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname)) return true;
+  return false;
+}
+
+const LAN_PROBE_TIMEOUT_MS = 650;
+
+export async function resolveBestEndpoint(
+  cfg: ServerConfig | ServerProfile
+): Promise<{ url: string; route: RouteType }> {
+  const primary = normalizeBaseUrl(cfg.url || '');
+  const explicitLocal = cfg.localUrl ? normalizeBaseUrl(cfg.localUrl) : '';
+  const explicitRemote = cfg.remoteUrl ? normalizeBaseUrl(cfg.remoteUrl) : '';
+
+  const lanUrl = explicitLocal || (primary && isLanUrl(primary) ? primary : '');
+  const remoteUrl = explicitRemote || (primary && !isLanUrl(primary) ? primary : '');
+
+  if (lanUrl && remoteUrl) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), LAN_PROBE_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${lanUrl}/api/health`, {
+        method: 'GET',
+        signal: controller.signal,
+      });
+      if (res.status === 200) {
+        return { url: lanUrl, route: 'lan' };
+      }
+    } catch {
+      // LAN unreachable or timed out -> fall back to remote immediately
+    } finally {
+      clearTimeout(timer);
+    }
+    return { url: remoteUrl, route: 'remote' };
+  }
+
+  if (lanUrl) {
+    return { url: lanUrl, route: 'lan' };
+  }
+  if (remoteUrl) {
+    return { url: remoteUrl, route: 'remote' };
+  }
+  return { url: primary, route: isLanUrl(primary) ? 'lan' : 'remote' };
 }
 
 export async function checkHealth(url: string): Promise<{ ok: boolean; version?: string }> {

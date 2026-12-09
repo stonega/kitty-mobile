@@ -2,7 +2,7 @@
 # kitty-mobile desktop installer (POSIX sh)
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --configure-kitty --service
+#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --with-cloudflared --configure-kitty --service
 
 set -eu
 
@@ -16,6 +16,11 @@ FROM_SOURCE=0
 CONFIGURE_KITTY=0
 INSTALL_SERVICE=0
 VERIFY_CHECKSUM=1
+WITH_CLOUDFLARED="${KITTY_MOBILE_WITH_CLOUDFLARED:-0}"
+case "$WITH_CLOUDFLARED" in
+  1|true|TRUE|yes|YES) WITH_CLOUDFLARED=1 ;;
+  *) WITH_CLOUDFLARED=0 ;;
+esac
 TMP_DIR=""
 SCRIPT_DIR=""
 
@@ -42,21 +47,23 @@ Usage: install.sh [options]
 
 Options:
   --install-dir DIR    Install binary into DIR (default: $HOME/.local/bin or $INSTALL_DIR)
-  --version TAG        Release tag to install, e.g. v0.1.0 (default: latest or $KITTY_MOBILE_VERSION)
+  --version TAG        Release tag to install, e.g. v0.5.0 (default: latest or $KITTY_MOBILE_VERSION)
   --repo OWNER/REPO    GitHub repository (default: stonega/kitty-mobile or $KITTY_MOBILE_REPO)
   --from-source        Build kitty-bridge from source instead of downloading a release
   --source-dir DIR     Local repo root or server/ directory for source build ($KITTY_MOBILE_SOURCE_DIR)
+  --with-cloudflared   Download and install cloudflared into INSTALL_DIR for built-in tunnel support
   --configure-kitty    Safely append allow_remote_control and listen_on to kitty.conf (with backup)
   --service            Install and enable user background service (systemd on Linux, launchd on macOS)
   --no-verify          Skip SHA256 checksum verification for downloaded release tarballs
   -h, --help           Show this help message
 
 Environment variables:
-  KITTY_MOBILE_REPO        GitHub repository (default: stonega/kitty-mobile)
-  KITTY_MOBILE_VERSION     Release version tag or "latest" (default: latest)
-  KITTY_MOBILE_SOURCE_DIR  Local source directory (implies --from-source)
-  INSTALL_DIR              Target binary directory (default: $HOME/.local/bin)
-  KITTY_CONF               Path to kitty.conf (default: $HOME/.config/kitty/kitty.conf)
+  KITTY_MOBILE_REPO              GitHub repository (default: stonega/kitty-mobile)
+  KITTY_MOBILE_VERSION           Release version tag or "latest" (default: latest)
+  KITTY_MOBILE_SOURCE_DIR        Local source directory (implies --from-source)
+  KITTY_MOBILE_WITH_CLOUDFLARED  Set to 1 to also install cloudflared (default: 0)
+  INSTALL_DIR                    Target binary directory (default: $HOME/.local/bin)
+  KITTY_CONF                     Path to kitty.conf (default: $HOME/.config/kitty/kitty.conf)
 EOF
 }
 
@@ -109,6 +116,10 @@ while [ "$#" -gt 0 ]; do
     --source-dir=*)
       SOURCE_DIR="${1#*=}"
       FROM_SOURCE=1
+      shift
+      ;;
+    --with-cloudflared)
+      WITH_CLOUDFLARED=1
       shift
       ;;
     --configure-kitty)
@@ -518,6 +529,56 @@ EOF
   fi
 }
 
+install_cloudflared() {
+  EXISTING_CF=""
+  if [ -x "${INSTALL_DIR}/cloudflared" ]; then
+    EXISTING_CF="${INSTALL_DIR}/cloudflared"
+  elif command -v cloudflared >/dev/null 2>&1; then
+    EXISTING_CF="$(command -v cloudflared)"
+  fi
+
+  if [ -n "$EXISTING_CF" ]; then
+    log "cloudflared is already installed at ${EXISTING_CF}; skipping download."
+    return 0
+  fi
+
+  CF_BASE_URL="https://github.com/cloudflare/cloudflared/releases/latest/download"
+  CF_BIN=""
+
+  if [ "$OS" = "linux" ]; then
+    CF_ASSET="cloudflared-linux-${ARCH}"
+    CF_URL="${CF_BASE_URL}/${CF_ASSET}"
+    CF_DL="${TMP_DIR}/${CF_ASSET}"
+    log "Downloading ${CF_ASSET} from cloudflare/cloudflared..."
+    http_get "$CF_URL" "$CF_DL" || die "Failed to download cloudflared from ${CF_URL}"
+    CF_BIN="$CF_DL"
+  elif [ "$OS" = "darwin" ]; then
+    CF_ASSET="cloudflared-darwin-${ARCH}.tgz"
+    CF_URL="${CF_BASE_URL}/${CF_ASSET}"
+    CF_DL="${TMP_DIR}/${CF_ASSET}"
+    CF_EXTRACT="${TMP_DIR}/cloudflared-extract"
+    log "Downloading ${CF_ASSET} from cloudflare/cloudflared..."
+    http_get "$CF_URL" "$CF_DL" || die "Failed to download cloudflared from ${CF_URL}"
+    mkdir -p "$CF_EXTRACT"
+    tar -xzf "$CF_DL" -C "$CF_EXTRACT" || die "Failed to extract ${CF_ASSET}"
+    if [ -f "${CF_EXTRACT}/cloudflared" ]; then
+      CF_BIN="${CF_EXTRACT}/cloudflared"
+    else
+      CF_BIN="$(find "$CF_EXTRACT" -type f -name cloudflared | head -n 1)"
+    fi
+    [ -n "$CF_BIN" ] && [ -f "$CF_BIN" ] || die "cloudflared binary not found in ${CF_ASSET}"
+  else
+    die "Unsupported OS for cloudflared installation: ${OS}"
+  fi
+
+  mkdir -p "$INSTALL_DIR"
+  CF_TARGET="${INSTALL_DIR}/cloudflared"
+  cp "$CF_BIN" "${CF_TARGET}.tmp"
+  chmod 0755 "${CF_TARGET}.tmp"
+  mv "${CF_TARGET}.tmp" "$CF_TARGET"
+  log "Installed cloudflared to ${CF_TARGET}"
+}
+
 main() {
   detect_platform
   TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t kitty-mobile)"
@@ -548,6 +609,10 @@ main() {
   mv "${TARGET_BIN}.tmp" "$TARGET_BIN"
   log "Installed kitty-bridge to ${TARGET_BIN}"
 
+  if [ "$WITH_CLOUDFLARED" -eq 1 ]; then
+    install_cloudflared
+  fi
+
   check_path
   check_and_configure_kitty
 
@@ -556,7 +621,11 @@ main() {
   fi
 
   printf '\n'
-  log "Done! Start the bridge with: ${TARGET_BIN}"
+  if [ "$WITH_CLOUDFLARED" -eq 1 ]; then
+    log "Done! Start the bridge with built-in Cloudflare Tunnel: ${TARGET_BIN} -tunnel"
+  else
+    log "Done! Start the bridge with: ${TARGET_BIN}"
+  fi
 }
 
 main

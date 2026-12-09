@@ -15,7 +15,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
-import { buildWindowWsUrl, formatCwd } from '../lib/api';
+import { buildWindowWsUrl, formatCwd, isLanUrl, resolveBestEndpoint } from '../lib/api';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
   loadTerminalFontSize,
@@ -36,7 +36,12 @@ import { PromptTemplatesSheet } from '../components/PromptTemplatesSheet';
 import { HistorySheet } from '../components/HistorySheet';
 import { SessionSwitcherSheet } from '../components/SessionSwitcherSheet';
 import { PlainTextReader, stripAnsi } from '../components/PlainTextReader';
-import type { ScreenFrameMessage, SelectedWindow, ServerConfig } from '../types/kitty';
+import type {
+  RouteType,
+  ScreenFrameMessage,
+  SelectedWindow,
+  ServerConfig,
+} from '../types/kitty';
 
 const APPROVAL_PROMPT_PATTERNS: RegExp[] = [
   /\(\s*y\s*\/\s*n\s*\)/i,
@@ -66,6 +71,8 @@ function detectApprovalPromptKey(ansi: string): string | null {
 
 interface TerminalScreenProps {
   config: ServerConfig;
+  activeRoute?: RouteType | null;
+  onRouteResolved?: (url: string, route: RouteType) => void;
   selected: SelectedWindow;
   onBack: () => void;
   onSelectWindow?: (next: SelectedWindow) => void;
@@ -73,6 +80,8 @@ interface TerminalScreenProps {
 
 export function TerminalScreen({
   config,
+  activeRoute,
+  onRouteResolved,
   selected,
   onBack,
   onSelectWindow,
@@ -83,7 +92,17 @@ export function TerminalScreen({
   const scrollbackModeRef = useRef(false);
   const connectedRef = useRef(false);
   const prevStatusRef = useRef<'running' | 'idle'>('idle');
+  const connectSeqRef = useRef(0);
+  const configRef = useRef(config);
+  configRef.current = config;
+  const onRouteResolvedRef = useRef(onRouteResolved);
+  onRouteResolvedRef.current = onRouteResolved;
+  const activeUrlRef = useRef(config.url);
+  activeUrlRef.current = config.url;
 
+  const [currentRoute, setCurrentRoute] = useState<RouteType>(
+    activeRoute ?? (isLanUrl(config.url) ? 'lan' : 'remote')
+  );
   const [connected, setConnected] = useState(false);
   const [reconnecting, setReconnecting] = useState(false);
   const [ansi, setAnsi] = useState('');
@@ -111,6 +130,12 @@ export function TerminalScreen({
   useEffect(() => {
     setActiveSelected(selected);
   }, [selected]);
+
+  useEffect(() => {
+    if (activeRoute) {
+      setCurrentRoute(activeRoute);
+    }
+  }, [activeRoute]);
 
   useEffect(() => {
     loadTerminalTheme()
@@ -180,84 +205,116 @@ export function TerminalScreen({
     onBack,
   ]);
 
-  const connect = useCallback(() => {
-    if (reconnectTimer.current) {
-      clearTimeout(reconnectTimer.current);
-      reconnectTimer.current = null;
-    }
-    const prev = wsRef.current;
-    wsRef.current = null;
-    prev?.close();
+  const connect = useCallback(
+    async (reResolve = false) => {
+      const seq = ++connectSeqRef.current;
+      if (reconnectTimer.current) {
+        clearTimeout(reconnectTimer.current);
+        reconnectTimer.current = null;
+      }
+      const prev = wsRef.current;
+      wsRef.current = null;
+      prev?.close();
 
-    const wsUrl = buildWindowWsUrl(config, activeSelected.socket, activeSelected.window.id);
-    const ws = new WebSocket(wsUrl);
-    wsRef.current = ws;
+      const cfg = configRef.current;
+      let targetUrl = cfg.url;
+      if (reResolve) {
+        const resolved = await resolveBestEndpoint(cfg);
+        if (seq !== connectSeqRef.current) return;
+        targetUrl = resolved.url;
+        activeUrlRef.current = resolved.url;
+        setCurrentRoute(resolved.route);
+        onRouteResolvedRef.current?.(resolved.url, resolved.route);
+      } else {
+        activeUrlRef.current = targetUrl;
+      }
 
-    ws.onopen = () => {
-      connectedRef.current = true;
-      setConnected(true);
-      setReconnecting(false);
-      setErrorMsg(null);
-    };
+      if (seq !== connectSeqRef.current) return;
 
-    ws.onmessage = (event) => {
-      try {
-        const msg: ScreenFrameMessage = JSON.parse(event.data);
-        if (msg.type === 'screen') {
-          if (!scrollbackModeRef.current) {
+      const wsUrl = buildWindowWsUrl(
+        { ...cfg, url: targetUrl },
+        activeSelected.socket,
+        activeSelected.window.id
+      );
+      const ws = new WebSocket(wsUrl);
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        connectedRef.current = true;
+        setConnected(true);
+        setReconnecting(false);
+        setErrorMsg(null);
+      };
+
+      ws.onmessage = (event) => {
+        try {
+          const msg: ScreenFrameMessage = JSON.parse(event.data);
+          if (msg.type === 'screen') {
+            if (!scrollbackModeRef.current) {
+              if (typeof msg.ansi === 'string') setAnsi(msg.ansi);
+              if (msg.cols) setCols(msg.cols);
+              if (msg.rows) setRows(msg.rows);
+            }
+            if (msg.title) setTitle(msg.title);
+            if (msg.cwd) setCwd(msg.cwd);
+            if (msg.status) {
+              const prevStatus = prevStatusRef.current;
+              if (connectedRef.current && prevStatus === 'running' && msg.status === 'idle') {
+                Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+                setAgentFinishedBanner(true);
+              } else if (msg.status === 'running') {
+                setAgentFinishedBanner(false);
+              }
+              prevStatusRef.current = msg.status;
+              setStatus(msg.status);
+            }
+          } else if (msg.type === 'scrollback') {
             if (typeof msg.ansi === 'string') setAnsi(msg.ansi);
             if (msg.cols) setCols(msg.cols);
             if (msg.rows) setRows(msg.rows);
+          } else if (msg.type === 'error' && msg.error) {
+            setErrorMsg(msg.error);
           }
-          if (msg.title) setTitle(msg.title);
-          if (msg.cwd) setCwd(msg.cwd);
-          if (msg.status) {
-            const prevStatus = prevStatusRef.current;
-            if (connectedRef.current && prevStatus === 'running' && msg.status === 'idle') {
-              Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-              setAgentFinishedBanner(true);
-            } else if (msg.status === 'running') {
-              setAgentFinishedBanner(false);
-            }
-            prevStatusRef.current = msg.status;
-            setStatus(msg.status);
-          }
-        } else if (msg.type === 'scrollback') {
-          if (typeof msg.ansi === 'string') setAnsi(msg.ansi);
-          if (msg.cols) setCols(msg.cols);
-          if (msg.rows) setRows(msg.rows);
-        } else if (msg.type === 'error' && msg.error) {
-          setErrorMsg(msg.error);
+        } catch {
+          // ignore parse errors
         }
-      } catch {
-        // ignore parse errors
-      }
-    };
+      };
 
-    ws.onerror = () => {
-      setErrorMsg('WebSocket 连接异常，正在重试...');
-    };
+      ws.onerror = () => {
+        setErrorMsg('WebSocket 连接异常，正在重试...');
+      };
 
-    ws.onclose = () => {
-      connectedRef.current = false;
-      prevStatusRef.current = 'idle';
-      setConnected(false);
-      setReconnecting(false);
-      if (wsRef.current === ws) {
-        reconnectTimer.current = setTimeout(connect, 1800);
-      }
-    };
-  }, [config, activeSelected.socket, activeSelected.window.id]);
+      ws.onclose = () => {
+        connectedRef.current = false;
+        prevStatusRef.current = 'idle';
+        setConnected(false);
+        setReconnecting(false);
+        if (wsRef.current === ws) {
+          reconnectTimer.current = setTimeout(() => {
+            void connect(true);
+          }, 1800);
+        }
+      };
+    },
+    [
+      activeSelected.socket,
+      activeSelected.window.id,
+      config.localUrl,
+      config.remoteUrl,
+      config.token,
+    ]
+  );
 
   const handleManualReconnect = useCallback(() => {
     setReconnecting(true);
     setErrorMsg(null);
-    connect();
+    void connect(true);
   }, [connect]);
 
   useEffect(() => {
-    connect();
+    void connect(false);
     return () => {
+      connectSeqRef.current += 1;
       connectedRef.current = false;
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       const ws = wsRef.current;
@@ -397,7 +454,7 @@ export function TerminalScreen({
     setRenaming(true);
     setRenameError(null);
     try {
-      const base = config.url.trim().replace(/\/+$/, '');
+      const base = (activeUrlRef.current || config.url).trim().replace(/\/+$/, '');
       const res = await fetch(`${base}/api/window/title`, {
         method: 'POST',
         headers: {
@@ -489,9 +546,28 @@ export function TerminalScreen({
               </Text>
               <Ionicons name="pencil-outline" size={12} color="#6e7681" />
             </View>
-            <Text style={styles.subtitle} numberOfLines={1}>
-              {formatCwd(cwd)} · {cols}×{rows}
-            </Text>
+            <View style={styles.subtitleRow}>
+              <View
+                style={[
+                  styles.routeBadge,
+                  currentRoute === 'lan' ? styles.routeBadgeLan : styles.routeBadgeRemote,
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.routeBadgeText,
+                    currentRoute === 'lan'
+                      ? styles.routeBadgeTextLan
+                      : styles.routeBadgeTextRemote,
+                  ]}
+                >
+                  {currentRoute === 'lan' ? 'LAN' : 'REMOTE'}
+                </Text>
+              </View>
+              <Text style={styles.subtitle} numberOfLines={1}>
+                {formatCwd(cwd)} · {cols}×{rows}
+              </Text>
+            </View>
           </TouchableOpacity>
 
           <View style={styles.controls}>
@@ -913,10 +989,41 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     flexShrink: 1,
   },
+  subtitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 2,
+  },
+  routeBadge: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  routeBadgeLan: {
+    backgroundColor: '#23863626',
+    borderColor: '#3fb95055',
+  },
+  routeBadgeRemote: {
+    backgroundColor: '#1f6feb26',
+    borderColor: '#58a6ff55',
+  },
+  routeBadgeText: {
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  routeBadgeTextLan: {
+    color: '#3fb950',
+  },
+  routeBadgeTextRemote: {
+    color: '#58a6ff',
+  },
   subtitle: {
     color: '#8b949e',
     fontSize: 11,
-    marginTop: 1,
+    flexShrink: 1,
   },
   controls: {
     flexDirection: 'row',

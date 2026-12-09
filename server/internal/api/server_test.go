@@ -1020,8 +1020,8 @@ func TestSessionsPreviewAndStatus(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp.ServerVersion != "0.4.0" {
-			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.4.0")
+		if resp.ServerVersion != "0.5.0" {
+			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.5.0")
 		}
 		wins := resp.Instances[0].OSWindows[0].Tabs[0].Windows
 		if len(wins) != 3 {

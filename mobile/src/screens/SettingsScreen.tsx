@@ -14,8 +14,14 @@ import {
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
-import { checkHealth, fetchMetrics, fetchSessions } from '../lib/api';
-import type { ServerMetrics, ServerProfile } from '../types/kitty';
+import {
+  checkHealth,
+  fetchMetrics,
+  fetchSessions,
+  isLanUrl,
+  resolveBestEndpoint,
+} from '../lib/api';
+import type { ServerConfig, ServerMetrics, ServerProfile } from '../types/kitty';
 
 interface SettingsScreenProps {
   profiles: ServerProfile[];
@@ -49,6 +55,20 @@ function formatUptime(totalSec: number): string {
   return `${secs}s`;
 }
 
+function extractProfileUrls(profile: ServerProfile | null): {
+  remoteUrl: string;
+  localUrl: string;
+} {
+  if (!profile) return { remoteUrl: '', localUrl: '' };
+  const remote =
+    profile.remoteUrl?.trim() ||
+    (profile.url && !isLanUrl(profile.url) ? profile.url.trim() : '');
+  const local =
+    profile.localUrl?.trim() ||
+    (profile.url && isLanUrl(profile.url) ? profile.url.trim() : '');
+  return { remoteUrl: remote, localUrl: local };
+}
+
 export function SettingsScreen({
   profiles,
   activeProfileId,
@@ -57,10 +77,12 @@ export function SettingsScreen({
 }: SettingsScreenProps) {
   const initialActive =
     profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
+  const initialUrls = extractProfileUrls(initialActive);
 
   const [editingId, setEditingId] = useState<string | null>(initialActive?.id ?? null);
   const [name, setName] = useState(initialActive?.name ?? '');
-  const [url, setUrl] = useState(initialActive?.url ?? '');
+  const [remoteUrl, setRemoteUrl] = useState(initialUrls.remoteUrl);
+  const [localUrl, setLocalUrl] = useState(initialUrls.localUrl);
   const [token, setToken] = useState(initialActive?.token ?? '');
   const [testing, setTesting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -93,14 +115,21 @@ export function SettingsScreen({
     setMetricsLoading(true);
     setMetricsError(null);
     try {
-      const data = await fetchMetrics({ url: initialActive.url, token: initialActive.token });
+      const resolved = await resolveBestEndpoint(initialActive);
+      const data = await fetchMetrics({ url: resolved.url, token: initialActive.token });
       setMetrics(data);
     } catch (err) {
       setMetricsError(err instanceof Error ? err.message : '获取诊断信息失败');
     } finally {
       setMetricsLoading(false);
     }
-  }, [initialActive?.id, initialActive?.url, initialActive?.token]);
+  }, [
+    initialActive?.id,
+    initialActive?.url,
+    initialActive?.localUrl,
+    initialActive?.remoteUrl,
+    initialActive?.token,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
@@ -111,7 +140,8 @@ export function SettingsScreen({
     }
     setMetricsLoading(true);
     setMetricsError(null);
-    fetchMetrics({ url: initialActive.url, token: initialActive.token })
+    resolveBestEndpoint(initialActive)
+      .then((resolved) => fetchMetrics({ url: resolved.url, token: initialActive.token }))
       .then((data) => {
         if (!cancelled) setMetrics(data);
       })
@@ -126,20 +156,29 @@ export function SettingsScreen({
     return () => {
       cancelled = true;
     };
-  }, [initialActive?.id, initialActive?.url, initialActive?.token]);
+  }, [
+    initialActive?.id,
+    initialActive?.url,
+    initialActive?.localUrl,
+    initialActive?.remoteUrl,
+    initialActive?.token,
+  ]);
 
   const startNewProfile = () => {
     setEditingId(null);
     setName('');
-    setUrl('');
+    setRemoteUrl('');
+    setLocalUrl('');
     setToken('');
     setStatusMsg(null);
   };
 
   const startEditProfile = (profile: ServerProfile) => {
+    const urls = extractProfileUrls(profile);
     setEditingId(profile.id);
     setName(profile.name);
-    setUrl(profile.url);
+    setRemoteUrl(urls.remoteUrl);
+    setLocalUrl(urls.localUrl);
     setToken(profile.token);
     setStatusMsg(null);
   };
@@ -163,9 +202,11 @@ export function SettingsScreen({
           if (editingId === profile.id) {
             const fallback = remaining.find((p) => p.id === nextActiveId) ?? null;
             if (fallback) {
+              const fallbackUrls = extractProfileUrls(fallback);
               setEditingId(fallback.id);
               setName(fallback.name);
-              setUrl(fallback.url);
+              setRemoteUrl(fallbackUrls.remoteUrl);
+              setLocalUrl(fallbackUrls.localUrl);
               setToken(fallback.token);
             } else {
               startNewProfile();
@@ -191,16 +232,35 @@ export function SettingsScreen({
   const handleBarcodeScanned = ({ data }: { data: string }) => {
     try {
       const parsed = JSON.parse(data);
-      if (parsed.url && typeof parsed.url === 'string') {
-        setUrl(parsed.url);
-        if (!name.trim()) {
-          const suggested =
-            (typeof parsed.name === 'string' && parsed.name.trim()) ||
-            (typeof parsed.host === 'string' && parsed.host.trim()) ||
-            deriveNameFromUrl(parsed.url);
-          setName(suggested);
+      const qrUrl = typeof parsed.url === 'string' ? parsed.url.trim() : '';
+      const qrLocalUrl = typeof parsed.local_url === 'string' ? parsed.local_url.trim() : '';
+
+      if (qrLocalUrl) {
+        setLocalUrl(qrLocalUrl);
+      }
+      if (qrUrl) {
+        if (isLanUrl(qrUrl)) {
+          if (!qrLocalUrl) {
+            setLocalUrl(qrUrl);
+          }
+          setRemoteUrl('');
+        } else {
+          setRemoteUrl(qrUrl);
+          if (!qrLocalUrl) {
+            setLocalUrl('');
+          }
         }
       }
+
+      const nameSourceUrl = qrUrl || qrLocalUrl;
+      if (nameSourceUrl && !name.trim()) {
+        const suggested =
+          (typeof parsed.name === 'string' && parsed.name.trim()) ||
+          (typeof parsed.host === 'string' && parsed.host.trim()) ||
+          deriveNameFromUrl(nameSourceUrl);
+        setName(suggested);
+      }
+
       if (parsed.token && typeof parsed.token === 'string') {
         setToken(parsed.token);
       }
@@ -213,19 +273,28 @@ export function SettingsScreen({
   };
 
   const handleTestAndSave = async () => {
-    const trimmedUrl = url.trim().replace(/\/+$/, '');
+    const trimmedRemoteUrl = remoteUrl.trim().replace(/\/+$/, '');
+    const trimmedLocalUrl = localUrl.trim().replace(/\/+$/, '');
+    const primaryUrl = trimmedRemoteUrl || trimmedLocalUrl;
     const trimmedToken = token.trim();
-    const trimmedName = name.trim() || deriveNameFromUrl(trimmedUrl);
+    const trimmedName = name.trim() || deriveNameFromUrl(primaryUrl);
 
-    if (!trimmedUrl) {
-      setStatusMsg({ ok: false, text: '请先填写服务器地址' });
+    if (!primaryUrl) {
+      setStatusMsg({ ok: false, text: '请至少填写外网隧道地址或局域网地址' });
       return;
     }
     setTesting(true);
     setStatusMsg(null);
     try {
-      await checkHealth(trimmedUrl);
-      const sessions = await fetchSessions({ url: trimmedUrl, token: trimmedToken });
+      const candidate: ServerConfig = {
+        url: primaryUrl,
+        token: trimmedToken,
+        ...(trimmedLocalUrl ? { localUrl: trimmedLocalUrl } : {}),
+        ...(trimmedRemoteUrl ? { remoteUrl: trimmedRemoteUrl } : {}),
+      };
+      const resolved = await resolveBestEndpoint(candidate);
+      await checkHealth(resolved.url);
+      const sessions = await fetchSessions({ url: resolved.url, token: trimmedToken });
 
       let nextProfiles: ServerProfile[];
       let nextActiveId: string;
@@ -234,15 +303,24 @@ export function SettingsScreen({
         nextActiveId = editingId;
         nextProfiles = profiles.map((p) =>
           p.id === editingId
-            ? { ...p, name: trimmedName, url: trimmedUrl, token: trimmedToken }
+            ? {
+                ...p,
+                name: trimmedName,
+                url: primaryUrl,
+                token: trimmedToken,
+                localUrl: trimmedLocalUrl || undefined,
+                remoteUrl: trimmedRemoteUrl || undefined,
+              }
             : p
         );
       } else {
         const newProfile: ServerProfile = {
           id: generateProfileId(),
           name: trimmedName,
-          url: trimmedUrl,
+          url: primaryUrl,
           token: trimmedToken,
+          ...(trimmedLocalUrl ? { localUrl: trimmedLocalUrl } : {}),
+          ...(trimmedRemoteUrl ? { remoteUrl: trimmedRemoteUrl } : {}),
         };
         nextActiveId = newProfile.id;
         nextProfiles = [...profiles, newProfile];
@@ -251,11 +329,12 @@ export function SettingsScreen({
 
       await onSaveProfiles(nextProfiles, nextActiveId);
       setName(trimmedName);
-      setUrl(trimmedUrl);
+      setRemoteUrl(trimmedRemoteUrl);
+      setLocalUrl(trimmedLocalUrl);
       setToken(trimmedToken);
       setStatusMsg({
         ok: true,
-        text: `连接成功！发现 ${sessions.instances.length} 个 Kitty 实例`,
+        text: `连接成功 (${resolved.route === 'lan' ? 'LAN' : 'REMOTE'})！发现 ${sessions.instances.length} 个 Kitty 实例`,
       });
       setTimeout(onBack, 600);
     } catch (err) {
@@ -320,8 +399,13 @@ export function SettingsScreen({
                           {isActive && <Text style={styles.activePill}>当前</Text>}
                         </View>
                         <Text style={styles.profileUrl} numberOfLines={1}>
-                          {profile.url}
+                          {profile.remoteUrl || profile.url}
                         </Text>
+                        {Boolean(profile.localUrl && profile.localUrl !== (profile.remoteUrl || profile.url)) && (
+                          <Text style={styles.profileLocalUrl} numberOfLines={1}>
+                            LAN: {profile.localUrl}
+                          </Text>
+                        )}
                       </View>
                     </TouchableOpacity>
 
@@ -440,10 +524,10 @@ export function SettingsScreen({
           </View>
 
           <View style={styles.field}>
-            <Text style={styles.label}>服务器地址 (URL)</Text>
+            <Text style={styles.label}>Remote URL (外网隧道地址)</Text>
             <TextInput
-              value={url}
-              onChangeText={setUrl}
+              value={remoteUrl}
+              onChangeText={setRemoteUrl}
               placeholder="https://kitty.example.com"
               placeholderTextColor="#6e7681"
               autoCapitalize="none"
@@ -451,8 +535,22 @@ export function SettingsScreen({
               keyboardType="url"
               style={styles.input}
             />
+          </View>
+
+          <View style={styles.field}>
+            <Text style={styles.label}>LAN URL (局域网地址，可选)</Text>
+            <TextInput
+              value={localUrl}
+              onChangeText={setLocalUrl}
+              placeholder="http://192.168.1.10:8787"
+              placeholderTextColor="#6e7681"
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              style={styles.input}
+            />
             <Text style={styles.hint}>
-              支持 Cloudflare Tunnel 公网域名或局域网地址（如 http://192.168.1.10:8787）
+              两者至少填写一项；同时配置时在局域网内自动直连，切换 4G/5G 时自动回落外网隧道
             </Text>
           </View>
 
@@ -642,6 +740,10 @@ const styles = StyleSheet.create({
   profileUrl: {
     color: '#8b949e',
     fontSize: 12,
+  },
+  profileLocalUrl: {
+    color: '#3fb950',
+    fontSize: 11,
   },
   profileActions: {
     flexDirection: 'row',

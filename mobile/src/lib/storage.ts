@@ -35,6 +35,12 @@ function normalizeUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
 
+function normalizeOptionalUrl(url: unknown): string | undefined {
+  if (typeof url !== 'string') return undefined;
+  const trimmed = normalizeUrl(url);
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 export async function loadServerProfiles(): Promise<{
   profiles: ServerProfile[];
   activeId: string | null;
@@ -48,21 +54,23 @@ export async function loadServerProfiles(): Promise<{
     try {
       const parsed = JSON.parse(rawProfiles);
       if (Array.isArray(parsed)) {
-        const profiles: ServerProfile[] = parsed
-          .filter(
-            (p): p is ServerProfile =>
-              p &&
-              typeof p === 'object' &&
-              typeof p.id === 'string' &&
-              typeof p.url === 'string' &&
-              p.url.trim().length > 0
-          )
-          .map((p) => ({
+        const profiles: ServerProfile[] = [];
+        for (const p of parsed) {
+          if (!p || typeof p !== 'object' || typeof p.id !== 'string') continue;
+          const localUrl = normalizeOptionalUrl((p as ServerProfile).localUrl);
+          const remoteUrl = normalizeOptionalUrl((p as ServerProfile).remoteUrl);
+          const primaryUrl = normalizeOptionalUrl((p as ServerProfile).url) ?? remoteUrl ?? localUrl;
+          if (!primaryUrl) continue;
+          const profile: ServerProfile = {
             id: p.id,
             name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : 'Default',
-            url: normalizeUrl(p.url),
+            url: primaryUrl,
             token: typeof p.token === 'string' ? p.token.trim() : '',
-          }));
+          };
+          if (localUrl) profile.localUrl = localUrl;
+          if (remoteUrl) profile.remoteUrl = remoteUrl;
+          profiles.push(profile);
+        }
 
         const hasActive = savedActiveId && profiles.some((p) => p.id === savedActiveId);
         const activeId = hasActive ? savedActiveId : profiles[0]?.id ?? null;
@@ -93,14 +101,22 @@ export async function saveServerProfiles(
   profiles: ServerProfile[],
   activeId: string | null
 ): Promise<void> {
-  const normalized: ServerProfile[] = profiles
-    .filter((p) => p.url.trim().length > 0)
-    .map((p) => ({
+  const normalized: ServerProfile[] = [];
+  for (const p of profiles) {
+    const localUrl = normalizeOptionalUrl(p.localUrl);
+    const remoteUrl = normalizeOptionalUrl(p.remoteUrl);
+    const primaryUrl = normalizeOptionalUrl(p.url) ?? remoteUrl ?? localUrl;
+    if (!primaryUrl) continue;
+    const item: ServerProfile = {
       id: p.id,
       name: p.name.trim() || 'Default',
-      url: normalizeUrl(p.url),
+      url: primaryUrl,
       token: p.token.trim(),
-    }));
+    };
+    if (localUrl) item.localUrl = localUrl;
+    if (remoteUrl) item.remoteUrl = remoteUrl;
+    normalized.push(item);
+  }
 
   const resolvedActiveId =
     activeId && normalized.some((p) => p.id === activeId)
@@ -123,11 +139,16 @@ export async function loadServerConfig(): Promise<ServerConfig | null> {
   const { profiles, activeId } = await loadServerProfiles();
   const active = profiles.find((p) => p.id === activeId) ?? profiles[0] ?? null;
   if (!active) return null;
-  return { url: active.url, token: active.token };
+  const cfg: ServerConfig = { url: active.url, token: active.token };
+  if (active.localUrl) cfg.localUrl = active.localUrl;
+  if (active.remoteUrl) cfg.remoteUrl = active.remoteUrl;
+  return cfg;
 }
 
 export async function saveServerConfig(cfg: ServerConfig): Promise<void> {
-  const normalizedUrl = normalizeUrl(cfg.url);
+  const localUrl = normalizeOptionalUrl(cfg.localUrl);
+  const remoteUrl = normalizeOptionalUrl(cfg.remoteUrl);
+  const normalizedUrl = normalizeOptionalUrl(cfg.url) ?? remoteUrl ?? localUrl ?? '';
   const normalizedToken = cfg.token.trim();
   const { profiles, activeId } = await loadServerProfiles();
 
@@ -137,6 +158,8 @@ export async function saveServerConfig(cfg: ServerConfig): Promise<void> {
       name: 'Default',
       url: normalizedUrl,
       token: normalizedToken,
+      ...(localUrl ? { localUrl } : {}),
+      ...(remoteUrl ? { remoteUrl } : {}),
     };
     await saveServerProfiles([created], created.id);
     return;
@@ -144,7 +167,15 @@ export async function saveServerConfig(cfg: ServerConfig): Promise<void> {
 
   const targetId = activeId ?? profiles[0].id;
   const updated = profiles.map((p) =>
-    p.id === targetId ? { ...p, url: normalizedUrl, token: normalizedToken } : p
+    p.id === targetId
+      ? {
+          ...p,
+          url: normalizedUrl,
+          token: normalizedToken,
+          localUrl,
+          remoteUrl,
+        }
+      : p
   );
   await saveServerProfiles(updated, targetId);
 }
