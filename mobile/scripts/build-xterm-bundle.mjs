@@ -188,10 +188,10 @@ html, body {
 
         // Atomic DEC 2026 synchronized update: never call term.reset() before write,
         // so xterm.js paints the updated frame in one tear-free pass without flashing black.
-        const body = scrollToBottom ? ansi : ansi.replace(/\r?\n$/, '');
+        const body = scrollToBottom ? ansi : ansi.replace(/\\r?\\n$/, '');
         const frame = scrollToBottom
-          ? '\x1b[?2026h\x1b[0m\x1b[3J\x1b[2J\x1b[H' + body + '\x1b[?2026l'
-          : '\x1b[?2026h\x1b[0m\x1b[H\x1b[2J' + body + '\x1b[?2026l';
+          ? '\\x1b[?2026h\\x1b[0m\\x1b[3J\\x1b[2J\\x1b[H' + body + '\\x1b[?2026l'
+          : '\\x1b[?2026h\\x1b[0m\\x1b[H\\x1b[2J' + body + '\\x1b[?2026l';
 
         term.write(frame, function() {
           if (scrollToBottom) {
@@ -224,6 +224,14 @@ html, body {
 </script>
 </body>
 </html>`;
+
+// Validate generated inline script syntax at build time so regressions fail fast
+const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
+const inlineScript = scripts.at(-1)?.[1];
+if (!inlineScript) {
+  throw new Error('Failed to locate inline xterm bootstrap script');
+}
+new Function(inlineScript);
 
 const outDir = path.join(root, 'src/lib');
 fs.mkdirSync(outDir, { recursive: true });
