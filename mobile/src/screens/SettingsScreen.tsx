@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,8 +12,8 @@ import {
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
-import { checkHealth, fetchSessions } from '../lib/api';
-import type { ServerProfile } from '../types/kitty';
+import { checkHealth, fetchMetrics, fetchSessions } from '../lib/api';
+import type { ServerMetrics, ServerProfile } from '../types/kitty';
 
 interface SettingsScreenProps {
   profiles: ServerProfile[];
@@ -35,6 +35,18 @@ function deriveNameFromUrl(rawUrl: string): string {
   }
 }
 
+function formatUptime(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor((s % 86400) / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (days > 0) return `${days}d ${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h ${mins}m`;
+  if (mins > 0) return `${mins}m ${secs}s`;
+  return `${secs}s`;
+}
+
 export function SettingsScreen({
   profiles,
   activeProfileId,
@@ -52,6 +64,54 @@ export function SettingsScreen({
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
+
+  const [metrics, setMetrics] = useState<ServerMetrics | null>(null);
+  const [metricsLoading, setMetricsLoading] = useState(false);
+  const [metricsError, setMetricsError] = useState<string | null>(null);
+
+  const loadMetrics = useCallback(async () => {
+    if (!initialActive) {
+      setMetrics(null);
+      setMetricsError(null);
+      return;
+    }
+    setMetricsLoading(true);
+    setMetricsError(null);
+    try {
+      const data = await fetchMetrics({ url: initialActive.url, token: initialActive.token });
+      setMetrics(data);
+    } catch (err) {
+      setMetricsError(err instanceof Error ? err.message : '获取诊断信息失败');
+    } finally {
+      setMetricsLoading(false);
+    }
+  }, [initialActive?.id, initialActive?.url, initialActive?.token]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!initialActive) {
+      setMetrics(null);
+      setMetricsError(null);
+      return;
+    }
+    setMetricsLoading(true);
+    setMetricsError(null);
+    fetchMetrics({ url: initialActive.url, token: initialActive.token })
+      .then((data) => {
+        if (!cancelled) setMetrics(data);
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setMetricsError(err instanceof Error ? err.message : '获取诊断信息失败');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setMetricsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialActive?.id, initialActive?.url, initialActive?.token]);
 
   const startNewProfile = () => {
     setEditingId(null);
@@ -274,6 +334,64 @@ export function SettingsScreen({
                 );
               })}
             </View>
+          </View>
+        )}
+
+        {initialActive && (
+          <View style={styles.diagCard}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.diagTitleRow}>
+                <Ionicons name="pulse-outline" size={16} color="#3fb950" />
+                <Text style={styles.diagTitle}>Server Diagnostics</Text>
+                <Text style={styles.diagSubtitle} numberOfLines={1}>
+                  · {initialActive.name}
+                </Text>
+              </View>
+              <TouchableOpacity
+                onPress={loadMetrics}
+                disabled={metricsLoading}
+                style={styles.diagRefreshBtn}
+                accessibilityLabel="Refresh server diagnostics"
+              >
+                {metricsLoading ? (
+                  <ActivityIndicator size="small" color="#79c0ff" />
+                ) : (
+                  <Ionicons name="refresh" size={16} color="#79c0ff" />
+                )}
+              </TouchableOpacity>
+            </View>
+
+            {metricsError && (
+              <View style={styles.diagErrorBox}>
+                <Ionicons name="alert-circle-outline" size={15} color="#ff7b72" />
+                <Text style={styles.diagErrorText}>{metricsError}</Text>
+              </View>
+            )}
+
+            {metrics ? (
+              <View style={styles.diagGrid}>
+                <View style={styles.diagStat}>
+                  <Text style={styles.diagStatLabel}>Version</Text>
+                  <Text style={styles.diagStatValue}>v{metrics.version}</Text>
+                </View>
+                <View style={styles.diagStat}>
+                  <Text style={styles.diagStatLabel}>Uptime</Text>
+                  <Text style={styles.diagStatValue}>
+                    {formatUptime(metrics.uptime_sec)}
+                  </Text>
+                </View>
+                <View style={styles.diagStat}>
+                  <Text style={styles.diagStatLabel}>Active WS</Text>
+                  <Text style={styles.diagStatValue}>{metrics.active_ws_clients}</Text>
+                </View>
+                <View style={styles.diagStat}>
+                  <Text style={styles.diagStatLabel}>Kitty Sockets</Text>
+                  <Text style={styles.diagStatValue}>{metrics.discovered_sockets}</Text>
+                </View>
+              </View>
+            ) : metricsLoading ? (
+              <Text style={styles.diagLoadingText}>正在加载服务器指标...</Text>
+            ) : null}
           </View>
         )}
 
@@ -518,6 +636,90 @@ const styles = StyleSheet.create({
     backgroundColor: '#21262d',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  diagCard: {
+    gap: 12,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: '#161b22',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  diagTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flex: 1,
+    paddingRight: 8,
+  },
+  diagTitle: {
+    color: '#e6edf3',
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  diagSubtitle: {
+    color: '#8b949e',
+    fontSize: 12,
+    flexShrink: 1,
+  },
+  diagRefreshBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 8,
+    backgroundColor: '#1f6feb22',
+    borderWidth: 1,
+    borderColor: '#388bfd55',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  diagErrorBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#f8514922',
+    borderWidth: 1,
+    borderColor: '#f85149',
+  },
+  diagErrorText: {
+    color: '#ff7b72',
+    fontSize: 12,
+    flex: 1,
+  },
+  diagGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  diagStat: {
+    flexBasis: '48%',
+    flexGrow: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 9,
+    borderRadius: 8,
+    backgroundColor: '#0d1117',
+    borderWidth: 1,
+    borderColor: '#21262d',
+    gap: 2,
+  },
+  diagStatLabel: {
+    color: '#8b949e',
+    fontSize: 11,
+    fontWeight: '600',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  diagStatValue: {
+    color: '#e6edf3',
+    fontSize: 15,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  diagLoadingText: {
+    color: '#8b949e',
+    fontSize: 12,
   },
   formCard: {
     gap: 14,

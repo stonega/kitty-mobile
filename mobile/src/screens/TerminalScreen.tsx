@@ -14,12 +14,19 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { buildWindowWsUrl, formatCwd } from '../lib/api';
-import { recordCommandHistory } from '../lib/promptStore';
+import {
+  loadTerminalTheme,
+  recordCommandHistory,
+  saveTerminalTheme,
+  TERMINAL_THEMES,
+  type TerminalThemeId,
+} from '../lib/promptStore';
 import { TerminalView } from '../components/TerminalView';
 import { ShortcutBar } from '../components/ShortcutBar';
 import { PromptInputBar } from '../components/PromptInputBar';
 import { PromptTemplatesSheet } from '../components/PromptTemplatesSheet';
 import { HistorySheet } from '../components/HistorySheet';
+import { SessionSwitcherSheet } from '../components/SessionSwitcherSheet';
 import { PlainTextReader } from '../components/PlainTextReader';
 import type { ScreenFrameMessage, SelectedWindow, ServerConfig } from '../types/kitty';
 
@@ -27,9 +34,16 @@ interface TerminalScreenProps {
   config: ServerConfig;
   selected: SelectedWindow;
   onBack: () => void;
+  onSelectWindow?: (next: SelectedWindow) => void;
 }
 
-export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps) {
+export function TerminalScreen({
+  config,
+  selected,
+  onBack,
+  onSelectWindow,
+}: TerminalScreenProps) {
+  const [activeSelected, setActiveSelected] = useState<SelectedWindow>(selected);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollbackModeRef = useRef(false);
@@ -45,10 +59,12 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
   const [cwd, setCwd] = useState(selected.window.cwd || '');
   const [status, setStatus] = useState<'running' | 'idle'>('idle');
   const [fontSize, setFontSize] = useState(10);
+  const [theme, setTheme] = useState<TerminalThemeId>('github-dark');
   const [scrollbackMode, setScrollbackMode] = useState(false);
   const [readerMode, setReaderMode] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   const [agentFinishedBanner, setAgentFinishedBanner] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -56,6 +72,29 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
   const [renameValue, setRenameValue] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setActiveSelected(selected);
+  }, [selected]);
+
+  useEffect(() => {
+    loadTerminalTheme()
+      .then((saved) => setTheme(saved))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    setAnsi('');
+    setCols(activeSelected.window.columns || 120);
+    setRows(activeSelected.window.lines || 40);
+    setTitle(activeSelected.window.title || activeSelected.tabTitle);
+    setCwd(activeSelected.window.cwd || '');
+    setStatus('idle');
+    prevStatusRef.current = 'idle';
+    setScrollbackMode(false);
+    setAgentFinishedBanner(false);
+    setErrorMsg(null);
+  }, [activeSelected.socket, activeSelected.window.id]);
 
   useEffect(() => {
     scrollbackModeRef.current = scrollbackMode;
@@ -70,7 +109,7 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
     wsRef.current = null;
     prev?.close();
 
-    const wsUrl = buildWindowWsUrl(config, selected.socket, selected.window.id);
+    const wsUrl = buildWindowWsUrl(config, activeSelected.socket, activeSelected.window.id);
     const ws = new WebSocket(wsUrl);
     wsRef.current = ws;
 
@@ -128,7 +167,7 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
         reconnectTimer.current = setTimeout(connect, 1800);
       }
     };
-  }, [config, selected.socket, selected.window.id]);
+  }, [config, activeSelected.socket, activeSelected.window.id]);
 
   const handleManualReconnect = useCallback(() => {
     setReconnecting(true);
@@ -183,6 +222,31 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
     }
   };
 
+  const handleCycleTheme = useCallback(() => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setTheme((current) => {
+      const idx = TERMINAL_THEMES.findIndex((t) => t.id === current);
+      const next = TERMINAL_THEMES[(idx + 1) % TERMINAL_THEMES.length].id;
+      saveTerminalTheme(next).catch(() => {});
+      return next;
+    });
+  }, []);
+
+  const handleSelectWindow = useCallback(
+    (next: SelectedWindow) => {
+      setSwitcherOpen(false);
+      if (
+        next.socket === activeSelected.socket &&
+        next.window.id === activeSelected.window.id
+      ) {
+        return;
+      }
+      setActiveSelected(next);
+      onSelectWindow?.(next);
+    },
+    [activeSelected.socket, activeSelected.window.id, onSelectWindow]
+  );
+
   const openRenameModal = () => {
     setRenameValue(title || '');
     setRenameError(null);
@@ -203,8 +267,8 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-          socket: selected.socket,
-          id: selected.window.id,
+          socket: activeSelected.socket,
+          id: activeSelected.window.id,
           title: trimmed,
         }),
       });
@@ -283,7 +347,7 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
                 </Text>
               </View>
               <Text style={styles.title} numberOfLines={1}>
-                {title || `Window #${selected.window.id}`}
+                {title || `Window #${activeSelected.window.id}`}
               </Text>
               <Ionicons name="pencil-outline" size={12} color="#6e7681" />
             </View>
@@ -293,6 +357,20 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
           </TouchableOpacity>
 
           <View style={styles.controls}>
+            <TouchableOpacity
+              onPress={() => setSwitcherOpen(true)}
+              style={styles.ctrlBtn}
+              accessibilityLabel="Switch session"
+            >
+              <Ionicons name="layers-outline" size={15} color="#c9d1d9" />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={handleCycleTheme}
+              style={styles.ctrlBtn}
+              accessibilityLabel={`Switch terminal theme (${theme})`}
+            >
+              <Ionicons name="color-palette-outline" size={15} color="#c9d1d9" />
+            </TouchableOpacity>
             <TouchableOpacity
               onPress={() => setFontSize((s) => Math.max(7, s - 1))}
               style={styles.ctrlBtn}
@@ -419,6 +497,7 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
           rows={rows}
           fontSize={fontSize}
           scrollToBottom={scrollbackMode}
+          theme={theme}
         />
       )}
 
@@ -437,6 +516,15 @@ export function TerminalScreen({ config, selected, onBack }: TerminalScreenProps
         onClose={() => setHistoryOpen(false)}
         onSelectCommand={handleSendText}
         disabled={!connected}
+      />
+
+      <SessionSwitcherSheet
+        visible={switcherOpen}
+        config={config}
+        currentSocket={activeSelected.socket}
+        currentWindowId={activeSelected.window.id}
+        onClose={() => setSwitcherOpen(false)}
+        onSelectWindow={handleSelectWindow}
       />
 
       <Modal

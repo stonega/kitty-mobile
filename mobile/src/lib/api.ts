@@ -1,4 +1,4 @@
-import type { ServerConfig, SessionsResponse } from '../types/kitty';
+import type { ServerConfig, ServerMetrics, SessionsResponse } from '../types/kitty';
 
 function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
@@ -9,6 +9,19 @@ export async function checkHealth(url: string): Promise<{ ok: boolean; version?:
   const res = await fetch(`${base}/api/health`);
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function fetchMetrics(cfg: ServerConfig): Promise<ServerMetrics> {
+  const base = normalizeBaseUrl(cfg.url);
+  const res = await fetch(`${base}/api/metrics`, {
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+    },
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to fetch metrics'));
   }
   return res.json();
 }
@@ -134,6 +147,25 @@ export async function setWindowTitle(
   });
   if (!res.ok) {
     throw new Error(await parseErrorMessage(res, 'Failed to rename window'));
+  }
+}
+
+export async function clearWindow(
+  cfg: ServerConfig,
+  socket: string,
+  id: number
+): Promise<void> {
+  const base = normalizeBaseUrl(cfg.url);
+  const res = await fetch(`${base}/api/window/clear`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ socket, id }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to clear window'));
   }
 }
 

@@ -80,6 +80,7 @@ export default function App() {
             config={config}
             selected={selected}
             onBack={() => setRoute('sessions')}
+            onSelectWindow={(win) => setSelected(win)}
           />
         )}
 

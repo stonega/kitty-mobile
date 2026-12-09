@@ -50,17 +50,8 @@ html, body {
 <script>${safeJs}</script>
 <script>
 (function() {
-  const term = new Terminal({
-    cols: 120,
-    rows: 40,
-    fontSize: 11,
-    fontFamily: 'Menlo, Monaco, Consolas, "Courier New", monospace',
-    lineHeight: 1.15,
-    scrollback: 5000,
-    disableStdin: true,
-    convertEol: true,
-    cursorBlink: false,
-    theme: {
+  const THEMES = {
+    'github-dark': {
       background: '#0d1117',
       foreground: '#e6edf3',
       cursor: '#58a6ff',
@@ -81,7 +72,86 @@ html, body {
       brightMagenta: '#d2a8ff',
       brightCyan: '#56d4dd',
       brightWhite: '#f0f6fc'
+    },
+    'catppuccin-mocha': {
+      background: '#1e1e2e',
+      foreground: '#cdd6f4',
+      cursor: '#f5e0dc',
+      selectionBackground: '#585b70',
+      black: '#45475a',
+      red: '#f38ba8',
+      green: '#a6e3a1',
+      yellow: '#f9e2af',
+      blue: '#89b4fa',
+      magenta: '#f5c2e7',
+      cyan: '#94e2d5',
+      white: '#bac2de',
+      brightBlack: '#585b70',
+      brightRed: '#f38ba8',
+      brightGreen: '#a6e3a1',
+      brightYellow: '#f9e2af',
+      brightBlue: '#89b4fa',
+      brightMagenta: '#f5c2e7',
+      brightCyan: '#94e2d5',
+      brightWhite: '#a6adc8'
+    },
+    'tokyo-night': {
+      background: '#1a1b26',
+      foreground: '#c0caf5',
+      cursor: '#c0caf5',
+      selectionBackground: '#33467c',
+      black: '#15161e',
+      red: '#f7768e',
+      green: '#9ece6a',
+      yellow: '#e0af68',
+      blue: '#7aa2f7',
+      magenta: '#bb9af7',
+      cyan: '#7dcfff',
+      white: '#a9b1d6',
+      brightBlack: '#414868',
+      brightRed: '#f7768e',
+      brightGreen: '#9ece6a',
+      brightYellow: '#e0af68',
+      brightBlue: '#7aa2f7',
+      brightMagenta: '#bb9af7',
+      brightCyan: '#7dcfff',
+      brightWhite: '#c0caf5'
+    },
+    'solarized-dark': {
+      background: '#002b36',
+      foreground: '#839496',
+      cursor: '#93a1a1',
+      selectionBackground: '#073642',
+      black: '#073642',
+      red: '#dc322f',
+      green: '#859900',
+      yellow: '#b58900',
+      blue: '#268bd2',
+      magenta: '#d33682',
+      cyan: '#2aa198',
+      white: '#eee8d5',
+      brightBlack: '#002b36',
+      brightRed: '#cb4b16',
+      brightGreen: '#586e75',
+      brightYellow: '#657b83',
+      brightBlue: '#839496',
+      brightMagenta: '#6c71c4',
+      brightCyan: '#93a1a1',
+      brightWhite: '#fdf6e3'
     }
+  };
+
+  const term = new Terminal({
+    cols: 120,
+    rows: 40,
+    fontSize: 11,
+    fontFamily: 'Menlo, Monaco, Consolas, "Courier New", monospace',
+    lineHeight: 1.15,
+    scrollback: 5000,
+    disableStdin: true,
+    convertEol: true,
+    cursorBlink: false,
+    theme: THEMES['github-dark']
   });
   term.open(document.getElementById('terminal'));
 
@@ -131,6 +201,12 @@ html, body {
         });
       } else if (msg.type === 'fontSize' && msg.size) {
         term.options.fontSize = Math.max(7, Math.min(20, msg.size));
+      } else if (msg.type === 'theme' && msg.name && THEMES[msg.name]) {
+        const nextTheme = THEMES[msg.name];
+        term.options.theme = nextTheme;
+        document.documentElement.style.background = nextTheme.background;
+        document.body.style.background = nextTheme.background;
+        document.body.style.color = nextTheme.foreground;
       }
     } catch (err) {
       // ignore malformed messages

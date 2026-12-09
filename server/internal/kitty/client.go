@@ -59,6 +59,8 @@ type Window struct {
 	HasActivitySinceFocus  bool                `json:"has_activity_since_last_focus"`
 	LastReportedCmdline    string              `json:"last_reported_cmdline"`
 	SessionName            string              `json:"session_name"`
+	PreviewLine            string              `json:"preview_line,omitempty"`
+	Status                 string              `json:"status,omitempty"`
 }
 
 type Tab struct {

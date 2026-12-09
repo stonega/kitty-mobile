@@ -1,8 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
   Modal,
+  Platform,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -49,7 +50,11 @@ function getWindowBadge(win: KittyWindow): { label: string; isRunning: boolean; 
   const isAI = AI_APPS.has(app.toLowerCase()) || AI_APPS.has(proc.toLowerCase());
   const state = (ps?.state || '').toLowerCase();
   const isRunning =
-    state === 'running' || state === 'busy' || state === 'working' || state === 'thinking';
+    win.status === 'running' ||
+    state === 'running' ||
+    state === 'busy' ||
+    state === 'working' ||
+    state === 'thinking';
   return { label: app, isRunning, isAI };
 }
 
@@ -66,6 +71,8 @@ export function SessionsScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const inFlightRef = useRef(false);
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -100,19 +107,31 @@ export function SessionsScreen({
   }, []);
 
   const load = useCallback(
-    async (isRefresh = false) => {
+    async (isRefresh = false, silent = false) => {
       if (!config) return;
-      if (isRefresh) setRefreshing(true);
-      else setLoading(true);
-      setError(null);
+      if (silent && inFlightRef.current) return;
+      inFlightRef.current = true;
+      if (!silent) {
+        if (isRefresh) setRefreshing(true);
+        else setLoading(true);
+        setError(null);
+      }
       try {
         const res = await fetchSessions(config);
         setInstances(res.instances || []);
+        if (silent) {
+          setError(null);
+        }
       } catch (err) {
-        setError(err instanceof Error ? err.message : '连接失败');
+        if (!silent) {
+          setError(err instanceof Error ? err.message : '连接失败');
+        }
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        inFlightRef.current = false;
+        if (!silent) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [config]
@@ -122,6 +141,14 @@ export function SessionsScreen({
     setInstances([]);
     load(false);
   }, [load]);
+
+  useEffect(() => {
+    if (!config || !autoRefresh) return;
+    const timer = setInterval(() => {
+      void load(false, true);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [config, autoRefresh, load]);
 
   const counts = useMemo(() => {
     let all = 0;
@@ -165,6 +192,7 @@ export function SessionsScreen({
                       formatCwd(win.cwd),
                       proc,
                       badge.label,
+                      win.preview_line,
                     ]
                       .filter(Boolean)
                       .join(' ')
@@ -317,9 +345,33 @@ export function SessionsScreen({
         </View>
         <View style={styles.headerActions}>
           {config && (
-            <TouchableOpacity onPress={() => load(true)} style={styles.iconBtn}>
-              <Ionicons name="refresh" size={20} color="#e6edf3" />
-            </TouchableOpacity>
+            <>
+              <TouchableOpacity
+                onPress={() => setAutoRefresh((prev) => !prev)}
+                style={[styles.autoRefreshBtn, autoRefresh && styles.autoRefreshBtnActive]}
+                accessibilityLabel={
+                  autoRefresh ? 'Disable 5s auto-refresh' : 'Enable 5s auto-refresh'
+                }
+              >
+                <View
+                  style={[
+                    styles.autoRefreshDot,
+                    autoRefresh ? styles.autoRefreshDotOn : styles.autoRefreshDotOff,
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.autoRefreshText,
+                    autoRefresh && styles.autoRefreshTextActive,
+                  ]}
+                >
+                  5s
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity onPress={() => load(true)} style={styles.iconBtn}>
+                <Ionicons name="refresh" size={20} color="#e6edf3" />
+              </TouchableOpacity>
+            </>
           )}
           <TouchableOpacity onPress={onOpenSettings} style={styles.iconBtn}>
             <Ionicons name="settings-outline" size={20} color="#e6edf3" />
@@ -544,6 +596,19 @@ export function SessionsScreen({
                         <Text style={styles.cardTitle} numberOfLines={2}>
                           {win.title || tab.title || `Window #${win.id}`}
                         </Text>
+
+                        {Boolean(win.preview_line?.trim()) && (
+                          <View style={styles.previewBox}>
+                            <Text style={styles.previewPrefix}>›</Text>
+                            <Text
+                              style={styles.previewText}
+                              numberOfLines={1}
+                              ellipsizeMode="tail"
+                            >
+                              {win.preview_line!.trim()}
+                            </Text>
+                          </View>
+                        )}
 
                         <View style={styles.cardBottomRow}>
                           <Text style={styles.cardCwd} numberOfLines={1}>
@@ -910,7 +975,43 @@ const styles = StyleSheet.create({
   },
   headerActions: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: 8,
+  },
+  autoRefreshBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    height: 36,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  autoRefreshBtnActive: {
+    backgroundColor: '#23863622',
+    borderColor: '#3fb95066',
+  },
+  autoRefreshDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  autoRefreshDotOn: {
+    backgroundColor: '#3fb950',
+  },
+  autoRefreshDotOff: {
+    backgroundColor: '#6e7681',
+  },
+  autoRefreshText: {
+    color: '#8b949e',
+    fontSize: 12,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  autoRefreshTextActive: {
+    color: '#3fb950',
   },
   iconBtn: {
     width: 36,
@@ -1186,6 +1287,29 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '600',
     lineHeight: 20,
+  },
+  previewBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#0d1117',
+    borderWidth: 1,
+    borderColor: '#21262d',
+  },
+  previewPrefix: {
+    color: '#58a6ff',
+    fontSize: 12,
+    fontWeight: '700',
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  previewText: {
+    flex: 1,
+    color: '#9da7b3',
+    fontSize: 12,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
   cardBottomRow: {
     flexDirection: 'row',

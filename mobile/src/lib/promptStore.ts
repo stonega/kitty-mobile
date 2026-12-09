@@ -13,6 +13,21 @@ export interface CommandHistoryEntry {
   ts: number;
 }
 
+export type TerminalThemeId =
+  | 'github-dark'
+  | 'catppuccin-mocha'
+  | 'tokyo-night'
+  | 'solarized-dark';
+
+export const TERMINAL_THEMES: { id: TerminalThemeId; label: string; background: string }[] = [
+  { id: 'github-dark', label: 'GitHub Dark', background: '#0d1117' },
+  { id: 'catppuccin-mocha', label: 'Catppuccin Mocha', background: '#1e1e2e' },
+  { id: 'tokyo-night', label: 'Tokyo Night', background: '#1a1b26' },
+  { id: 'solarized-dark', label: 'Solarized Dark', background: '#002b36' },
+];
+
+const VALID_THEME_IDS = new Set<string>(TERMINAL_THEMES.map((t) => t.id));
+
 export const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
   {
     id: 'builtin-continue',
@@ -48,6 +63,7 @@ export const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
 
 const KEY_CUSTOM_TEMPLATES = 'kitty_mobile_prompt_templates';
 const KEY_COMMAND_HISTORY = 'kitty_mobile_command_history';
+const KEY_TERMINAL_THEME = 'kitty_mobile_terminal_theme';
 const MAX_HISTORY_ENTRIES = 40;
 
 async function setItem(key: string, value: string): Promise<void> {
@@ -188,4 +204,16 @@ export async function recordCommandHistory(text: string): Promise<CommandHistory
 
 export async function clearCommandHistory(): Promise<void> {
   await deleteItem(KEY_COMMAND_HISTORY);
+}
+
+export async function loadTerminalTheme(): Promise<TerminalThemeId> {
+  const raw = await getItem(KEY_TERMINAL_THEME);
+  if (raw && VALID_THEME_IDS.has(raw)) {
+    return raw as TerminalThemeId;
+  }
+  return 'github-dark';
+}
+
+export async function saveTerminalTheme(theme: TerminalThemeId): Promise<void> {
+  await setItem(KEY_TERMINAL_THEME, theme);
 }

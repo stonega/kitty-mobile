@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
+import { Ionicons } from '@expo/vector-icons';
 
 interface ShortcutItem {
   label: string;
@@ -24,12 +25,27 @@ const SHORTCUTS: ShortcutItem[] = [
   { label: 'Space', keySpec: 'space' },
 ];
 
+const EXTRA_SHORTCUTS: ShortcutItem[] = [
+  { label: 'Shift+Tab', keySpec: 'shift+tab' },
+  { label: 'Ctrl+L', keySpec: 'ctrl+l' },
+  { label: 'Ctrl+A', keySpec: 'ctrl+a' },
+  { label: 'Ctrl+E', keySpec: 'ctrl+e' },
+  { label: 'Ctrl+R', keySpec: 'ctrl+r' },
+  { label: 'Ctrl+Z', keySpec: 'ctrl+z' },
+  { label: 'PgUp', keySpec: 'page_up' },
+  { label: 'PgDn', keySpec: 'page_down' },
+  { label: 'Home', keySpec: 'home' },
+  { label: 'End', keySpec: 'end' },
+];
+
 interface ShortcutBarProps {
   onSendKey: (key: string) => void;
   onSendText: (text: string, submit: boolean) => void;
 }
 
 export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
+  const [expanded, setExpanded] = useState(false);
+
   const handlePress = (item: ShortcutItem) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (item.keySpec) {
@@ -39,6 +55,34 @@ export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
     }
   };
 
+  const handleToggleMore = () => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setExpanded((v) => !v);
+  };
+
+  const renderChip = (item: ShortcutItem) => (
+    <TouchableOpacity
+      key={item.label}
+      activeOpacity={0.7}
+      onPress={() => handlePress(item)}
+      style={[
+        styles.chip,
+        item.accent === 'primary' && styles.chipPrimary,
+        item.accent === 'danger' && styles.chipDanger,
+      ]}
+    >
+      <Text
+        style={[
+          styles.chipText,
+          item.accent === 'primary' && styles.chipTextPrimary,
+          item.accent === 'danger' && styles.chipTextDanger,
+        ]}
+      >
+        {item.label}
+      </Text>
+    </TouchableOpacity>
+  );
+
   return (
     <View style={styles.wrapper}>
       <ScrollView
@@ -47,29 +91,36 @@ export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
         keyboardShouldPersistTaps="always"
         contentContainerStyle={styles.content}
       >
-        {SHORTCUTS.map((item) => (
-          <TouchableOpacity
-            key={item.label}
-            activeOpacity={0.7}
-            onPress={() => handlePress(item)}
-            style={[
-              styles.chip,
-              item.accent === 'primary' && styles.chipPrimary,
-              item.accent === 'danger' && styles.chipDanger,
-            ]}
-          >
-            <Text
-              style={[
-                styles.chipText,
-                item.accent === 'primary' && styles.chipTextPrimary,
-                item.accent === 'danger' && styles.chipTextDanger,
-              ]}
-            >
-              {item.label}
-            </Text>
-          </TouchableOpacity>
-        ))}
+        {SHORTCUTS.map(renderChip)}
+        <TouchableOpacity
+          activeOpacity={0.7}
+          onPress={handleToggleMore}
+          style={[styles.chip, styles.moreChip, expanded && styles.moreChipActive]}
+          accessibilityLabel={expanded ? 'Hide extra shortcuts' : 'Show more shortcuts'}
+        >
+          <Text style={[styles.chipText, expanded && styles.moreChipTextActive]}>
+            More
+          </Text>
+          <Ionicons
+            name={expanded ? 'chevron-up' : 'chevron-down'}
+            size={13}
+            color={expanded ? '#79c0ff' : '#8b949e'}
+          />
+        </TouchableOpacity>
       </ScrollView>
+
+      {expanded && (
+        <View style={styles.extraRow}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            keyboardShouldPersistTaps="always"
+            contentContainerStyle={styles.extraContent}
+          >
+            {EXTRA_SHORTCUTS.map(renderChip)}
+          </ScrollView>
+        </View>
+      )}
     </View>
   );
 }
@@ -85,6 +136,16 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     gap: 6,
   },
+  extraRow: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: '#30363d',
+    backgroundColor: '#12171e',
+  },
+  extraContent: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    gap: 6,
+  },
   chip: {
     paddingHorizontal: 12,
     paddingVertical: 6,
@@ -92,6 +153,16 @@ const styles = StyleSheet.create({
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
+  },
+  moreChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 10,
+  },
+  moreChipActive: {
+    backgroundColor: '#1f6feb22',
+    borderColor: '#388bfd',
   },
   chipPrimary: {
     backgroundColor: '#1f6feb22',
@@ -106,6 +177,9 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     fontVariant: ['tabular-nums'],
+  },
+  moreChipTextActive: {
+    color: '#79c0ff',
   },
   chipTextPrimary: {
     color: '#79c0ff',

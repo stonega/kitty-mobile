@@ -7,12 +7,20 @@ const TypedWebView = WebView as unknown as React.ComponentType<
   WebViewProps & { ref?: React.Ref<WebView> }
 >;
 
+const THEME_BACKGROUNDS: Record<string, string> = {
+  'github-dark': '#0d1117',
+  'catppuccin-mocha': '#1e1e2e',
+  'tokyo-night': '#1a1b26',
+  'solarized-dark': '#002b36',
+};
+
 interface TerminalViewProps {
   ansi: string;
   cols: number;
   rows: number;
   fontSize: number;
   scrollToBottom?: boolean;
+  theme?: string;
 }
 
 export function TerminalView({
@@ -21,6 +29,7 @@ export function TerminalView({
   rows,
   fontSize,
   scrollToBottom = false,
+  theme,
 }: TerminalViewProps) {
   const webViewRef = useRef<WebView>(null);
   const [ready, setReady] = useState(false);
@@ -39,6 +48,11 @@ export function TerminalView({
   }, [ready, fontSize]);
 
   useEffect(() => {
+    if (!ready || !theme) return;
+    sendPayload({ type: 'theme', name: theme });
+  }, [ready, theme]);
+
+  useEffect(() => {
     if (!ready) return;
     sendPayload({
       type: 'render',
@@ -49,13 +63,15 @@ export function TerminalView({
     });
   }, [ready, ansi, cols, rows, scrollToBottom]);
 
+  const bgColor = (theme && THEME_BACKGROUNDS[theme]) || '#0d1117';
+
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, { backgroundColor: bgColor }]}>
       <TypedWebView
         ref={webViewRef}
         originWhitelist={['*']}
         source={{ html: XTERM_HTML }}
-        style={styles.webview}
+        style={[styles.webview, { backgroundColor: bgColor }]}
         javaScriptEnabled
         domStorageEnabled
         bounces={false}

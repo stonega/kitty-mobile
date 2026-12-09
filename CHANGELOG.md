@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-09
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **Clear Terminal Screen (`POST /api/window/clear`)**: Authenticated endpoint accepting `{socket, id}` to cleanly clear/redraw a Kitty window via `ctrl+l`, plus server version bump to `0.3.0`.
+- **Live Output Preview Snippets (`GET /api/sessions`)**: Added per-window `preview_line` field returning the latest non-empty output line for at-a-glance session previews.
+
+#### Mobile App (`mobile/`)
+- **Custom Kitty Mobile App Icon & Adaptive Icon Assets**: Branded app icon and Android adaptive icon assets for Kitty Mobile.
+- **Live Last-Line Output Previews & 5s Auto-Refresh**: Sessions list cards now show each window's latest output snippet (`preview_line`) and automatically refresh every 5 seconds.
+- **In-Terminal Quick Session Switcher**: Modal sheet to jump between open Kitty windows directly from the terminal screen without returning to the Sessions list.
+- **Terminal Color Theme Switcher**: Built-in `xterm.js` themes (`GitHub Dark`, `Catppuccin Mocha`, `Tokyo Night`, `Solarized Dark`) switchable from the terminal view.
+- **Expandable 2nd-Row Power Shortcut Bar**: Expandable quick-key row adding `Shift+Tab`, `Ctrl+L/A/E/R/Z`, `PgUp/PgDn`, and `Home/End` shortcuts.
+- **Server Diagnostics Card in Settings**: Live daemon diagnostics card powered by `GET /api/metrics` displaying server version, uptime, active WebSocket clients, and discovered Kitty sockets.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

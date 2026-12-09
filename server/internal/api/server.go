@@ -8,19 +8,33 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"github.com/gorilla/websocket"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
 )
 
 const (
-	defaultWSPingInterval = 25 * time.Second
-	defaultWSPongWait     = 60 * time.Second
+	defaultWSPingInterval   = 25 * time.Second
+	defaultWSPongWait       = 60 * time.Second
+	previewFetchTimeout     = 400 * time.Millisecond
+	previewFetchConcurrency = 6
+	maxPreviewRunes         = 140
+)
+
+var ansiEscapeRe = regexp.MustCompile(
+	`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)` + // OSC sequences
+		`|\x1b[PX^_][^\x1b]*\x1b\\` + // DCS, SOS, PM, APC sequences
+		`|\x1b\[[0-?]*[ -/]*[@-~]` + // CSI sequences
+		`|\x1b[()#%*+\-./][0-9A-Za-z]` + // 3-byte ESC sequences
+		`|\x1b[@-Z\\\-_]` + // 2-byte ESC sequences
+		`|\x9b[0-?]*[ -/]*[@-~]`, // 8-bit CSI sequences
 )
 
 type Config struct {
@@ -44,7 +58,7 @@ func NewServer(cfg Config) *Server {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.2.0"
+		cfg.Version = "0.3.0"
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = defaultWSPingInterval
@@ -91,6 +105,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/window/title", s.withAuth(s.handleSetWindowTitle))
 	s.mux.HandleFunc("POST /api/window/launch", s.withAuth(s.handleLaunchWindow))
 	s.mux.HandleFunc("POST /api/window/close", s.withAuth(s.handleCloseWindow))
+	s.mux.HandleFunc("POST /api/window/clear", s.withAuth(s.handleClearWindow))
 	s.mux.HandleFunc("GET /ws/window", s.withAuth(s.handleWindowWS))
 }
 
@@ -156,6 +171,53 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
+
+	type windowRef struct {
+		socket string
+		win    *kitty.Window
+	}
+	var refs []windowRef
+	for ii := range instances {
+		for oi := range instances[ii].OSWindows {
+			for ti := range instances[ii].OSWindows[oi].Tabs {
+				for wi := range instances[ii].OSWindows[oi].Tabs[ti].Windows {
+					win := &instances[ii].OSWindows[oi].Tabs[ti].Windows[wi]
+					win.Status = deriveSessionWindowStatus(win)
+					refs = append(refs, windowRef{
+						socket: instances[ii].Socket,
+						win:    win,
+					})
+				}
+			}
+		}
+	}
+
+	includePreview := r.URL.Query().Get("preview") != "false"
+	if includePreview && len(refs) > 0 {
+		sem := make(chan struct{}, previewFetchConcurrency)
+		var wg sync.WaitGroup
+		for _, ref := range refs {
+			wg.Add(1)
+			go func(r windowRef) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				winCtx, winCancel := context.WithTimeout(ctx, previewFetchTimeout)
+				defer winCancel()
+				text, err := kitty.GetText(winCtx, r.socket, r.win.ID, "screen", false, false)
+				if err != nil {
+					return
+				}
+				r.win.PreviewLine = extractPreviewLine(text)
+			}(ref)
+		}
+		wg.Wait()
+	}
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"instances":         instances,
 		"timestamp":         time.Now().UnixMilli(),
@@ -377,6 +439,32 @@ func (s *Server) handleCloseWindow(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := kitty.CloseWindow(ctx, req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type clearWindowRequest struct {
+	Socket string `json:"socket"`
+	ID     int    `json:"id"`
+}
+
+func (s *Server) handleClearWindow(w http.ResponseWriter, r *http.Request) {
+	var req clearWindowRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := kitty.SendKey(ctx, req.Socket, req.ID, []string{"ctrl+l"}); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -626,14 +714,60 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func deriveStatus(meta *kitty.Window, idleFor time.Duration) string {
-	if meta != nil {
-		for _, ps := range meta.ProgramStatus {
-			st := strings.ToLower(ps.State)
-			if st == "running" || st == "busy" || st == "working" || st == "thinking" {
-				return "running"
-			}
+func isProgramStatusActive(meta *kitty.Window) bool {
+	if meta == nil {
+		return false
+	}
+	for _, ps := range meta.ProgramStatus {
+		st := strings.ToLower(ps.State)
+		if st == "running" || st == "busy" || st == "working" || st == "thinking" {
+			return true
 		}
+	}
+	return false
+}
+
+func deriveSessionWindowStatus(meta *kitty.Window) string {
+	if meta == nil {
+		return "idle"
+	}
+	if isProgramStatusActive(meta) || meta.HasActivitySinceFocus {
+		return "running"
+	}
+	return "idle"
+}
+
+func stripANSI(s string) string {
+	return ansiEscapeRe.ReplaceAllString(s, "")
+}
+
+func extractPreviewLine(raw string) string {
+	cleaned := stripANSI(raw)
+	cleaned = strings.ReplaceAll(cleaned, "\r", "\n")
+	lines := strings.Split(cleaned, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, lines[i])
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		runes := []rune(line)
+		if len(runes) > maxPreviewRunes {
+			return string(runes[:maxPreviewRunes])
+		}
+		return line
+	}
+	return ""
+}
+
+func deriveStatus(meta *kitty.Window, idleFor time.Duration) string {
+	if isProgramStatusActive(meta) {
+		return "running"
 	}
 	if idleFor < 2500*time.Millisecond {
 		return "running"

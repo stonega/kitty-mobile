@@ -34,16 +34,18 @@ type fakeKitty struct {
 	socketPath string
 	ln         net.Listener
 
-	mu          sync.Mutex
-	screenText  string
-	scrollback  string
-	requests    []fakeRCRequest
-	nextLaunch  int
-	closedIDs   []int
-	focusedIDs  []int
-	sentKeys    [][]string
-	sentTexts   []string
-	setTitles   []struct {
+	mu           sync.Mutex
+	screenText   string
+	scrollback   string
+	windows      []kitty.Window
+	getTextDelay time.Duration
+	requests     []fakeRCRequest
+	nextLaunch   int
+	closedIDs    []int
+	focusedIDs   []int
+	sentKeys     [][]string
+	sentTexts    []string
+	setTitles    []struct {
 		Match string
 		Title string
 	}
@@ -131,6 +133,19 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 
 	switch req.Cmd {
 	case "ls":
+		wins := f.windows
+		if len(wins) == 0 {
+			wins = []kitty.Window{
+				{
+					ID:      7,
+					Title:   "zsh",
+					Cwd:     "/tmp/work",
+					Columns: 100,
+					Lines:   30,
+					PID:     555,
+				},
+			}
+		}
 		osWins := []kitty.OSWindow{
 			{
 				ID:        1,
@@ -143,16 +158,7 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 						IsActive:  true,
 						IsFocused: true,
 						Layout:    "tall",
-						Windows: []kitty.Window{
-							{
-								ID:      7,
-								Title:   "zsh",
-								Cwd:     "/tmp/work",
-								Columns: 100,
-								Lines:   30,
-								PID:     555,
-							},
-						},
+						Windows:   wins,
 					},
 				},
 			},
@@ -161,6 +167,12 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 		return map[string]any{"ok": true, "data": string(b)}
 
 	case "get-text":
+		delay := f.getTextDelay
+		if delay > 0 {
+			f.mu.Unlock()
+			time.Sleep(delay)
+			f.mu.Lock()
+		}
 		if req.Payload["extent"] == "all" {
 			return map[string]any{"ok": true, "data": f.scrollback}
 		}
@@ -173,6 +185,9 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 		return map[string]any{"ok": true}
 
 	case "send-key":
+		if match, _ := req.Payload["match"].(string); match == "id:999" {
+			return map[string]any{"ok": false, "error": "no such window"}
+		}
 		if ks, ok := req.Payload["keys"].([]any); ok {
 			var list []string
 			for _, k := range ks {
@@ -331,6 +346,15 @@ func TestAuthMiddlewareAndCORS(t *testing.T) {
 		srv.ServeHTTP(rr, req)
 		if rr.Code != http.StatusUnauthorized {
 			t.Fatalf("window title without token: got %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("window clear requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/window/clear", strings.NewReader(`{}`))
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("window clear without token: got %d, want 401", rr.Code)
 		}
 	})
 }
@@ -623,6 +647,237 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 		})
 		if rr.Code != http.StatusBadGateway {
 			t.Fatalf("kitty error: got %d, want 502", rr.Code)
+		}
+	})
+
+	t.Run("POST /api/window/clear", func(t *testing.T) {
+		fk.mu.Lock()
+		beforeKeys := len(fk.sentKeys)
+		fk.mu.Unlock()
+
+		rr := doReq(http.MethodPost, "/api/window/clear", map[string]any{
+			"socket": fk.socketPath,
+			"id":     7,
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal clear resp: %v", err)
+		}
+		if resp["ok"] != true {
+			t.Fatalf("expected ok=true, got %+v", resp)
+		}
+
+		fk.mu.Lock()
+		newKeys := fk.sentKeys[beforeKeys:]
+		fk.mu.Unlock()
+		if len(newKeys) != 1 || len(newKeys[0]) != 1 || newKeys[0][0] != "ctrl+l" {
+			t.Fatalf("expected send-key [ctrl+l], got %+v", newKeys)
+		}
+
+		// Invalid id -> 400
+		rr = doReq(http.MethodPost, "/api/window/clear", map[string]any{
+			"socket": fk.socketPath,
+			"id":     0,
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid id 0: got %d, want 400", rr.Code)
+		}
+
+		// Disallowed socket -> 400
+		rr = doReq(http.MethodPost, "/api/window/clear", map[string]any{
+			"socket": outside.socketPath,
+			"id":     7,
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("disallowed socket: got %d, want 400", rr.Code)
+		}
+
+		// Invalid JSON -> 400
+		badReq := httptest.NewRequest(http.MethodPost, "/api/window/clear", strings.NewReader("{bad"))
+		badReq.Header.Set("Authorization", "Bearer "+tok)
+		badRR := httptest.NewRecorder()
+		srv.ServeHTTP(badRR, badReq)
+		if badRR.Code != http.StatusBadRequest {
+			t.Fatalf("invalid json: got %d, want 400", badRR.Code)
+		}
+
+		// Kitty RC error -> 502
+		rr = doReq(http.MethodPost, "/api/window/clear", map[string]any{
+			"socket": fk.socketPath,
+			"id":     999,
+		})
+		if rr.Code != http.StatusBadGateway {
+			t.Fatalf("kitty error: got %d, want 502", rr.Code)
+		}
+	})
+}
+
+func TestSessionsPreviewAndStatus(t *testing.T) {
+	dir := testTempDir(t)
+	fk := startTestKitty(t, dir, "kitty-preview")
+
+	const tok = "preview-tok"
+	srv := NewServer(Config{
+		Token:      tok,
+		SocketGlob: filepath.Join(dir, "kitty-*"),
+	})
+
+	doGet := func(target string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		return rr
+	}
+
+	t.Run("strips ANSI, extracts last non-empty line, and derives status", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.windows = []kitty.Window{
+			{
+				ID:                    7,
+				Title:                 "zsh",
+				Cwd:                   "/tmp/work",
+				Columns:               100,
+				Lines:                 30,
+				HasActivitySinceFocus: false,
+			},
+			{
+				ID:                    8,
+				Title:                 "agent",
+				Cwd:                   "/tmp/work",
+				Columns:               100,
+				Lines:                 30,
+				ProgramStatus:         []kitty.ProgramStatus{{State: "working"}},
+			},
+			{
+				ID:                    9,
+				Title:                 "build",
+				Cwd:                   "/tmp/work",
+				Columns:               100,
+				Lines:                 30,
+				HasActivitySinceFocus: true,
+			},
+		}
+		fk.screenText = "\x1b]0;window title\x07\x1b[36mfirst line\x1b[0m\n" +
+			"  \x1b[1;32m✔\x1b[0m \x1b[38;5;208mAll 42 tests passed!\x1b[0m   \n" +
+			"\x1b[0m   \n\n"
+		fk.mu.Unlock()
+
+		rr := doGet("/api/sessions")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Instances     []kitty.Instance `json:"instances"`
+			ServerVersion string           `json:"server_version"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		if resp.ServerVersion != "0.3.0" {
+			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.3.0")
+		}
+		wins := resp.Instances[0].OSWindows[0].Tabs[0].Windows
+		if len(wins) != 3 {
+			t.Fatalf("got %d windows, want 3", len(wins))
+		}
+		wantPreview := "✔ All 42 tests passed!"
+		for _, w := range wins {
+			if w.PreviewLine != wantPreview {
+				t.Fatalf("window %d preview_line = %q, want %q", w.ID, w.PreviewLine, wantPreview)
+			}
+		}
+		if wins[0].Status != "idle" {
+			t.Fatalf("window 7 status = %q, want idle", wins[0].Status)
+		}
+		if wins[1].Status != "running" {
+			t.Fatalf("window 8 status = %q, want running", wins[1].Status)
+		}
+		if wins[2].Status != "running" {
+			t.Fatalf("window 9 status = %q, want running", wins[2].Status)
+		}
+	})
+
+	t.Run("truncates preview_line to 140 runes", func(t *testing.T) {
+		longLine := strings.Repeat("界", 180)
+		fk.setScreen("\x1b[33m" + longLine + "\x1b[0m\n")
+
+		rr := doGet("/api/sessions")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Instances []kitty.Instance `json:"instances"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		got := resp.Instances[0].OSWindows[0].Tabs[0].Windows[0].PreviewLine
+		if len([]rune(got)) != 140 {
+			t.Fatalf("preview_line rune length = %d, want 140", len([]rune(got)))
+		}
+	})
+
+	t.Run("preview=false skips get-text and omits preview_line", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.requests = nil
+		fk.mu.Unlock()
+
+		rr := doGet("/api/sessions?preview=false")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Instances []kitty.Instance `json:"instances"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		for _, w := range resp.Instances[0].OSWindows[0].Tabs[0].Windows {
+			if w.PreviewLine != "" {
+				t.Fatalf("window %d expected empty preview_line when preview=false, got %q", w.ID, w.PreviewLine)
+			}
+		}
+		fk.mu.Lock()
+		for _, req := range fk.requests {
+			if req.Cmd == "get-text" {
+				fk.mu.Unlock()
+				t.Fatalf("unexpected get-text call when preview=false")
+			}
+		}
+		fk.mu.Unlock()
+	})
+
+	t.Run("preview timeout does not fail /api/sessions", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.windows = []kitty.Window{{ID: 7, Title: "slow", Cwd: "/tmp", Columns: 80, Lines: 24}}
+		fk.getTextDelay = 600 * time.Millisecond
+		fk.mu.Unlock()
+		defer func() {
+			fk.mu.Lock()
+			fk.getTextDelay = 0
+			fk.mu.Unlock()
+		}()
+
+		rr := doGet("/api/sessions")
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Instances []kitty.Instance `json:"instances"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		w := resp.Instances[0].OSWindows[0].Tabs[0].Windows[0]
+		if w.PreviewLine != "" {
+			t.Fatalf("expected empty preview_line on timeout, got %q", w.PreviewLine)
+		}
+		if w.Status != "idle" {
+			t.Fatalf("expected status idle, got %q", w.Status)
 		}
 	})
 }

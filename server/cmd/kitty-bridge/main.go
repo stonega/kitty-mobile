@@ -23,7 +23,7 @@ import (
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
 )
 
-var version = "0.2.0"
+var version = "0.3.0"
 
 func main() {
 	addr := flag.String("addr", envOr("KITTY_BRIDGE_ADDR", "127.0.0.1:8787"), "HTTP listen address")

@@ -33,6 +33,8 @@ export interface KittyWindow {
   has_activity_since_last_focus: boolean;
   last_reported_cmdline: string;
   session_name: string;
+  preview_line?: string;
+  status?: 'running' | 'idle';
 }
 
 export interface KittyTab {
@@ -72,6 +74,14 @@ export interface ServerProfile {
   name: string;
   url: string;
   token: string;
+}
+
+export interface ServerMetrics {
+  version: string;
+  uptime_sec: number;
+  active_ws_clients: number;
+  discovered_sockets: number;
+  timestamp: number;
 }
 
 export interface SelectedWindow {
