@@ -1241,9 +1241,39 @@ export function SessionsScreen({
         ]}
       >
         <View style={styles.headerLeft}>
-          <View style={styles.headerTitleRow}>
-            <Text style={[styles.headerTitle, { color: palette.text }]}>Kitty Sessions</Text>
-            {config && activeRoute && (
+          {(() => {
+            const activeHost = (config?.url ?? activeProfile?.url ?? '')
+              .trim()
+              .replace(/^https?:\/\//i, '')
+              .replace(/\/+$/, '');
+            const displayTitle = activeHost || '未配置服务器';
+            return canQuickSwitch ? (
+              <TouchableOpacity
+                onPress={() => setSwitcherOpen(true)}
+                activeOpacity={0.75}
+                style={styles.headerTitleRow}
+              >
+                <Text
+                  style={[styles.headerTitle, { color: palette.text, flexShrink: 1 }]}
+                  numberOfLines={1}
+                >
+                  {displayTitle}
+                </Text>
+                <Ionicons name="chevron-down" size={16} color={palette.textMuted} />
+              </TouchableOpacity>
+            ) : (
+              <View style={styles.headerTitleRow}>
+                <Text
+                  style={[styles.headerTitle, { color: palette.text, flexShrink: 1 }]}
+                  numberOfLines={1}
+                >
+                  {displayTitle}
+                </Text>
+              </View>
+            );
+          })()}
+          {config && activeRoute && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
               <View
                 style={[
                   styles.routeBadge,
@@ -1264,33 +1294,7 @@ export function SessionsScreen({
                   {typeof activeLatencyMs === 'number' ? ` ${Math.round(activeLatencyMs)}ms` : ''}
                 </Text>
               </View>
-            )}
-          </View>
-          {activeProfile ? (
-            canQuickSwitch ? (
-              <TouchableOpacity
-                onPress={() => setSwitcherOpen(true)}
-                style={[
-                  styles.profileSwitcherBtn,
-                  { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
-                ]}
-                activeOpacity={0.75}
-              >
-                <View style={[styles.profileDot, { backgroundColor: palette.success }]} />
-                <Text style={[styles.profileSwitcherText, { color: palette.accent }]} numberOfLines={1}>
-                  {activeProfile.name}
-                </Text>
-                <Ionicons name="chevron-down" size={14} color={palette.accent} />
-              </TouchableOpacity>
-            ) : (
-              <Text style={[styles.headerSubtitle, { color: palette.textMuted }]} numberOfLines={1}>
-                {activeProfile.name} · {config?.url ?? activeProfile.url}
-              </Text>
-            )
-          ) : (
-            <Text style={[styles.headerSubtitle, { color: palette.textMuted }]} numberOfLines={1}>
-              未配置服务器
-            </Text>
+            </View>
           )}
         </View>
         <View style={styles.headerActions}>
