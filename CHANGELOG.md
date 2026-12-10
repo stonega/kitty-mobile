@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-10
+
+### Added
+
+#### Mobile App (`mobile/`)
+- **Swipe Navigation & Finger-Tracking Transitions**: Added a native horizontal pager to swipe between Kitty OS window tabs on the Home screen (with tuned 16% swipe threshold and Android edge-swipe direction fix) and horizontal swipe gestures on the Terminal bottom input bar with finger-tracking slide animations to switch Kitty sessions.
+- **Pixel-Art `KittyLoader` & Custom Pull-to-Refresh**: Added a crisp pixel-art blinking/bouncing `KittyLoader` component for loading states and replaced native `RefreshControl` with a custom Kitty pull-to-refresh gesture.
+- **Grid Split-Pane Badges**: Displayed split-pane indicator badges (e.g. `1/2`) on 2-column Grid cards for multi-pane Kitty tabs.
+- **Redesigned Add/Edit Server Bottom Sheet**: Moved the Settings server add/edit form into a bottom sheet featuring a collapsible desktop setup guide with copyable commands and a toggle button to reveal manual server input fields.
+
+#### Desktop Daemon (`kitty-bridge`)
+- Bumped server version to `0.11.0`.
+
+### Changed
+
+#### Mobile App (`mobile/`)
+- **Compact Home & Terminal Headers**: Displayed only the active connection host in monospace (without `http://`) in the Home header, combined the search bar and filter button into a single compact row, replaced the `5s` refresh button with an aligned 5-segment progress pill beside the `LAN`/`REMOTE` route badge, and simplified the Terminal header by removing the LAN badge and moving the status pill after the title.
+
+### Fixed
+
+#### Mobile App (`mobile/`)
+- Made the pending image preview truly floating above the prompt composer and ensured pending images are sent together with accompanying text.
+
 ## [0.10.0] - 2026-12-10
 
 ### Added
