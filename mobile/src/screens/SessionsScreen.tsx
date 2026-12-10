@@ -32,6 +32,7 @@ import {
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
 import { useAppTheme } from '../lib/appTheme';
+import { KittyLoader } from '../components/KittyLoader';
 import type {
   HomeLayoutMode,
   KittyInstance,
@@ -1733,6 +1734,21 @@ export function SessionsScreen({
         </View>
       )}
 
+      {refreshing && (
+        <View
+          style={{
+            paddingVertical: 8,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: palette.surface,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: palette.border,
+          }}
+        >
+          <KittyLoader size="sm" horizontal eyeColor={palette.surface} label="正在刷新 Kitty 会话..." />
+        </View>
+      )}
+
       {!config ? (
         <View style={styles.center}>
           <Ionicons name="terminal-outline" size={48} color={palette.accent} />
@@ -1749,8 +1765,7 @@ export function SessionsScreen({
         </View>
       ) : loading && instances.length === 0 ? (
         <View style={styles.center}>
-          <ActivityIndicator size="large" color={palette.accent} />
-          <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>正在获取 Kitty 会话...</Text>
+          <KittyLoader size="lg" label="正在唤醒 Kitty 会话..." />
         </View>
       ) : homeLayout === 'tabs' && filterMode !== 'pinned' && osWindowItems.length > 0 && instances.length > 0 ? (
         <ScrollView
@@ -1797,6 +1812,8 @@ export function SessionsScreen({
                     refreshing={refreshing}
                     onRefresh={() => load(true)}
                     tintColor={palette.accent}
+                    colors={[palette.accent]}
+                    progressBackgroundColor={palette.surface}
                   />
                 }
               >
@@ -2000,6 +2017,8 @@ export function SessionsScreen({
               refreshing={refreshing}
               onRefresh={() => load(true)}
               tintColor={palette.accent}
+              colors={[palette.accent]}
+              progressBackgroundColor={palette.surface}
             />
           }
         >

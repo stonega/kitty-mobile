@@ -44,6 +44,7 @@ import {
   type TerminalThemeId,
 } from '../lib/promptStore';
 import { TerminalView } from '../components/TerminalView';
+import { KittyLoader } from '../components/KittyLoader';
 import { ShortcutBar } from '../components/ShortcutBar';
 import { PromptInputBar } from '../components/PromptInputBar';
 import { PromptTemplatesSheet } from '../components/PromptTemplatesSheet';
@@ -1127,15 +1128,37 @@ export function TerminalScreen({
             onLoadFullScrollback={handleLoadFullScrollback}
           />
         ) : (
-          <TerminalView
-            ansi={ansi}
-            cols={cols}
-            rows={rows}
-            fontSize={fontSize}
-            scrollToBottom={scrollbackMode}
-            theme={theme}
-            customTheme={theme === 'kitty-sync' ? kittyColors : null}
-          />
+          <View style={{ flex: 1 }}>
+            <TerminalView
+              ansi={ansi}
+              cols={cols}
+              rows={rows}
+              fontSize={fontSize}
+              scrollToBottom={scrollbackMode}
+              theme={theme}
+              customTheme={theme === 'kitty-sync' ? kittyColors : null}
+            />
+            {!ansi && (
+              <View
+                pointerEvents="none"
+                style={[
+                  StyleSheet.absoluteFill,
+                  {
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    backgroundColor:
+                      (theme === 'kitty-sync' && kittyColors?.background) || palette.bg,
+                  },
+                ]}
+              >
+                <KittyLoader
+                  size="md"
+                  eyeColor={(theme === 'kitty-sync' && kittyColors?.background) || palette.bg}
+                  label={connected ? '正在读取终端画面...' : '正在连接 Kitty 终端...'}
+                />
+              </View>
+            )}
+          </View>
         )}
       </Animated.View>
 
