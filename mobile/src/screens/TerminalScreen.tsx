@@ -4,6 +4,7 @@ import {
   BackHandler,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   Pressable,
   ScrollView,
@@ -19,6 +20,7 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { Ionicons } from '@expo/vector-icons';
 import {
   buildWindowWsUrl,
+  fetchSessions,
   formatCwd,
   isLanUrl,
   resolveBestEndpoint,
@@ -612,6 +614,80 @@ export function TerminalScreen({
     [activeSelected.socket, activeSelected.window.id, onSelectWindow]
   );
 
+  const siblingWindowsRef = useRef<SelectedWindow[]>([]);
+  const activeKeyRef = useRef({ socket: activeSelected.socket, id: activeSelected.window.id });
+  activeKeyRef.current = { socket: activeSelected.socket, id: activeSelected.window.id };
+  const handleSelectWindowRef = useRef(handleSelectWindow);
+  handleSelectWindowRef.current = handleSelectWindow;
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadSiblings = async () => {
+      try {
+        const res = await fetchSessions({
+          ...configRef.current,
+          url: activeUrlRef.current,
+        });
+        if (cancelled) return;
+        const flat: SelectedWindow[] = [];
+        for (const inst of res.instances || []) {
+          for (const osw of inst.os_windows) {
+            for (const tab of osw.tabs) {
+              for (const win of tab.windows) {
+                flat.push({
+                  socket: inst.socket,
+                  instanceName: inst.name,
+                  tabTitle: tab.title,
+                  window: win,
+                });
+              }
+            }
+          }
+        }
+        siblingWindowsRef.current = flat;
+      } catch {
+        // ignore background sibling prefetch errors
+      }
+    };
+    void loadSiblings();
+    return () => {
+      cancelled = true;
+    };
+  }, [config.url, config.token, activeSelected.socket, activeSelected.window.id]);
+
+  const inputSwipeResponder = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_evt, gestureState) => {
+        if (siblingWindowsRef.current.length < 2) return false;
+        const absDx = Math.abs(gestureState.dx);
+        const absDy = Math.abs(gestureState.dy);
+        return absDx > 20 && absDx > absDy * 1.4;
+      },
+      onPanResponderRelease: (_evt, gestureState) => {
+        const list = siblingWindowsRef.current;
+        if (list.length < 2) return;
+        const absDx = Math.abs(gestureState.dx);
+        const absVx = Math.abs(gestureState.vx);
+        if (absDx < 44 && absVx < 0.45) return;
+
+        const cur = activeKeyRef.current;
+        const idx = list.findIndex(
+          (item) => item.socket === cur.socket && item.window.id === cur.id
+        );
+        if (idx < 0) return;
+        // Swipe left (dx < 0) -> next session; swipe right (dx > 0) -> previous session
+        const nextIdx = gestureState.dx < 0 ? idx + 1 : idx - 1;
+        if (nextIdx < 0 || nextIdx >= list.length) return;
+
+        const nextWin = list[nextIdx];
+        if (Platform.OS !== 'web') {
+          Haptics.selectionAsync().catch(() => {});
+        }
+        handleSelectWindowRef.current(nextWin);
+      },
+    })
+  ).current;
+
   const openRenameModal = () => {
     setRenameValue(title || '');
     setRenameError(null);
@@ -1159,13 +1235,15 @@ export function TerminalScreen({
       )}
 
       <ShortcutBar onSendKey={handleSendKey} onSendText={handleSendText} />
-      <PromptInputBar
-        onSend={handleSendText}
-        onSendRawText={handleSendRawText}
-        onSendRawKey={handleSendKey}
-        onSendImage={handleSendImage}
-        disabled={!connected}
-      />
+      <View {...inputSwipeResponder.panHandlers}>
+        <PromptInputBar
+          onSend={handleSendText}
+          onSendRawText={handleSendRawText}
+          onSendRawKey={handleSendKey}
+          onSendImage={handleSendImage}
+          disabled={!connected}
+        />
+      </View>
 
       <PromptTemplatesSheet
         visible={templatesOpen}
