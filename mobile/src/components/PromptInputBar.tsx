@@ -301,7 +301,11 @@ export function PromptInputBar({
   };
 
   const handleSend = () => {
-    if (disabled) return;
+    if (disabled || sendingImage) return;
+    if (pendingImage && onSendImage) {
+      void handleSendPendingImage();
+      return;
+    }
     if (!text.trim() && !autoSubmit) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     onSend(text, autoSubmit);
@@ -603,11 +607,11 @@ export function PromptInputBar({
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleSend}
-            disabled={disabled}
+            disabled={disabled || sendingImage}
             style={[
               styles.sendBtn,
               { backgroundColor: palette.accent },
-              disabled && styles.sendBtnDisabled,
+              (disabled || sendingImage) && styles.sendBtnDisabled,
             ]}
           >
             <Ionicons name="arrow-up" size={20} color={palette.accentText} />
@@ -621,13 +625,18 @@ export function PromptInputBar({
 
 const styles = StyleSheet.create({
   outerContainer: {
+    position: 'relative',
+    overflow: 'visible',
+    zIndex: 20,
     backgroundColor: 'transparent',
   },
   floatingPreviewRow: {
-    alignItems: 'flex-end',
-    paddingRight: 10,
-    paddingTop: 6,
-    paddingBottom: 6,
+    position: 'absolute',
+    right: 12,
+    bottom: '100%',
+    marginBottom: 10,
+    zIndex: 30,
+    elevation: 10,
     backgroundColor: 'transparent',
   },
   previewCard: {
