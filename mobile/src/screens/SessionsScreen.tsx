@@ -1888,13 +1888,13 @@ export function SessionsScreen({
             const startIdx = pagerDragStartIdxRef.current;
             const offsetX = e.nativeEvent.contentOffset.x;
             const dx = offsetX - startIdx * pageWidth;
-            const vx = e.nativeEvent.velocity?.x ?? 0;
-            const threshold = pageWidth * 0.16;
+            const speedX = Math.abs(e.nativeEvent.velocity?.x ?? 0);
+            const threshold = pageWidth * 0.14;
 
             let targetIdx = startIdx;
-            if (dx > threshold || vx > 0.25) {
+            if (dx > threshold || (dx > 12 && speedX > 0.25)) {
               targetIdx = Math.min(osWindowItems.length - 1, startIdx + 1);
-            } else if (dx < -threshold || vx < -0.25) {
+            } else if (dx < -threshold || (dx < -12 && speedX > 0.25)) {
               targetIdx = Math.max(0, startIdx - 1);
             }
 
