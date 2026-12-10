@@ -119,6 +119,7 @@ export function SettingsScreen({
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [editorOpen, setEditorOpen] = useState(profiles.length === 0);
   const [setupGuideOpen, setSetupGuideOpen] = useState(profiles.length === 0);
+  const [manualInputOpen, setManualInputOpen] = useState(profiles.length > 0);
   const [copiedCmd, setCopiedCmd] = useState<'install' | 'start' | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
@@ -210,6 +211,7 @@ export function SettingsScreen({
     setToken('');
     setStatusMsg(null);
     setSetupGuideOpen(true);
+    setManualInputOpen(false);
     setEditorOpen(true);
   };
 
@@ -222,6 +224,7 @@ export function SettingsScreen({
     setToken(profile.token);
     setStatusMsg(null);
     setSetupGuideOpen(false);
+    setManualInputOpen(true);
     setEditorOpen(true);
   };
 
@@ -316,6 +319,8 @@ export function SettingsScreen({
         setToken(parsed.token);
       }
       setScannerOpen(false);
+      setManualInputOpen(true);
+      setSetupGuideOpen(false);
       setStatusMsg({ ok: true, text: '已从二维码填入连接信息，请点击测试并保存' });
     } catch {
       setScannerOpen(false);
@@ -1025,107 +1030,157 @@ export function SettingsScreen({
                   )}
                 </View>
 
-                <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.text }]}>名称</Text>
-                  <TextInput
-                    value={name}
-                    onChangeText={setName}
-                    placeholder="例如：Work Mac / Home Linux"
-                    placeholderTextColor={palette.textMuted}
-                    autoCorrect={false}
-                    style={[
-                      styles.input,
-                      { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                    ]}
-                  />
-                </View>
+                {!editingId && !manualInputOpen ? (
+                  <>
+                    {statusMsg && (
+                      <View
+                        style={[
+                          styles.statusBox,
+                          statusMsg.ok
+                            ? { backgroundColor: `${palette.success}22`, borderColor: palette.success }
+                            : { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
+                        ]}
+                      >
+                        <Text
+                          style={
+                            statusMsg.ok
+                              ? { color: palette.success, fontSize: 13 }
+                              : { color: palette.danger, fontSize: 13 }
+                          }
+                        >
+                          {statusMsg.text}
+                        </Text>
+                      </View>
+                    )}
 
-                <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.text }]}>Remote URL (外网隧道地址)</Text>
-                  <TextInput
-                    value={remoteUrl}
-                    onChangeText={setRemoteUrl}
-                    placeholder="https://kitty.example.com"
-                    placeholderTextColor={palette.textMuted}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    keyboardType="url"
-                    style={[
-                      styles.input,
-                      { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                    ]}
-                  />
-                </View>
+                    <TouchableOpacity
+                      activeOpacity={0.75}
+                      onPress={() => {
+                        setManualInputOpen(true);
+                        setSetupGuideOpen(false);
+                      }}
+                      style={[
+                        styles.manualToggleBtn,
+                        { backgroundColor: palette.bg, borderColor: palette.border },
+                      ]}
+                    >
+                      <Ionicons name="create-outline" size={17} color={palette.text} />
+                      <Text style={[styles.manualToggleText, { color: palette.text }]}>
+                        手动输入连接信息
+                      </Text>
+                    </TouchableOpacity>
+                  </>
+                ) : (
+                  <>
+                    <View style={styles.field}>
+                      <Text style={[styles.label, { color: palette.text }]}>名称</Text>
+                      <TextInput
+                        value={name}
+                        onChangeText={setName}
+                        placeholder="例如：Work Mac / Home Linux"
+                        placeholderTextColor={palette.textMuted}
+                        autoCorrect={false}
+                        style={[
+                          styles.input,
+                          { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                        ]}
+                      />
+                    </View>
 
-                <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.text }]}>LAN URL (局域网地址，可选)</Text>
-                  <TextInput
-                    value={localUrl}
-                    onChangeText={setLocalUrl}
-                    placeholder="http://192.168.1.10:8787"
-                    placeholderTextColor={palette.textMuted}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    keyboardType="url"
-                    style={[
-                      styles.input,
-                      { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                    ]}
-                  />
-                  <Text style={[styles.hint, { color: palette.textMuted }]}>
-                    两者至少填写一项；同时配置时在局域网内自动直连，切换 4G/5G 时自动回落外网隧道
-                  </Text>
-                </View>
+                    <View style={styles.field}>
+                      <Text style={[styles.label, { color: palette.text }]}>Remote URL (外网隧道地址)</Text>
+                      <TextInput
+                        value={remoteUrl}
+                        onChangeText={setRemoteUrl}
+                        placeholder="https://kitty.example.com"
+                        placeholderTextColor={palette.textMuted}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        keyboardType="url"
+                        style={[
+                          styles.input,
+                          { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                        ]}
+                      />
+                    </View>
 
-                <View style={styles.field}>
-                  <Text style={[styles.label, { color: palette.text }]}>Auth Token</Text>
-                  <TextInput
-                    value={token}
-                    onChangeText={setToken}
-                    placeholder="粘贴 kitty-bridge 启动时输出的 token"
-                    placeholderTextColor={palette.textMuted}
-                    autoCapitalize="none"
-                    autoCorrect={false}
-                    secureTextEntry
-                    style={[
-                      styles.input,
-                      { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                    ]}
-                  />
-                </View>
+                    <View style={styles.field}>
+                      <Text style={[styles.label, { color: palette.text }]}>LAN URL (局域网地址，可选)</Text>
+                      <TextInput
+                        value={localUrl}
+                        onChangeText={setLocalUrl}
+                        placeholder="http://192.168.1.10:8787"
+                        placeholderTextColor={palette.textMuted}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        keyboardType="url"
+                        style={[
+                          styles.input,
+                          { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                        ]}
+                      />
+                      <Text style={[styles.hint, { color: palette.textMuted }]}>
+                        两者至少填写一项；同时配置时在局域网内自动直连，切换 4G/5G 时自动回落外网隧道
+                      </Text>
+                    </View>
 
-                {statusMsg && (
-                  <View
-                    style={[
-                      styles.statusBox,
-                      statusMsg.ok
-                        ? { backgroundColor: `${palette.success}22`, borderColor: palette.success }
-                        : { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
-                    ]}
-                  >
-                    <Text style={statusMsg.ok ? { color: palette.success, fontSize: 13 } : { color: palette.danger, fontSize: 13 }}>
-                      {statusMsg.text}
-                    </Text>
-                  </View>
+                    <View style={styles.field}>
+                      <Text style={[styles.label, { color: palette.text }]}>Auth Token</Text>
+                      <TextInput
+                        value={token}
+                        onChangeText={setToken}
+                        placeholder="粘贴 kitty-bridge 启动时输出的 token"
+                        placeholderTextColor={palette.textMuted}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        secureTextEntry
+                        style={[
+                          styles.input,
+                          { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                        ]}
+                      />
+                    </View>
+
+                    {statusMsg && (
+                      <View
+                        style={[
+                          styles.statusBox,
+                          statusMsg.ok
+                            ? { backgroundColor: `${palette.success}22`, borderColor: palette.success }
+                            : { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
+                        ]}
+                      >
+                        <Text
+                          style={
+                            statusMsg.ok
+                              ? { color: palette.success, fontSize: 13 }
+                              : { color: palette.danger, fontSize: 13 }
+                          }
+                        >
+                          {statusMsg.text}
+                        </Text>
+                      </View>
+                    )}
+
+                    <TouchableOpacity
+                      onPress={handleTestAndSave}
+                      disabled={testing}
+                      style={[
+                        styles.saveBtn,
+                        { backgroundColor: palette.accent },
+                        testing && { opacity: 0.6 },
+                      ]}
+                    >
+                      {testing ? (
+                        <ActivityIndicator color={palette.accentText} />
+                      ) : (
+                        <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
+                          {editingId ? '测试并更新' : '测试并添加'}
+                        </Text>
+                      )}
+                    </TouchableOpacity>
+                  </>
                 )}
-
-                <TouchableOpacity
-                  onPress={handleTestAndSave}
-                  disabled={testing}
-                  style={[
-                    styles.saveBtn,
-                    { backgroundColor: palette.accent },
-                    testing && { opacity: 0.6 },
-                  ]}
-                >
-                  {testing ? (
-                    <ActivityIndicator color={palette.accentText} />
-                  ) : (
-                    <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
-                      {editingId ? '测试并更新' : '测试并添加'}
-                    </Text>
-                  )}
-                </TouchableOpacity>
               </ScrollView>
             </View>
           </KeyboardAvoidingView>
@@ -1632,6 +1687,19 @@ const styles = StyleSheet.create({
   },
   copyMiniText: {
     fontSize: 11,
+    fontWeight: '600',
+  },
+  manualToggleBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    paddingVertical: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+  },
+  manualToggleText: {
+    fontSize: 14,
     fontWeight: '600',
   },
 });
