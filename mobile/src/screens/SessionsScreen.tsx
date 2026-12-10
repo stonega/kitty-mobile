@@ -1831,9 +1831,10 @@ export function SessionsScreen({
                   <RefreshControl
                     refreshing={refreshing}
                     onRefresh={() => load(true)}
-                    tintColor={palette.accent}
-                    colors={[palette.accent]}
-                    progressBackgroundColor={palette.surface}
+                    tintColor="transparent"
+                    colors={['transparent']}
+                    progressBackgroundColor="transparent"
+                    progressViewOffset={-10000}
                   />
                 }
               >
@@ -2036,9 +2037,10 @@ export function SessionsScreen({
             <RefreshControl
               refreshing={refreshing}
               onRefresh={() => load(true)}
-              tintColor={palette.accent}
-              colors={[palette.accent]}
-              progressBackgroundColor={palette.surface}
+              tintColor="transparent"
+              colors={['transparent']}
+              progressBackgroundColor="transparent"
+              progressViewOffset={-10000}
             />
           }
         >
