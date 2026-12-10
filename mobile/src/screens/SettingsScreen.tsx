@@ -22,12 +22,14 @@ import {
   isLanUrl,
   resolveBestEndpoint,
 } from '../lib/api';
+import { deriveAppPalette, useAppTheme } from '../lib/appTheme';
 import type {
   HomeLayoutMode,
   ServerConfig,
   ServerMetrics,
   ServerProfile,
   SessionDisplayMode,
+  TerminalThemeColors,
 } from '../types/kitty';
 
 interface SettingsScreenProps {
@@ -38,6 +40,9 @@ interface SettingsScreenProps {
   onChangeHomeLayout: (mode: HomeLayoutMode) => void;
   displayMode: SessionDisplayMode;
   onChangeDisplayMode: (mode: SessionDisplayMode) => void;
+  appThemeSync: boolean;
+  onToggleAppThemeSync: (enabled: boolean) => void;
+  kittyColors: TerminalThemeColors | null;
   onBack: () => void;
 }
 
@@ -88,8 +93,13 @@ export function SettingsScreen({
   onChangeHomeLayout,
   displayMode,
   onChangeDisplayMode,
+  appThemeSync,
+  onToggleAppThemeSync,
+  kittyColors,
   onBack,
 }: SettingsScreenProps) {
+  const palette = useAppTheme();
+  const previewPalette = React.useMemo(() => deriveAppPalette(kittyColors), [kittyColors]);
   const initialActive =
     profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
   const initialUrls = extractProfileUrls(initialActive);
@@ -363,12 +373,12 @@ export function SettingsScreen({
   };
 
   return (
-    <View style={styles.container}>
-      <View style={styles.header}>
+    <View style={[styles.container, { backgroundColor: palette.bg }]}>
+      <View style={[styles.header, { backgroundColor: palette.surface, borderBottomColor: palette.border }]}>
         <TouchableOpacity onPress={onBack} style={styles.backBtn}>
-          <Ionicons name="chevron-back" size={22} color="#e6edf3" />
+          <Ionicons name="chevron-back" size={22} color={palette.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>服务器连接</Text>
+        <Text style={[styles.headerTitle, { color: palette.text }]}>服务器连接</Text>
         <View style={{ width: 34 }} />
       </View>
 
@@ -376,10 +386,18 @@ export function SettingsScreen({
         {profiles.length > 0 && (
           <View style={styles.profilesSection}>
             <View style={styles.sectionHeaderRow}>
-              <Text style={styles.sectionTitle}>已保存的服务器 ({profiles.length})</Text>
-              <TouchableOpacity onPress={startNewProfile} style={styles.addProfileBtn}>
-                <Ionicons name="add" size={16} color="#79c0ff" />
-                <Text style={styles.addProfileBtnText}>新增</Text>
+              <Text style={[styles.sectionTitle, { color: palette.textMuted }]}>
+                已保存的服务器 ({profiles.length})
+              </Text>
+              <TouchableOpacity
+                onPress={startNewProfile}
+                style={[
+                  styles.addProfileBtn,
+                  { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
+                ]}
+              >
+                <Ionicons name="add" size={16} color={palette.accent} />
+                <Text style={[styles.addProfileBtnText, { color: palette.accent }]}>新增</Text>
               </TouchableOpacity>
             </View>
 
@@ -392,8 +410,9 @@ export function SettingsScreen({
                     key={profile.id}
                     style={[
                       styles.profileCard,
-                      isActive && styles.profileCardActive,
-                      isEditing && styles.profileCardEditing,
+                      { backgroundColor: palette.surface, borderColor: palette.border },
+                      isActive && { borderColor: palette.success },
+                      isEditing && { borderColor: palette.accent },
                     ]}
                   >
                     <TouchableOpacity
@@ -404,20 +423,29 @@ export function SettingsScreen({
                       <Ionicons
                         name={isActive ? 'checkmark-circle' : 'ellipse-outline'}
                         size={20}
-                        color={isActive ? '#3fb950' : '#6e7681'}
+                        color={isActive ? palette.success : palette.textMuted}
                       />
                       <View style={styles.profileInfo}>
                         <View style={styles.profileNameRow}>
-                          <Text style={styles.profileName} numberOfLines={1}>
+                          <Text style={[styles.profileName, { color: palette.text }]} numberOfLines={1}>
                             {profile.name}
                           </Text>
-                          {isActive && <Text style={styles.activePill}>当前</Text>}
+                          {isActive && (
+                            <Text
+                              style={[
+                                styles.activePill,
+                                { color: palette.success, backgroundColor: `${palette.success}22` },
+                              ]}
+                            >
+                              当前
+                            </Text>
+                          )}
                         </View>
-                        <Text style={styles.profileUrl} numberOfLines={1}>
+                        <Text style={[styles.profileUrl, { color: palette.textMuted }]} numberOfLines={1}>
                           {profile.remoteUrl || profile.url}
                         </Text>
                         {Boolean(profile.localUrl && profile.localUrl !== (profile.remoteUrl || profile.url)) && (
-                          <Text style={styles.profileLocalUrl} numberOfLines={1}>
+                          <Text style={[styles.profileLocalUrl, { color: palette.success }]} numberOfLines={1}>
                             LAN: {profile.localUrl}
                           </Text>
                         )}
@@ -427,21 +455,21 @@ export function SettingsScreen({
                     <View style={styles.profileActions}>
                       <TouchableOpacity
                         onPress={() => startEditProfile(profile)}
-                        style={styles.profileActionBtn}
+                        style={[styles.profileActionBtn, { backgroundColor: palette.surfaceElevated }]}
                         accessibilityLabel={`Edit ${profile.name}`}
                       >
                         <Ionicons
                           name="create-outline"
                           size={18}
-                          color={isEditing ? '#79c0ff' : '#8b949e'}
+                          color={isEditing ? palette.accent : palette.textMuted}
                         />
                       </TouchableOpacity>
                       <TouchableOpacity
                         onPress={() => handleDeleteProfile(profile)}
-                        style={styles.profileActionBtn}
+                        style={[styles.profileActionBtn, { backgroundColor: palette.surfaceElevated }]}
                         accessibilityLabel={`Delete ${profile.name}`}
                       >
-                        <Ionicons name="trash-outline" size={18} color="#f85149" />
+                        <Ionicons name="trash-outline" size={18} color={palette.danger} />
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -451,15 +479,105 @@ export function SettingsScreen({
           </View>
         )}
 
-        <View style={styles.layoutCard}>
+        <View
+          style={[
+            styles.layoutCard,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
           <View style={styles.diagTitleRow}>
-            <Ionicons name="layers-outline" size={16} color="#58a6ff" />
-            <Text style={styles.diagTitle}>外观与首页布局</Text>
-            <Text style={styles.diagSubtitle}>· Home Layout</Text>
+            <Ionicons name="layers-outline" size={16} color={palette.accent} />
+            <Text style={[styles.diagTitle, { color: palette.text }]}>外观与首页布局</Text>
+            <Text style={[styles.diagSubtitle, { color: palette.textMuted }]}>· Home Layout</Text>
           </View>
 
           <View style={styles.prefGroup}>
-            <Text style={styles.prefLabel}>Home Layout</Text>
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>App 主题色跟随 Kitty</Text>
+            <View style={styles.segmentedRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onToggleAppThemeSync(true);
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  appThemeSync && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+                ]}
+              >
+                <Ionicons
+                  name="color-palette-outline"
+                  size={15}
+                  color={appThemeSync ? palette.accent : palette.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    { color: appThemeSync ? palette.accent : palette.textMuted },
+                  ]}
+                >
+                  开启 (默认)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onToggleAppThemeSync(false);
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  !appThemeSync && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+                ]}
+              >
+                <Ionicons
+                  name="moon-outline"
+                  size={15}
+                  color={!appThemeSync ? palette.accent : palette.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    { color: !appThemeSync ? palette.accent : palette.textMuted },
+                  ]}
+                >
+                  关闭
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.swatchRow}>
+              <View style={styles.swatchDots}>
+                {[
+                  { key: 'bg', color: previewPalette.bg },
+                  { key: 'surface', color: previewPalette.surface },
+                  { key: 'accent', color: previewPalette.accent },
+                  { key: 'success', color: previewPalette.success },
+                  { key: 'warning', color: previewPalette.warning },
+                  { key: 'danger', color: previewPalette.danger },
+                ].map((s) => (
+                  <View
+                    key={s.key}
+                    style={[
+                      styles.swatchDot,
+                      { backgroundColor: s.color, borderColor: palette.border },
+                    ]}
+                  />
+                ))}
+              </View>
+              <Text style={[styles.swatchHint, { color: palette.textMuted }]} numberOfLines={1}>
+                {kittyColors
+                  ? `${previewPalette.isDark ? 'Dark' : 'Light'} · ${previewPalette.bg} / ${previewPalette.accent}`
+                  : '等待同步桌面 Kitty 配色'}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.prefGroup}>
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>Home Layout</Text>
             <View style={styles.segmentedRow}>
               <TouchableOpacity
                 onPress={() => {
@@ -470,18 +588,19 @@ export function SettingsScreen({
                 }}
                 style={[
                   styles.segmentedBtn,
-                  homeLayout === 'tabs' && styles.segmentedBtnActive,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  homeLayout === 'tabs' && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
                 ]}
               >
                 <Ionicons
                   name="browsers-outline"
                   size={15}
-                  color={homeLayout === 'tabs' ? '#79c0ff' : '#8b949e'}
+                  color={homeLayout === 'tabs' ? palette.accent : palette.textMuted}
                 />
                 <Text
                   style={[
                     styles.segmentedText,
-                    homeLayout === 'tabs' && styles.segmentedTextActive,
+                    { color: homeLayout === 'tabs' ? palette.accent : palette.textMuted },
                   ]}
                 >
                   窗口标签页 (默认)
@@ -496,18 +615,19 @@ export function SettingsScreen({
                 }}
                 style={[
                   styles.segmentedBtn,
-                  homeLayout === 'classic' && styles.segmentedBtnActive,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  homeLayout === 'classic' && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
                 ]}
               >
                 <Ionicons
                   name="albums-outline"
                   size={15}
-                  color={homeLayout === 'classic' ? '#79c0ff' : '#8b949e'}
+                  color={homeLayout === 'classic' ? palette.accent : palette.textMuted}
                 />
                 <Text
                   style={[
                     styles.segmentedText,
-                    homeLayout === 'classic' && styles.segmentedTextActive,
+                    { color: homeLayout === 'classic' ? palette.accent : palette.textMuted },
                   ]}
                 >
                   经典分组列表
@@ -517,7 +637,7 @@ export function SettingsScreen({
           </View>
 
           <View style={styles.prefGroup}>
-            <Text style={styles.prefLabel}>Kitty Tab 显示样式</Text>
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>Kitty Tab 显示样式</Text>
             <View style={styles.segmentedRow}>
               <TouchableOpacity
                 onPress={() => {
@@ -528,18 +648,19 @@ export function SettingsScreen({
                 }}
                 style={[
                   styles.segmentedBtn,
-                  displayMode === 'list' && styles.segmentedBtnActive,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  displayMode === 'list' && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
                 ]}
               >
                 <Ionicons
                   name="list-outline"
                   size={15}
-                  color={displayMode === 'list' ? '#79c0ff' : '#8b949e'}
+                  color={displayMode === 'list' ? palette.accent : palette.textMuted}
                 />
                 <Text
                   style={[
                     styles.segmentedText,
-                    displayMode === 'list' && styles.segmentedTextActive,
+                    { color: displayMode === 'list' ? palette.accent : palette.textMuted },
                   ]}
                 >
                   列表 (List)
@@ -554,18 +675,19 @@ export function SettingsScreen({
                 }}
                 style={[
                   styles.segmentedBtn,
-                  displayMode === 'grid' && styles.segmentedBtnActive,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  displayMode === 'grid' && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
                 ]}
               >
                 <Ionicons
                   name="grid-outline"
                   size={15}
-                  color={displayMode === 'grid' ? '#79c0ff' : '#8b949e'}
+                  color={displayMode === 'grid' ? palette.accent : palette.textMuted}
                 />
                 <Text
                   style={[
                     styles.segmentedText,
-                    displayMode === 'grid' && styles.segmentedTextActive,
+                    { color: displayMode === 'grid' ? palette.accent : palette.textMuted },
                   ]}
                 >
                   网格 (Grid)
@@ -576,134 +698,190 @@ export function SettingsScreen({
         </View>
 
         {initialActive && (
-          <View style={styles.diagCard}>
+          <View
+            style={[
+              styles.diagCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
             <View style={styles.sectionHeaderRow}>
               <View style={styles.diagTitleRow}>
-                <Ionicons name="pulse-outline" size={16} color="#3fb950" />
-                <Text style={styles.diagTitle}>Server Diagnostics</Text>
-                <Text style={styles.diagSubtitle} numberOfLines={1}>
+                <Ionicons name="pulse-outline" size={16} color={palette.success} />
+                <Text style={[styles.diagTitle, { color: palette.text }]}>Server Diagnostics</Text>
+                <Text style={[styles.diagSubtitle, { color: palette.textMuted }]} numberOfLines={1}>
                   · {initialActive.name}
                 </Text>
               </View>
               <TouchableOpacity
                 onPress={loadMetrics}
                 disabled={metricsLoading}
-                style={styles.diagRefreshBtn}
+                style={[
+                  styles.diagRefreshBtn,
+                  { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
+                ]}
                 accessibilityLabel="Refresh server diagnostics"
               >
                 {metricsLoading ? (
-                  <ActivityIndicator size="small" color="#79c0ff" />
+                  <ActivityIndicator size="small" color={palette.accent} />
                 ) : (
-                  <Ionicons name="refresh" size={16} color="#79c0ff" />
+                  <Ionicons name="refresh" size={16} color={palette.accent} />
                 )}
               </TouchableOpacity>
             </View>
 
             {metricsError && (
-              <View style={styles.diagErrorBox}>
-                <Ionicons name="alert-circle-outline" size={15} color="#ff7b72" />
-                <Text style={styles.diagErrorText}>{metricsError}</Text>
+              <View
+                style={[
+                  styles.diagErrorBox,
+                  { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
+                ]}
+              >
+                <Ionicons name="alert-circle-outline" size={15} color={palette.danger} />
+                <Text style={[styles.diagErrorText, { color: palette.danger }]}>{metricsError}</Text>
               </View>
             )}
 
             {metrics ? (
               <View style={styles.diagGrid}>
-                <View style={styles.diagStat}>
-                  <Text style={styles.diagStatLabel}>Version</Text>
-                  <Text style={styles.diagStatValue}>v{metrics.version}</Text>
+                <View
+                  style={[
+                    styles.diagStat,
+                    { backgroundColor: palette.bg, borderColor: palette.border },
+                  ]}
+                >
+                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>Version</Text>
+                  <Text style={[styles.diagStatValue, { color: palette.text }]}>v{metrics.version}</Text>
                 </View>
-                <View style={styles.diagStat}>
-                  <Text style={styles.diagStatLabel}>Uptime</Text>
-                  <Text style={styles.diagStatValue}>
+                <View
+                  style={[
+                    styles.diagStat,
+                    { backgroundColor: palette.bg, borderColor: palette.border },
+                  ]}
+                >
+                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>Uptime</Text>
+                  <Text style={[styles.diagStatValue, { color: palette.text }]}>
                     {formatUptime(metrics.uptime_sec)}
                   </Text>
                 </View>
-                <View style={styles.diagStat}>
-                  <Text style={styles.diagStatLabel}>Active WS</Text>
-                  <Text style={styles.diagStatValue}>{metrics.active_ws_clients}</Text>
+                <View
+                  style={[
+                    styles.diagStat,
+                    { backgroundColor: palette.bg, borderColor: palette.border },
+                  ]}
+                >
+                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>Active WS</Text>
+                  <Text style={[styles.diagStatValue, { color: palette.text }]}>{metrics.active_ws_clients}</Text>
                 </View>
-                <View style={styles.diagStat}>
-                  <Text style={styles.diagStatLabel}>Kitty Sockets</Text>
-                  <Text style={styles.diagStatValue}>{metrics.discovered_sockets}</Text>
+                <View
+                  style={[
+                    styles.diagStat,
+                    { backgroundColor: palette.bg, borderColor: palette.border },
+                  ]}
+                >
+                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>Kitty Sockets</Text>
+                  <Text style={[styles.diagStatValue, { color: palette.text }]}>{metrics.discovered_sockets}</Text>
                 </View>
               </View>
             ) : metricsLoading ? (
-              <Text style={styles.diagLoadingText}>正在加载服务器指标...</Text>
+              <Text style={[styles.diagLoadingText, { color: palette.textMuted }]}>正在加载服务器指标...</Text>
             ) : null}
           </View>
         )}
 
-        <View style={styles.formCard}>
+        <View
+          style={[
+            styles.formCard,
+            { backgroundColor: palette.surface, borderColor: palette.border },
+          ]}
+        >
           <View style={styles.sectionHeaderRow}>
-            <Text style={styles.formTitle}>
+            <Text style={[styles.formTitle, { color: palette.text }]}>
               {editingId ? '编辑服务器' : '新增服务器'}
             </Text>
             {editingId && profiles.length > 0 && (
               <TouchableOpacity onPress={startNewProfile}>
-                <Text style={styles.resetFormText}>切换为新增</Text>
+                <Text style={[styles.resetFormText, { color: palette.accent }]}>切换为新增</Text>
               </TouchableOpacity>
             )}
           </View>
 
-          <TouchableOpacity onPress={handleOpenScanner} style={styles.qrBtn}>
-            <Ionicons name="qr-code-outline" size={20} color="#79c0ff" />
-            <Text style={styles.qrBtnText}>扫描 kitty-bridge 配对二维码</Text>
+          <TouchableOpacity
+            onPress={handleOpenScanner}
+            style={[
+              styles.qrBtn,
+              { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+            ]}
+          >
+            <Ionicons name="qr-code-outline" size={20} color={palette.accent} />
+            <Text style={[styles.qrBtnText, { color: palette.accent }]}>扫描 kitty-bridge 配对二维码</Text>
           </TouchableOpacity>
 
           <View style={styles.field}>
-            <Text style={styles.label}>名称</Text>
+            <Text style={[styles.label, { color: palette.text }]}>名称</Text>
             <TextInput
               value={name}
               onChangeText={setName}
               placeholder="例如：Work Mac / Home Linux"
-              placeholderTextColor="#6e7681"
+              placeholderTextColor={palette.textMuted}
               autoCorrect={false}
-              style={styles.input}
+              style={[
+                styles.input,
+                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+              ]}
             />
           </View>
 
           <View style={styles.field}>
-            <Text style={styles.label}>Remote URL (外网隧道地址)</Text>
+            <Text style={[styles.label, { color: palette.text }]}>Remote URL (外网隧道地址)</Text>
             <TextInput
               value={remoteUrl}
               onChangeText={setRemoteUrl}
               placeholder="https://kitty.example.com"
-              placeholderTextColor="#6e7681"
+              placeholderTextColor={palette.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="url"
-              style={styles.input}
+              style={[
+                styles.input,
+                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+              ]}
             />
           </View>
 
           <View style={styles.field}>
-            <Text style={styles.label}>LAN URL (局域网地址，可选)</Text>
+            <Text style={[styles.label, { color: palette.text }]}>LAN URL (局域网地址，可选)</Text>
             <TextInput
               value={localUrl}
               onChangeText={setLocalUrl}
               placeholder="http://192.168.1.10:8787"
-              placeholderTextColor="#6e7681"
+              placeholderTextColor={palette.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
               keyboardType="url"
-              style={styles.input}
+              style={[
+                styles.input,
+                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+              ]}
             />
-            <Text style={styles.hint}>
+            <Text style={[styles.hint, { color: palette.textMuted }]}>
               两者至少填写一项；同时配置时在局域网内自动直连，切换 4G/5G 时自动回落外网隧道
             </Text>
           </View>
 
           <View style={styles.field}>
-            <Text style={styles.label}>Auth Token</Text>
+            <Text style={[styles.label, { color: palette.text }]}>Auth Token</Text>
             <TextInput
               value={token}
               onChangeText={setToken}
               placeholder="粘贴 kitty-bridge 启动时输出的 token"
-              placeholderTextColor="#6e7681"
+              placeholderTextColor={palette.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
               secureTextEntry
-              style={styles.input}
+              style={[
+                styles.input,
+                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+              ]}
             />
           </View>
 
@@ -711,10 +889,12 @@ export function SettingsScreen({
             <View
               style={[
                 styles.statusBox,
-                statusMsg.ok ? styles.statusOk : styles.statusErr,
+                statusMsg.ok
+                  ? { backgroundColor: `${palette.success}22`, borderColor: palette.success }
+                  : { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
               ]}
             >
-              <Text style={statusMsg.ok ? styles.statusTextOk : styles.statusTextErr}>
+              <Text style={statusMsg.ok ? { color: palette.success, fontSize: 13 } : { color: palette.danger, fontSize: 13 }}>
                 {statusMsg.text}
               </Text>
             </View>
@@ -723,12 +903,16 @@ export function SettingsScreen({
           <TouchableOpacity
             onPress={handleTestAndSave}
             disabled={testing}
-            style={[styles.saveBtn, testing && { opacity: 0.6 }]}
+            style={[
+              styles.saveBtn,
+              { backgroundColor: palette.accent },
+              testing && { opacity: 0.6 },
+            ]}
           >
             {testing ? (
-              <ActivityIndicator color="#ffffff" />
+              <ActivityIndicator color={palette.accentText} />
             ) : (
-              <Text style={styles.saveBtnText}>
+              <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
                 {editingId ? '测试并更新' : '测试并添加'}
               </Text>
             )}
@@ -941,6 +1125,30 @@ const styles = StyleSheet.create({
   },
   segmentedTextActive: {
     color: '#79c0ff',
+  },
+  swatchRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    paddingTop: 2,
+  },
+  swatchDots: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  swatchDot: {
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    borderWidth: 1,
+  },
+  swatchHint: {
+    fontSize: 11,
+    flex: 1,
+    textAlign: 'right',
+    fontVariant: ['tabular-nums'],
   },
   diagCard: {
     gap: 12,

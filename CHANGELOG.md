@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-10
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **App-Wide Kitty Theme Endpoint (`GET /api/theme`) & Extended Color Parsing**: Authenticated endpoint that discovers live Kitty instances, selects the focused/active window (falling back to the first open window), and returns its live theme colors (`{colors, socket, window_id}`, or `{colors: null}` when no window is open) via `get-colors`. Extended `ParseKittyColors` to also extract `active_tab_background`, `active_tab_foreground`, and `active_border_color`, plus server version bump to `0.9.0`.
+
+#### Mobile App (`mobile/`)
+- **App-Wide Dynamic Kitty Theme Sync**: Automatically derives a complete dark or light UI palette (`bg`, `surface`, `surfaceElevated`, `border`, `text`, `textMuted`, `accent`, contrast-checked `accentText`, `success`, `warning`, `danger`, and adaptive light/dark `StatusBar`) from desktop Kitty colors via `GET /api/theme` (and live terminal color updates) across Sessions, Terminal, Settings, `ShortcutBar`, and `PromptInputBar`, with local color caching for instant, zero-flash startup.
+- **Settings Theme Sync Toggle & Live Swatch Preview**: Added an **App 主题色跟随 Kitty** toggle (ON by default) in Settings alongside a live color swatch preview of the active synced Kitty palette.
+
 ## [0.8.0] - 2026-12-10
 
 ### Added

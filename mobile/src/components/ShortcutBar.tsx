@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { useAppTheme } from '../lib/appTheme';
 
 interface ShortcutItem {
   label: string;
@@ -44,6 +45,7 @@ interface ShortcutBarProps {
 }
 
 export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
+  const palette = useAppTheme();
   const [expanded, setExpanded] = useState(false);
 
   const handlePress = (item: ShortcutItem) => {
@@ -67,15 +69,23 @@ export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
       onPress={() => handlePress(item)}
       style={[
         styles.chip,
-        item.accent === 'primary' && styles.chipPrimary,
-        item.accent === 'danger' && styles.chipDanger,
+        { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+        item.accent === 'primary' && {
+          backgroundColor: `${palette.accent}22`,
+          borderColor: palette.accent,
+        },
+        item.accent === 'danger' && {
+          backgroundColor: `${palette.danger}22`,
+          borderColor: palette.danger,
+        },
       ]}
     >
       <Text
         style={[
           styles.chipText,
-          item.accent === 'primary' && styles.chipTextPrimary,
-          item.accent === 'danger' && styles.chipTextDanger,
+          { color: palette.text },
+          item.accent === 'primary' && { color: palette.accent },
+          item.accent === 'danger' && { color: palette.danger },
         ]}
       >
         {item.label}
@@ -84,7 +94,7 @@ export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
   );
 
   return (
-    <View style={styles.wrapper}>
+    <View style={[styles.wrapper, { backgroundColor: palette.surface, borderTopColor: palette.border }]}>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -95,22 +105,27 @@ export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
         <TouchableOpacity
           activeOpacity={0.7}
           onPress={handleToggleMore}
-          style={[styles.chip, styles.moreChip, expanded && styles.moreChipActive]}
+          style={[
+            styles.chip,
+            styles.moreChip,
+            { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+            expanded && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+          ]}
           accessibilityLabel={expanded ? 'Hide extra shortcuts' : 'Show more shortcuts'}
         >
-          <Text style={[styles.chipText, expanded && styles.moreChipTextActive]}>
+          <Text style={[styles.chipText, { color: expanded ? palette.accent : palette.text }]}>
             More
           </Text>
           <Ionicons
             name={expanded ? 'chevron-up' : 'chevron-down'}
             size={13}
-            color={expanded ? '#79c0ff' : '#8b949e'}
+            color={expanded ? palette.accent : palette.textMuted}
           />
         </TouchableOpacity>
       </ScrollView>
 
       {expanded && (
-        <View style={styles.extraRow}>
+        <View style={[styles.extraRow, { backgroundColor: palette.bg, borderTopColor: palette.border }]}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}

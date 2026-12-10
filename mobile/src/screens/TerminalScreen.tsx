@@ -18,6 +18,7 @@ import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { Ionicons } from '@expo/vector-icons';
 import { buildWindowWsUrl, formatCwd, isLanUrl, resolveBestEndpoint } from '../lib/api';
+import { useAppTheme } from '../lib/appTheme';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
   loadKeepAwake,
@@ -79,6 +80,7 @@ interface TerminalScreenProps {
   activeRoute?: RouteType | null;
   onRouteResolved?: (url: string, route: RouteType) => void;
   selected: SelectedWindow;
+  onKittyColorsUpdate?: (colors: TerminalThemeColors) => void;
   onBack: () => void;
   onSelectWindow?: (next: SelectedWindow) => void;
 }
@@ -88,9 +90,11 @@ export function TerminalScreen({
   activeRoute,
   onRouteResolved,
   selected,
+  onKittyColorsUpdate,
   onBack,
   onSelectWindow,
 }: TerminalScreenProps) {
+  const palette = useAppTheme();
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height;
 
@@ -105,6 +109,8 @@ export function TerminalScreen({
   configRef.current = config;
   const onRouteResolvedRef = useRef(onRouteResolved);
   onRouteResolvedRef.current = onRouteResolved;
+  const onKittyColorsUpdateRef = useRef(onKittyColorsUpdate);
+  onKittyColorsUpdateRef.current = onKittyColorsUpdate;
   const activeUrlRef = useRef(config.url);
   activeUrlRef.current = config.url;
 
@@ -296,7 +302,10 @@ export function TerminalScreen({
             }
             if (msg.title) setTitle(msg.title);
             if (msg.cwd) setCwd(msg.cwd);
-            if (msg.colors) setKittyColors(msg.colors);
+            if (msg.colors) {
+              setKittyColors(msg.colors);
+              onKittyColorsUpdateRef.current?.(msg.colors);
+            }
             if (msg.status) {
               const prevStatus = prevStatusRef.current;
               if (connectedRef.current && prevStatus === 'running' && msg.status === 'idle') {
@@ -598,24 +607,30 @@ export function TerminalScreen({
   const rootBackgroundColor =
     theme === 'kitty-sync' && kittyColors?.background
       ? kittyColors.background
-      : undefined;
+      : palette.bg;
 
   return (
     <KeyboardAvoidingView
       style={[
         styles.container,
-        rootBackgroundColor ? { backgroundColor: rootBackgroundColor } : null,
+        { backgroundColor: rootBackgroundColor },
       ]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={Platform.OS === 'ios' ? 48 : 0}
     >
-      <View style={[styles.header, isLandscape && styles.headerLandscape]}>
+      <View
+        style={[
+          styles.header,
+          { backgroundColor: palette.surface, borderBottomColor: palette.border },
+          isLandscape && styles.headerLandscape,
+        ]}
+      >
         <View style={styles.headerTopRow}>
           <TouchableOpacity
             onPress={onBack}
             style={[styles.backBtn, isLandscape && styles.backBtnLandscape]}
           >
-            <Ionicons name="chevron-back" size={22} color="#e6edf3" />
+            <Ionicons name="chevron-back" size={22} color={palette.text} />
           </TouchableOpacity>
 
           <TouchableOpacity
@@ -629,60 +644,62 @@ export function TerminalScreen({
                 style={[
                   styles.statusPill,
                   !connected
-                    ? styles.pillOffline
+                    ? { backgroundColor: `${palette.danger}22`, borderColor: `${palette.danger}55` }
                     : status === 'running'
-                      ? styles.pillLive
-                      : styles.pillIdle,
+                      ? { backgroundColor: `${palette.success}26`, borderColor: `${palette.success}55` }
+                      : { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
                 ]}
               >
                 <View
                   style={[
                     styles.dot,
                     !connected
-                      ? styles.dotDisconnected
+                      ? { backgroundColor: palette.danger }
                       : status === 'running'
-                        ? styles.dotRunning
-                        : styles.dotIdle,
+                        ? { backgroundColor: palette.success }
+                        : { backgroundColor: palette.textMuted },
                   ]}
                 />
                 <Text
                   style={[
                     styles.statusPillText,
                     !connected
-                      ? styles.pillTextOffline
+                      ? { color: palette.danger }
                       : status === 'running'
-                        ? styles.pillTextLive
-                        : styles.pillTextIdle,
+                        ? { color: palette.success }
+                        : { color: palette.textMuted },
                   ]}
                 >
                   {statusLabel}
                 </Text>
               </View>
-              <Text style={styles.title} numberOfLines={1}>
+              <Text style={[styles.title, { color: palette.text }]} numberOfLines={1}>
                 {title || `Window #${activeSelected.window.id}`}
               </Text>
-              <Ionicons name="pencil-outline" size={12} color="#6e7681" />
+              <Ionicons name="pencil-outline" size={12} color={palette.textMuted} />
             </View>
             {!isLandscape && (
               <View style={styles.subtitleRow}>
                 <View
                   style={[
                     styles.routeBadge,
-                    currentRoute === 'lan' ? styles.routeBadgeLan : styles.routeBadgeRemote,
+                    currentRoute === 'lan'
+                      ? { backgroundColor: `${palette.success}26`, borderColor: `${palette.success}55` }
+                      : { backgroundColor: `${palette.accent}26`, borderColor: `${palette.accent}55` },
                   ]}
                 >
                   <Text
                     style={[
                       styles.routeBadgeText,
                       currentRoute === 'lan'
-                        ? styles.routeBadgeTextLan
-                        : styles.routeBadgeTextRemote,
+                        ? { color: palette.success }
+                        : { color: palette.accent },
                     ]}
                   >
                     {currentRoute === 'lan' ? 'LAN' : 'REMOTE'}
                   </Text>
                 </View>
-                <Text style={styles.subtitle} numberOfLines={1}>
+                <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
                   {formatCwd(cwd)} · {cols}×{rows}
                 </Text>
               </View>
@@ -692,38 +709,41 @@ export function TerminalScreen({
           <View style={styles.controls}>
             <TouchableOpacity
               onPress={() => setSwitcherOpen(true)}
-              style={styles.ctrlBtn}
+              style={[styles.ctrlBtn, { backgroundColor: palette.surfaceElevated }]}
               accessibilityLabel="Switch session"
             >
-              <Ionicons name="layers-outline" size={15} color="#c9d1d9" />
+              <Ionicons name="layers-outline" size={15} color={palette.text} />
             </TouchableOpacity>
             <TouchableOpacity
               onPress={handleCycleTheme}
-              style={styles.ctrlBtn}
+              style={[styles.ctrlBtn, { backgroundColor: palette.surfaceElevated }]}
               accessibilityLabel={`Switch terminal theme (${theme})`}
             >
-              <Ionicons name="color-palette-outline" size={15} color="#c9d1d9" />
+              <Ionicons name="color-palette-outline" size={15} color={palette.text} />
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => updateFontSize((s) => s - 1)}
-              style={styles.ctrlBtn}
+              style={[styles.ctrlBtn, { backgroundColor: palette.surfaceElevated }]}
               accessibilityLabel="Decrease font size"
             >
-              <Text style={styles.ctrlText}>A-</Text>
+              <Text style={[styles.ctrlText, { color: palette.text }]}>A-</Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={handleCycleFontSizePreset}
-              style={styles.fontSizeBadge}
+              style={[
+                styles.fontSizeBadge,
+                { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}66` },
+              ]}
               accessibilityLabel={`Cycle font size preset, current ${fontSize}`}
             >
-              <Text style={styles.fontSizeBadgeText}>{fontSize}</Text>
+              <Text style={[styles.fontSizeBadgeText, { color: palette.accent }]}>{fontSize}</Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={() => updateFontSize((s) => s + 1)}
-              style={styles.ctrlBtn}
+              style={[styles.ctrlBtn, { backgroundColor: palette.surfaceElevated }]}
               accessibilityLabel="Increase font size"
             >
-              <Text style={styles.ctrlText}>A+</Text>
+              <Text style={[styles.ctrlText, { color: palette.text }]}>A+</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -736,32 +756,42 @@ export function TerminalScreen({
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={() => setTemplatesOpen(true)}
-            style={styles.toolBtn}
+            style={[
+              styles.toolBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+            ]}
           >
-            <Ionicons name="flash-outline" size={14} color="#c9d1d9" />
-            <Text style={styles.toolBtnText}>Templates</Text>
+            <Ionicons name="flash-outline" size={14} color={palette.text} />
+            <Text style={[styles.toolBtnText, { color: palette.text }]}>Templates</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={() => setHistoryOpen(true)}
-            style={styles.toolBtn}
+            style={[
+              styles.toolBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+            ]}
           >
-            <Ionicons name="list-outline" size={14} color="#c9d1d9" />
-            <Text style={styles.toolBtnText}>History</Text>
+            <Ionicons name="list-outline" size={14} color={palette.text} />
+            <Text style={[styles.toolBtnText, { color: palette.text }]}>History</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={() => setReaderMode((v) => !v)}
-            style={[styles.toolBtn, readerMode && styles.toolBtnActive]}
+            style={[
+              styles.toolBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              readerMode && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+            ]}
           >
             <Ionicons
               name="document-text-outline"
               size={14}
-              color={readerMode ? '#79c0ff' : '#c9d1d9'}
+              color={readerMode ? palette.accent : palette.text}
             />
-            <Text style={[styles.toolBtnText, readerMode && styles.toolBtnTextActive]}>
+            <Text style={[styles.toolBtnText, { color: readerMode ? palette.accent : palette.text }]}>
               Reader
             </Text>
           </TouchableOpacity>
@@ -769,14 +799,18 @@ export function TerminalScreen({
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={toggleScrollback}
-            style={[styles.toolBtn, scrollbackMode && styles.toolBtnActive]}
+            style={[
+              styles.toolBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              scrollbackMode && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+            ]}
           >
             <Ionicons
               name="time-outline"
               size={14}
-              color={scrollbackMode ? '#79c0ff' : '#c9d1d9'}
+              color={scrollbackMode ? palette.accent : palette.text}
             />
-            <Text style={[styles.toolBtnText, scrollbackMode && styles.toolBtnTextActive]}>
+            <Text style={[styles.toolBtnText, { color: scrollbackMode ? palette.accent : palette.text }]}>
               Scrollback
             </Text>
           </TouchableOpacity>
@@ -784,7 +818,11 @@ export function TerminalScreen({
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleScrollControls}
-            style={[styles.toolIconBtn, scrollControlsOpen && styles.toolBtnActive]}
+            style={[
+              styles.toolIconBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              scrollControlsOpen && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+            ]}
             accessibilityLabel={
               scrollControlsOpen ? 'Hide desktop scroll controls' : 'Show desktop scroll controls'
             }
@@ -792,38 +830,51 @@ export function TerminalScreen({
             <Ionicons
               name="swap-vertical-outline"
               size={14}
-              color={scrollControlsOpen ? '#79c0ff' : '#c9d1d9'}
+              color={scrollControlsOpen ? palette.accent : palette.text}
             />
           </TouchableOpacity>
 
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleKeepAwake}
-            style={[styles.toolIconBtn, keepAwake && styles.keepAwakeBtnActive]}
+            style={[
+              styles.toolIconBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              keepAwake && { backgroundColor: `${palette.warning}22`, borderColor: `${palette.warning}66` },
+            ]}
             accessibilityLabel={keepAwake ? 'Disable keep screen awake' : 'Keep screen awake'}
           >
             <Ionicons
               name={keepAwake ? 'bulb' : 'bulb-outline'}
               size={14}
-              color={keepAwake ? '#d29922' : '#c9d1d9'}
+              color={keepAwake ? palette.warning : palette.text}
             />
           </TouchableOpacity>
         </ScrollView>
       </View>
 
       {(!connected || errorMsg) && (
-        <View style={styles.errorBar}>
-          <Text style={styles.errorText} numberOfLines={2}>
+        <View
+          style={[
+            styles.errorBar,
+            { backgroundColor: `${palette.danger}22`, borderBottomColor: `${palette.danger}55` },
+          ]}
+        >
+          <Text style={[styles.errorText, { color: palette.danger }]} numberOfLines={2}>
             {errorMsg || (reconnecting ? '正在重新连接...' : '连接已断开')}
           </Text>
           {!connected && (
             <TouchableOpacity
               onPress={handleManualReconnect}
               disabled={reconnecting}
-              style={[styles.reconnectBtn, reconnecting && styles.reconnectBtnDisabled]}
+              style={[
+                styles.reconnectBtn,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                reconnecting && styles.reconnectBtnDisabled,
+              ]}
             >
-              <Ionicons name="refresh" size={13} color="#e6edf3" />
-              <Text style={styles.reconnectBtnText}>
+              <Ionicons name="refresh" size={13} color={palette.text} />
+              <Text style={[styles.reconnectBtnText, { color: palette.text }]}>
                 {reconnecting ? '重连中' : '重连'}
               </Text>
             </TouchableOpacity>
@@ -832,10 +883,15 @@ export function TerminalScreen({
       )}
 
       {agentFinishedBanner && (
-        <View style={styles.idleAlertBanner}>
+        <View
+          style={[
+            styles.idleAlertBanner,
+            { backgroundColor: `${palette.success}26`, borderBottomColor: `${palette.success}55` },
+          ]}
+        >
           <View style={styles.idleAlertLeft}>
-            <Ionicons name="checkmark-circle" size={16} color="#3fb950" />
-            <Text style={styles.idleAlertText}>
+            <Ionicons name="checkmark-circle" size={16} color={palette.success} />
+            <Text style={[styles.idleAlertText, { color: palette.success }]}>
               Agent finished — waiting for input
             </Text>
           </View>
@@ -845,14 +901,17 @@ export function TerminalScreen({
             style={styles.idleAlertDismiss}
             accessibilityLabel="Dismiss notification"
           >
-            <Ionicons name="close" size={15} color="#8b949e" />
+            <Ionicons name="close" size={15} color={palette.textMuted} />
           </TouchableOpacity>
         </View>
       )}
 
       {scrollbackMode && (
-        <TouchableOpacity onPress={toggleScrollback} style={styles.scrollbackBanner}>
-          <Text style={styles.scrollbackText}>
+        <TouchableOpacity
+          onPress={toggleScrollback}
+          style={[styles.scrollbackBanner, { backgroundColor: `${palette.accent}33` }]}
+        >
+          <Text style={[styles.scrollbackText, { color: palette.accent }]}>
             正在查看历史滚屏（点击切回实时画面）
           </Text>
         </TouchableOpacity>
@@ -878,7 +937,12 @@ export function TerminalScreen({
       )}
 
       {showApprovalStrip && (
-        <View style={styles.approvalStrip}>
+        <View
+          style={[
+            styles.approvalStrip,
+            { backgroundColor: palette.surface, borderTopColor: `${palette.warning}66` },
+          ]}
+        >
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -889,91 +953,127 @@ export function TerminalScreen({
             <TouchableOpacity
               activeOpacity={0.75}
               onPress={() => handleApprovalAction('yes')}
-              style={[styles.approvalBtn, styles.approvalBtnYes]}
+              style={[
+                styles.approvalBtn,
+                { backgroundColor: `${palette.success}33`, borderColor: palette.success },
+              ]}
               accessibilityLabel="Send yes and Enter"
             >
-              <Text style={[styles.approvalBtnText, styles.approvalBtnTextYes]}>
+              <Text style={[styles.approvalBtnText, { color: palette.success }]}>
                 ✓ Yes
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
               activeOpacity={0.75}
               onPress={() => handleApprovalAction('no')}
-              style={[styles.approvalBtn, styles.approvalBtnNo]}
+              style={[
+                styles.approvalBtn,
+                { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
+              ]}
               accessibilityLabel="Send no and Enter"
             >
-              <Text style={[styles.approvalBtnText, styles.approvalBtnTextNo]}>
+              <Text style={[styles.approvalBtnText, { color: palette.danger }]}>
                 ✗ No
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
               activeOpacity={0.75}
               onPress={() => handleApprovalAction('enter')}
-              style={[styles.approvalBtn, styles.approvalBtnPrimary]}
+              style={[
+                styles.approvalBtn,
+                { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+              ]}
               accessibilityLabel="Send Enter"
             >
-              <Text style={[styles.approvalBtnText, styles.approvalBtnTextPrimary]}>
+              <Text style={[styles.approvalBtnText, { color: palette.accent }]}>
                 ↵ Enter
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
               activeOpacity={0.75}
               onPress={() => handleApprovalAction('escape')}
-              style={styles.approvalBtn}
+              style={[
+                styles.approvalBtn,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              ]}
               accessibilityLabel="Send Escape"
             >
-              <Text style={styles.approvalBtnText}>Esc</Text>
+              <Text style={[styles.approvalBtnText, { color: palette.text }]}>Esc</Text>
             </TouchableOpacity>
           </ScrollView>
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleDismissApproval}
             hitSlop={8}
-            style={styles.approvalDismissBtn}
+            style={[
+              styles.approvalDismissBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+            ]}
             accessibilityLabel="Dismiss quick approval bar"
           >
-            <Ionicons name="close" size={15} color="#8b949e" />
+            <Ionicons name="close" size={15} color={palette.textMuted} />
           </TouchableOpacity>
         </View>
       )}
 
       {scrollControlsOpen && (
-        <View style={styles.scrollControlsBar}>
+        <View
+          style={[
+            styles.scrollControlsBar,
+            { backgroundColor: palette.surface, borderTopColor: palette.border },
+          ]}
+        >
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={() => void handleDesktopScroll('home')}
             disabled={!connected}
-            style={[styles.scrollCtrlBtn, !connected && styles.scrollCtrlBtnDisabled]}
+            style={[
+              styles.scrollCtrlBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              !connected && styles.scrollCtrlBtnDisabled,
+            ]}
             accessibilityLabel="Scroll desktop window to top"
           >
-            <Text style={styles.scrollCtrlBtnText}>⤒ Top</Text>
+            <Text style={[styles.scrollCtrlBtnText, { color: palette.text }]}>⤒ Top</Text>
           </TouchableOpacity>
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={() => void handleDesktopScroll('page_up')}
             disabled={!connected}
-            style={[styles.scrollCtrlBtn, !connected && styles.scrollCtrlBtnDisabled]}
+            style={[
+              styles.scrollCtrlBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              !connected && styles.scrollCtrlBtnDisabled,
+            ]}
             accessibilityLabel="Scroll desktop window page up"
           >
-            <Text style={styles.scrollCtrlBtnText}>↑ PgUp</Text>
+            <Text style={[styles.scrollCtrlBtnText, { color: palette.text }]}>↑ PgUp</Text>
           </TouchableOpacity>
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={() => void handleDesktopScroll('page_down')}
             disabled={!connected}
-            style={[styles.scrollCtrlBtn, !connected && styles.scrollCtrlBtnDisabled]}
+            style={[
+              styles.scrollCtrlBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              !connected && styles.scrollCtrlBtnDisabled,
+            ]}
             accessibilityLabel="Scroll desktop window page down"
           >
-            <Text style={styles.scrollCtrlBtnText}>↓ PgDn</Text>
+            <Text style={[styles.scrollCtrlBtnText, { color: palette.text }]}>↓ PgDn</Text>
           </TouchableOpacity>
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={() => void handleDesktopScroll('end')}
             disabled={!connected}
-            style={[styles.scrollCtrlBtn, !connected && styles.scrollCtrlBtnDisabled]}
+            style={[
+              styles.scrollCtrlBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              !connected && styles.scrollCtrlBtnDisabled,
+            ]}
             accessibilityLabel="Scroll desktop window to bottom"
           >
-            <Text style={styles.scrollCtrlBtnText}>⤓ Bottom</Text>
+            <Text style={[styles.scrollCtrlBtnText, { color: palette.text }]}>⤓ Bottom</Text>
           </TouchableOpacity>
         </View>
       )}
@@ -1023,41 +1123,55 @@ export function TerminalScreen({
             style={styles.modalBackdrop}
             onPress={() => !renaming && setRenameOpen(false)}
           />
-          <View style={styles.renameCard}>
-            <Text style={styles.renameTitle}>Rename Window</Text>
+          <View
+            style={[
+              styles.renameCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.renameTitle, { color: palette.text }]}>Rename Window</Text>
             <TextInput
               value={renameValue}
               onChangeText={setRenameValue}
               placeholder="Enter window title..."
-              placeholderTextColor="#6e7681"
-              style={styles.renameInput}
+              placeholderTextColor={palette.textMuted}
+              style={[
+                styles.renameInput,
+                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+              ]}
               autoFocus
               returnKeyType="done"
               onSubmitEditing={handleSaveRename}
               maxLength={120}
               editable={!renaming}
             />
-            {renameError && <Text style={styles.renameError}>{renameError}</Text>}
+            {renameError && (
+              <Text style={[styles.renameError, { color: palette.danger }]}>{renameError}</Text>
+            )}
             <View style={styles.renameActions}>
               <TouchableOpacity
                 onPress={() => setRenameOpen(false)}
                 disabled={renaming}
-                style={styles.renameCancelBtn}
+                style={[
+                  styles.renameCancelBtn,
+                  { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                ]}
               >
-                <Text style={styles.renameCancelText}>Cancel</Text>
+                <Text style={[styles.renameCancelText, { color: palette.text }]}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={handleSaveRename}
                 disabled={!renameValue.trim() || renaming}
                 style={[
                   styles.renameSaveBtn,
+                  { backgroundColor: palette.accent },
                   (!renameValue.trim() || renaming) && styles.renameSaveBtnDisabled,
                 ]}
               >
                 {renaming ? (
-                  <ActivityIndicator size="small" color="#ffffff" />
+                  <ActivityIndicator size="small" color={palette.accentText} />
                 ) : (
-                  <Text style={styles.renameSaveText}>Save</Text>
+                  <Text style={[styles.renameSaveText, { color: palette.accentText }]}>Save</Text>
                 )}
               </TouchableOpacity>
             </View>

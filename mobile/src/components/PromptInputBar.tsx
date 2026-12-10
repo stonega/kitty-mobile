@@ -10,6 +10,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { useAppTheme } from '../lib/appTheme';
 
 const SLASH_COMMANDS = [
   '/compact',
@@ -36,6 +37,7 @@ export function PromptInputBar({
   onSendRawKey,
   disabled = false,
 }: PromptInputBarProps) {
+  const palette = useAppTheme();
   const [text, setText] = useState('');
   const [autoSubmit, setAutoSubmit] = useState(true);
   const [slashOpen, setSlashOpen] = useState(false);
@@ -177,9 +179,9 @@ export function PromptInputBar({
   };
 
   return (
-    <View style={styles.wrapper}>
+    <View style={[styles.wrapper, { backgroundColor: palette.surface, borderTopColor: palette.border }]}>
       {!rawMode && slashOpen && !disabled && (
-        <View style={styles.slashStrip}>
+        <View style={[styles.slashStrip, { backgroundColor: palette.bg, borderBottomColor: palette.border }]}>
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -194,7 +196,11 @@ export function PromptInputBar({
                   activeOpacity={0.75}
                   onPress={() => handleSelectSlashCommand(cmd)}
                   onLongPress={() => handleLongPressSlashCommand(cmd)}
-                  style={[styles.slashChip, isSelected && styles.slashChipSelected]}
+                  style={[
+                    styles.slashChip,
+                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                    isSelected && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+                  ]}
                   accessibilityLabel={
                     isSelected ? `Send ${cmd} now` : `Insert ${cmd}`
                   }
@@ -202,7 +208,7 @@ export function PromptInputBar({
                   <Text
                     style={[
                       styles.slashChipText,
-                      isSelected && styles.slashChipTextSelected,
+                      { color: isSelected ? palette.accent : palette.text },
                     ]}
                   >
                     {cmd}
@@ -215,28 +221,43 @@ export function PromptInputBar({
       )}
 
       {rawMode ? (
-        <View style={[styles.container, styles.rawContainer]}>
+        <View style={[styles.container, styles.rawContainer, { backgroundColor: palette.surface }]}>
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleRawMode}
             disabled={disabled}
             style={[
               styles.rawToggleChip,
-              styles.rawToggleChipActive,
+              { backgroundColor: `${palette.warning}22`, borderColor: palette.warning },
               disabled && styles.btnDisabled,
             ]}
             accessibilityLabel="Switch to chat prompt mode"
           >
-            <Text style={[styles.rawToggleText, styles.rawToggleTextActive]}>RAW</Text>
+            <Text style={[styles.rawToggleText, { color: palette.warning }]}>RAW</Text>
           </TouchableOpacity>
 
-          <View style={[styles.rawInputBox, disabled && styles.btnDisabled]}>
-            <View style={styles.rawBadge}>
-              <View style={styles.rawBadgeDot} />
-              <Text style={styles.rawBadgeText}>RAW</Text>
+          <View
+            style={[
+              styles.rawInputBox,
+              { backgroundColor: palette.bg, borderColor: `${palette.accent}88` },
+              disabled && styles.btnDisabled,
+            ]}
+          >
+            <View
+              style={[
+                styles.rawBadge,
+                { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}66` },
+              ]}
+            >
+              <View style={[styles.rawBadgeDot, { backgroundColor: palette.accent }]} />
+              <Text style={[styles.rawBadgeText, { color: palette.accent }]}>RAW</Text>
             </View>
             <View style={styles.rawInputInner}>
-              <Text style={styles.rawHintText} numberOfLines={1} pointerEvents="none">
+              <Text
+                style={[styles.rawHintText, { color: palette.textMuted }]}
+                numberOfLines={1}
+                pointerEvents="none"
+              >
                 Live keys (vim, fzf, TUI)...
               </Text>
               <TextInput
@@ -262,21 +283,26 @@ export function PromptInputBar({
             activeOpacity={0.75}
             onPress={handleRawSubmit}
             disabled={disabled}
-            style={[styles.rawEnterBtn, disabled && styles.sendBtnDisabled]}
+            style={[
+              styles.rawEnterBtn,
+              { backgroundColor: `${palette.warning}33`, borderColor: palette.warning },
+              disabled && styles.sendBtnDisabled,
+            ]}
             accessibilityLabel="Send Enter key"
           >
-            <Text style={styles.rawEnterBtnText}>↵</Text>
+            <Text style={[styles.rawEnterBtnText, { color: palette.warning }]}>↵</Text>
           </TouchableOpacity>
         </View>
       ) : (
-        <View style={styles.container}>
+        <View style={[styles.container, { backgroundColor: palette.surface }]}>
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleSlash}
             disabled={disabled}
             style={[
               styles.slashBtn,
-              slashOpen && !disabled && styles.modeBtnActive,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              slashOpen && !disabled && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
               disabled && styles.btnDisabled,
             ]}
             accessibilityLabel={slashOpen ? 'Close slash commands' : 'Open slash commands'}
@@ -284,7 +310,7 @@ export function PromptInputBar({
             <Text
               style={[
                 styles.slashBtnText,
-                slashOpen && !disabled && styles.modeTextActive,
+                { color: slashOpen && !disabled ? palette.accent : palette.textMuted },
               ]}
             >
               /
@@ -295,19 +321,27 @@ export function PromptInputBar({
             activeOpacity={0.75}
             onPress={handleToggleRawMode}
             disabled={disabled}
-            style={[styles.rawToggleChip, disabled && styles.btnDisabled]}
+            style={[
+              styles.rawToggleChip,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              disabled && styles.btnDisabled,
+            ]}
             accessibilityLabel="Switch to raw live keystroke mode"
           >
-            <Text style={styles.rawToggleText}>RAW</Text>
+            <Text style={[styles.rawToggleText, { color: palette.textMuted }]}>RAW</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={() => setAutoSubmit((v) => !v)}
-            style={[styles.modeBtn, autoSubmit && styles.modeBtnActive]}
+            style={[
+              styles.modeBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              autoSubmit && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+            ]}
             accessibilityLabel={autoSubmit ? 'Auto-submit enabled' : 'Insert text only'}
           >
-            <Text style={[styles.modeText, autoSubmit && styles.modeTextActive]}>
+            <Text style={[styles.modeText, { color: autoSubmit ? palette.accent : palette.textMuted }]}>
               {autoSubmit ? '↵' : 'Aa'}
             </Text>
           </TouchableOpacity>
@@ -316,10 +350,17 @@ export function PromptInputBar({
             value={text}
             onChangeText={setText}
             placeholder="输入 Prompt 或命令..."
-            placeholderTextColor="#6e7681"
+            placeholderTextColor={palette.textMuted}
             multiline
             maxLength={8000}
-            style={styles.input}
+            style={[
+              styles.input,
+              {
+                backgroundColor: palette.bg,
+                borderColor: palette.border,
+                color: palette.text,
+              },
+            ]}
             autoCapitalize="none"
             autoCorrect={false}
             editable={!disabled}
@@ -329,9 +370,13 @@ export function PromptInputBar({
             activeOpacity={0.75}
             onPress={handleSend}
             disabled={disabled}
-            style={[styles.sendBtn, disabled && styles.sendBtnDisabled]}
+            style={[
+              styles.sendBtn,
+              { backgroundColor: palette.accent },
+              disabled && styles.sendBtnDisabled,
+            ]}
           >
-            <Ionicons name="arrow-up" size={20} color="#ffffff" />
+            <Ionicons name="arrow-up" size={20} color={palette.accentText} />
           </TouchableOpacity>
         </View>
       )}

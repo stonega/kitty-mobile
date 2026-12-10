@@ -38,6 +38,8 @@ type fakeKitty struct {
 	screenText   string
 	scrollback   string
 	windows      []kitty.Window
+	colorsText   string
+	windowColors map[string]string
 	getTextDelay time.Duration
 	requests     []fakeRCRequest
 	nextLaunch   int
@@ -264,6 +266,25 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 		}{Match: match, Amount: amt})
 		return map[string]any{"ok": true}
 
+	case "get-colors":
+		match, _ := req.Payload["match"].(string)
+		if match == "id:999" {
+			return map[string]any{"ok": false, "error": "no such window"}
+		}
+		if f.windowColors != nil {
+			if raw, ok := f.windowColors[match]; ok {
+				return map[string]any{"ok": true, "data": raw}
+			}
+		}
+		if f.colorsText != "" {
+			return map[string]any{"ok": true, "data": f.colorsText}
+		}
+		return map[string]any{
+			"ok": true,
+			"data": "foreground #cdd6f4\nbackground #1e1e2e\ncursor #f5e0dc\n" +
+				"active_tab_background #cba6f7\nactive_tab_foreground #11111b\nactive_border_color #b4befe\n",
+		}
+
 	default:
 		return map[string]any{"ok": false, "error": "unknown command"}
 	}
@@ -449,6 +470,23 @@ func TestAuthMiddlewareAndCORS(t *testing.T) {
 		srv.ServeHTTP(rr, req)
 		if rr.Code != http.StatusUnauthorized {
 			t.Fatalf("tab close without token: got %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("theme requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/theme", nil)
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("theme without token: got %d, want 401", rr.Code)
+		}
+
+		req = httptest.NewRequest(http.MethodGet, "/api/theme", nil)
+		req.Header.Set("Authorization", "Bearer super-secret-token")
+		rr = httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("theme with token: got %d, want 200", rr.Code)
 		}
 	})
 }
@@ -1438,8 +1476,8 @@ func TestSessionsPreviewAndStatus(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp.ServerVersion != "0.8.0" {
-			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.8.0")
+		if resp.ServerVersion != "0.9.0" {
+			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.9.0")
 		}
 		wins := resp.Instances[0].OSWindows[0].Tabs[0].Windows
 		if len(wins) != 3 {
@@ -1794,4 +1832,129 @@ func TestActiveWSClientsCounter(t *testing.T) {
 
 	_ = conn2.Close()
 	waitForCount(0)
+}
+
+func TestGetTheme(t *testing.T) {
+	const tok = "theme-secret"
+
+	t.Run("prefers focused window, then active, then first window", func(t *testing.T) {
+		dir := testTempDir(t)
+		fk := startTestKitty(t, dir, "kitty-theme")
+		fk.mu.Lock()
+		fk.windows = []kitty.Window{
+			{ID: 10, Title: "first"},
+			{ID: 20, Title: "active", IsActive: true},
+			{ID: 30, Title: "focused", IsFocused: true},
+		}
+		fk.windowColors = map[string]string{
+			"id:10": "background #101010\nforeground #e0e0e0\nactive_tab_background #111111\nactive_border_color #121212\n",
+			"id:20": "background #202020\nforeground #e0e0e0\nactive_tab_background #222222\nactive_border_color #232323\n",
+			"id:30": "background #303030\nforeground #f0f0f0\nactive_tab_background #cba6f7\nactive_tab_foreground #11111b\nactive_border_color #b4befe\n",
+		}
+		fk.mu.Unlock()
+
+		srv := NewServer(Config{
+			Token:      tok,
+			SocketGlob: filepath.Join(dir, "kitty-*"),
+		})
+
+		doTheme := func() *httptest.ResponseRecorder {
+			req := httptest.NewRequest(http.MethodGet, "/api/theme", nil)
+			req.Header.Set("Authorization", "Bearer "+tok)
+			rr := httptest.NewRecorder()
+			srv.ServeHTTP(rr, req)
+			return rr
+		}
+
+		// 1. Focused window (id 30) wins
+		rr := doTheme()
+		if rr.Code != http.StatusOK {
+			t.Fatalf("focused status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Colors   *kitty.ThemeColors `json:"colors"`
+			Socket   string             `json:"socket"`
+			WindowID int                `json:"window_id"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal theme: %v", err)
+		}
+		if resp.Socket != fk.socketPath || resp.WindowID != 30 {
+			t.Fatalf("got socket=%q window_id=%d, want socket=%q window_id=30", resp.Socket, resp.WindowID, fk.socketPath)
+		}
+		if resp.Colors == nil || resp.Colors.Background != "#303030" || resp.Colors.ActiveTabBackground != "#cba6f7" || resp.Colors.ActiveTabForeground != "#11111b" || resp.Colors.ActiveBorderColor != "#b4befe" {
+			t.Fatalf("unexpected focused colors: %+v", resp.Colors)
+		}
+
+		// 2. Active window (id 20) wins when none is focused
+		fk.mu.Lock()
+		fk.windows = []kitty.Window{
+			{ID: 10, Title: "first"},
+			{ID: 20, Title: "active", IsActive: true},
+		}
+		fk.mu.Unlock()
+
+		rr = doTheme()
+		if rr.Code != http.StatusOK {
+			t.Fatalf("active status %d: %s", rr.Code, rr.Body.String())
+		}
+		resp = struct {
+			Colors   *kitty.ThemeColors `json:"colors"`
+			Socket   string             `json:"socket"`
+			WindowID int                `json:"window_id"`
+		}{}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal active theme: %v", err)
+		}
+		if resp.WindowID != 20 || resp.Colors == nil || resp.Colors.Background != "#202020" || resp.Colors.ActiveTabBackground != "#222222" {
+			t.Fatalf("unexpected active theme resp: %+v", resp)
+		}
+
+		// 3. First window (id 10) wins when none is focused or active
+		fk.mu.Lock()
+		fk.windows = []kitty.Window{
+			{ID: 10, Title: "first"},
+		}
+		fk.mu.Unlock()
+
+		rr = doTheme()
+		if rr.Code != http.StatusOK {
+			t.Fatalf("fallback status %d: %s", rr.Code, rr.Body.String())
+		}
+		resp = struct {
+			Colors   *kitty.ThemeColors `json:"colors"`
+			Socket   string             `json:"socket"`
+			WindowID int                `json:"window_id"`
+		}{}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal fallback theme: %v", err)
+		}
+		if resp.WindowID != 10 || resp.Colors == nil || resp.Colors.Background != "#101010" || resp.Colors.ActiveBorderColor != "#121212" {
+			t.Fatalf("unexpected fallback theme resp: %+v", resp)
+		}
+	})
+
+	t.Run("returns colors null with HTTP 200 when no Kitty window is open", func(t *testing.T) {
+		emptyDir := testTempDir(t)
+		srv := NewServer(Config{
+			Token:      tok,
+			SocketGlob: filepath.Join(emptyDir, "kitty-*"),
+		})
+
+		req := httptest.NewRequest(http.MethodGet, "/api/theme", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("got status %d, want 200: %s", rr.Code, rr.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+			t.Fatalf("unmarshal empty theme: %v", err)
+		}
+		val, exists := body["colors"]
+		if !exists || val != nil {
+			t.Fatalf("expected {\"colors\": null}, got %s", rr.Body.String())
+		}
+	})
 }

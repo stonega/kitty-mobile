@@ -30,6 +30,7 @@ import {
   setWindowTitle,
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
+import { useAppTheme } from '../lib/appTheme';
 import type {
   HomeLayoutMode,
   KittyInstance,
@@ -123,6 +124,7 @@ export function SessionsScreen({
   onSelectWindow,
   onOpenSettings,
 }: SessionsScreenProps) {
+  const palette = useAppTheme();
   const [instances, setInstances] = useState<KittyInstance[]>([]);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -875,8 +877,9 @@ export function SessionsScreen({
         }}
         style={[
           styles.card,
-          isPinned && styles.cardPinned,
-          selectMode && isSelected && styles.cardSelected,
+          { backgroundColor: palette.surface, borderColor: palette.border },
+          isPinned && { borderColor: `${palette.warning}66` },
+          selectMode && isSelected && { borderColor: palette.accent, backgroundColor: `${palette.accent}18` },
         ]}
       >
         <View style={styles.cardTop}>
@@ -885,41 +888,61 @@ export function SessionsScreen({
               <Ionicons
                 name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
                 size={20}
-                color={isSelected ? '#58a6ff' : '#6e7681'}
+                color={isSelected ? palette.accent : palette.textMuted}
               />
             )}
-            <View style={[styles.procBadge, badge.isAI && styles.procBadgeAI]}>
+            <View
+              style={[
+                styles.procBadge,
+                { backgroundColor: palette.surfaceElevated },
+                badge.isAI && {
+                  backgroundColor: `${palette.accent}22`,
+                  borderWidth: 1,
+                  borderColor: `${palette.accent}66`,
+                },
+              ]}
+            >
               <View
                 style={[
                   styles.statusDot,
                   badge.isRunning
-                    ? styles.dotRunning
+                    ? { backgroundColor: palette.success }
                     : win.needs_attention
-                      ? styles.dotAttention
-                      : styles.dotIdle,
+                      ? { backgroundColor: palette.warning }
+                      : { backgroundColor: palette.textMuted },
                 ]}
               />
-              <Text style={[styles.procBadgeText, badge.isAI && styles.procBadgeTextAI]}>
+              <Text
+                style={[
+                  styles.procBadgeText,
+                  { color: badge.isAI ? palette.accent : palette.text },
+                ]}
+              >
                 {badge.label}
               </Text>
             </View>
             {displayTabBadge && (
-              <View style={styles.tabTitlePill}>
-                <Ionicons name="browsers-outline" size={11} color="#8b949e" />
-                <Text style={styles.tabTitlePillText} numberOfLines={1}>
+              <View
+                style={[
+                  styles.tabTitlePill,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                ]}
+              >
+                <Ionicons name="browsers-outline" size={11} color={palette.textMuted} />
+                <Text style={[styles.tabTitlePillText, { color: palette.textMuted }]} numberOfLines={1}>
                   {cleanTabTitle}
                 </Text>
               </View>
             )}
-            {win.is_focused && <Text style={styles.focusedTag}>ACTIVE</Text>}
+            {win.is_focused && <Text style={[styles.focusedTag, { color: palette.success }]}>ACTIVE</Text>}
             {showInstanceTag && (
-              <Text style={styles.instanceTag} numberOfLines={1}>
+              <Text style={[styles.instanceTag, { color: palette.textMuted }]} numberOfLines={1}>
                 {inst.name}
               </Text>
             )}
           </View>
           <View style={styles.cardTopRight}>
-            <Text style={styles.dims}>
+            <Text style={[styles.dims, { color: palette.textMuted }]}>
               {win.columns}×{win.lines}
             </Text>
             <TouchableOpacity
@@ -931,58 +954,76 @@ export function SessionsScreen({
               <Ionicons
                 name={isPinned ? 'star' : 'star-outline'}
                 size={16}
-                color={isPinned ? '#e3b341' : '#6e7681'}
+                color={isPinned ? palette.warning : palette.textMuted}
               />
             </TouchableOpacity>
           </View>
         </View>
 
-        <Text style={styles.cardTitle} numberOfLines={2}>
+        <Text style={[styles.cardTitle, { color: palette.text }]} numberOfLines={2}>
           {win.title || tab.title || `Window #${win.id}`}
         </Text>
 
         {Boolean(win.preview_line?.trim()) && (
-          <View style={styles.previewBox}>
-            <Text style={styles.previewPrefix}>›</Text>
-            <Text style={styles.previewText} numberOfLines={1} ellipsizeMode="tail">
+          <View
+            style={[
+              styles.previewBox,
+              { backgroundColor: palette.bg, borderColor: palette.border },
+            ]}
+          >
+            <Text style={[styles.previewPrefix, { color: palette.accent }]}>›</Text>
+            <Text
+              style={[styles.previewText, { color: palette.textMuted }]}
+              numberOfLines={1}
+              ellipsizeMode="tail"
+            >
               {win.preview_line!.trim()}
             </Text>
           </View>
         )}
 
         <View style={styles.cardBottomRow}>
-          <Text style={styles.cardCwd} numberOfLines={1}>
+          <Text style={[styles.cardCwd, { color: palette.textMuted }]} numberOfLines={1}>
             {win.cwd ? formatCwd(win.cwd) : ''}
           </Text>
 
           <View style={styles.cardActions}>
             {isBusy ? (
-              <ActivityIndicator size="small" color="#79c0ff" />
+              <ActivityIndicator size="small" color={palette.accent} />
             ) : (
               <>
                 <TouchableOpacity
                   onPress={() => handleFocusWindow(inst.socket, win)}
-                  style={styles.cardActionBtn}
+                  style={[
+                    styles.cardActionBtn,
+                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                  ]}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   accessibilityLabel="Focus on Desktop"
                 >
-                  <Ionicons name="desktop-outline" size={15} color="#8b949e" />
+                  <Ionicons name="desktop-outline" size={15} color={palette.textMuted} />
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={() => openRenameDialog(inst.socket, win, tab.title)}
-                  style={styles.cardActionBtn}
+                  style={[
+                    styles.cardActionBtn,
+                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                  ]}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   accessibilityLabel="Rename Window"
                 >
-                  <Ionicons name="create-outline" size={15} color="#8b949e" />
+                  <Ionicons name="create-outline" size={15} color={palette.textMuted} />
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={() => handleCloseWindow(inst.socket, win, tab.title)}
-                  style={styles.cardActionBtn}
+                  style={[
+                    styles.cardActionBtn,
+                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                  ]}
                   hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                   accessibilityLabel="Close Window"
                 >
-                  <Ionicons name="close-circle-outline" size={16} color="#f85149" />
+                  <Ionicons name="close-circle-outline" size={16} color={palette.danger} />
                 </TouchableOpacity>
               </>
             )}
@@ -1026,8 +1067,9 @@ export function SessionsScreen({
         }}
         style={[
           styles.gridCard,
-          isPinned && styles.cardPinned,
-          selectMode && isSelected && styles.cardSelected,
+          { backgroundColor: palette.surface, borderColor: palette.border },
+          isPinned && { borderColor: `${palette.warning}66` },
+          selectMode && isSelected && { borderColor: palette.accent, backgroundColor: `${palette.accent}18` },
         ]}
       >
         <View style={styles.gridCardTop}>
@@ -1036,22 +1078,35 @@ export function SessionsScreen({
               <Ionicons
                 name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
                 size={17}
-                color={isSelected ? '#58a6ff' : '#6e7681'}
+                color={isSelected ? palette.accent : palette.textMuted}
               />
             )}
-            <View style={[styles.gridProcBadge, badge.isAI && styles.procBadgeAI]}>
+            <View
+              style={[
+                styles.gridProcBadge,
+                { backgroundColor: palette.surfaceElevated },
+                badge.isAI && {
+                  backgroundColor: `${palette.accent}22`,
+                  borderWidth: 1,
+                  borderColor: `${palette.accent}66`,
+                },
+              ]}
+            >
               <View
                 style={[
                   styles.statusDot,
                   badge.isRunning
-                    ? styles.dotRunning
+                    ? { backgroundColor: palette.success }
                     : win.needs_attention
-                      ? styles.dotAttention
-                      : styles.dotIdle,
+                      ? { backgroundColor: palette.warning }
+                      : { backgroundColor: palette.textMuted },
                 ]}
               />
               <Text
-                style={[styles.gridProcBadgeText, badge.isAI && styles.procBadgeTextAI]}
+                style={[
+                  styles.gridProcBadgeText,
+                  { color: badge.isAI ? palette.accent : palette.text },
+                ]}
                 numberOfLines={1}
               >
                 {badge.label}
@@ -1067,24 +1122,33 @@ export function SessionsScreen({
             <Ionicons
               name={isPinned ? 'star' : 'star-outline'}
               size={14}
-              color={isPinned ? '#e3b341' : '#6e7681'}
+              color={isPinned ? palette.warning : palette.textMuted}
             />
           </TouchableOpacity>
         </View>
 
         {displayTabBadge && (
-          <Text style={styles.gridTabSubtitle} numberOfLines={1}>
+          <Text style={[styles.gridTabSubtitle, { color: palette.accent }]} numberOfLines={1}>
             {cleanTabTitle}
           </Text>
         )}
 
-        <Text style={styles.gridCardTitle} numberOfLines={2}>
+        <Text style={[styles.gridCardTitle, { color: palette.text }]} numberOfLines={2}>
           {win.title || tab.title || `Window #${win.id}`}
         </Text>
 
         {Boolean(win.preview_line?.trim()) ? (
-          <View style={styles.gridPreviewBox}>
-            <Text style={styles.gridPreviewText} numberOfLines={2} ellipsizeMode="tail">
+          <View
+            style={[
+              styles.gridPreviewBox,
+              { backgroundColor: palette.bg, borderColor: palette.border },
+            ]}
+          >
+            <Text
+              style={[styles.gridPreviewText, { color: palette.textMuted }]}
+              numberOfLines={2}
+              ellipsizeMode="tail"
+            >
               {win.preview_line!.trim()}
             </Text>
           </View>
@@ -1093,14 +1157,16 @@ export function SessionsScreen({
         )}
 
         <View style={styles.gridCardFooter}>
-          <Text style={styles.gridCardCwd} numberOfLines={1}>
+          <Text style={[styles.gridCardCwd, { color: palette.textMuted }]} numberOfLines={1}>
             {showInstanceTag && !win.cwd
               ? inst.name
               : win.cwd
                 ? formatCwd(win.cwd)
                 : `${win.columns}×${win.lines}`}
           </Text>
-          {win.is_focused && <View style={styles.gridFocusedDot} />}
+          {win.is_focused && (
+            <View style={[styles.gridFocusedDot, { backgroundColor: palette.success }]} />
+          )}
         </View>
       </TouchableOpacity>
     );
@@ -1108,26 +1174,33 @@ export function SessionsScreen({
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { backgroundColor: palette.bg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <View style={styles.header}>
+      <View
+        style={[
+          styles.header,
+          { backgroundColor: palette.surface, borderBottomColor: palette.border },
+        ]}
+      >
         <View style={styles.headerLeft}>
           <View style={styles.headerTitleRow}>
-            <Text style={styles.headerTitle}>Kitty Sessions</Text>
+            <Text style={[styles.headerTitle, { color: palette.text }]}>Kitty Sessions</Text>
             {config && activeRoute && (
               <View
                 style={[
                   styles.routeBadge,
-                  activeRoute === 'lan' ? styles.routeBadgeLan : styles.routeBadgeRemote,
+                  activeRoute === 'lan'
+                    ? { backgroundColor: `${palette.success}26`, borderColor: `${palette.success}55` }
+                    : { backgroundColor: `${palette.accent}26`, borderColor: `${palette.accent}55` },
                 ]}
               >
                 <Text
                   style={[
                     styles.routeBadgeText,
                     activeRoute === 'lan'
-                      ? styles.routeBadgeTextLan
-                      : styles.routeBadgeTextRemote,
+                      ? { color: palette.success }
+                      : { color: palette.accent },
                   ]}
                 >
                   {activeRoute === 'lan' ? 'LAN' : 'REMOTE'}
@@ -1140,22 +1213,25 @@ export function SessionsScreen({
             canQuickSwitch ? (
               <TouchableOpacity
                 onPress={() => setSwitcherOpen(true)}
-                style={styles.profileSwitcherBtn}
+                style={[
+                  styles.profileSwitcherBtn,
+                  { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
+                ]}
                 activeOpacity={0.75}
               >
-                <View style={styles.profileDot} />
-                <Text style={styles.profileSwitcherText} numberOfLines={1}>
+                <View style={[styles.profileDot, { backgroundColor: palette.success }]} />
+                <Text style={[styles.profileSwitcherText, { color: palette.accent }]} numberOfLines={1}>
                   {activeProfile.name}
                 </Text>
-                <Ionicons name="chevron-down" size={14} color="#79c0ff" />
+                <Ionicons name="chevron-down" size={14} color={palette.accent} />
               </TouchableOpacity>
             ) : (
-              <Text style={styles.headerSubtitle} numberOfLines={1}>
+              <Text style={[styles.headerSubtitle, { color: palette.textMuted }]} numberOfLines={1}>
                 {activeProfile.name} · {config?.url ?? activeProfile.url}
               </Text>
             )
           ) : (
-            <Text style={styles.headerSubtitle} numberOfLines={1}>
+            <Text style={[styles.headerSubtitle, { color: palette.textMuted }]} numberOfLines={1}>
               未配置服务器
             </Text>
           )}
@@ -1165,7 +1241,11 @@ export function SessionsScreen({
             <>
               <TouchableOpacity
                 onPress={() => setAutoRefresh((prev) => !prev)}
-                style={[styles.autoRefreshBtn, autoRefresh && styles.autoRefreshBtnActive]}
+                style={[
+                  styles.autoRefreshBtn,
+                  { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                  autoRefresh && { backgroundColor: `${palette.success}22`, borderColor: `${palette.success}66` },
+                ]}
                 accessibilityLabel={
                   autoRefresh ? 'Disable 5s auto-refresh' : 'Enable 5s auto-refresh'
                 }
@@ -1173,13 +1253,13 @@ export function SessionsScreen({
                 <View
                   style={[
                     styles.autoRefreshDot,
-                    autoRefresh ? styles.autoRefreshDotOn : styles.autoRefreshDotOff,
+                    { backgroundColor: autoRefresh ? palette.success : palette.textMuted },
                   ]}
                 />
                 <Text
                   style={[
                     styles.autoRefreshText,
-                    autoRefresh && styles.autoRefreshTextActive,
+                    { color: autoRefresh ? palette.success : palette.textMuted },
                   ]}
                 >
                   5s
@@ -1187,7 +1267,15 @@ export function SessionsScreen({
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={handleToggleDisplayMode}
-                style={[styles.iconBtn, displayMode === 'grid' && styles.displayModeBtnActive]}
+                style={[
+                  styles.iconBtn,
+                  { backgroundColor: palette.surfaceElevated },
+                  displayMode === 'grid' && {
+                    backgroundColor: `${palette.accent}28`,
+                    borderWidth: 1,
+                    borderColor: `${palette.accent}88`,
+                  },
+                ]}
                 accessibilityLabel={
                   displayMode === 'list' ? 'Switch to grid view' : 'Switch to list view'
                 }
@@ -1195,12 +1283,20 @@ export function SessionsScreen({
                 <Ionicons
                   name={displayMode === 'list' ? 'grid-outline' : 'list-outline'}
                   size={18}
-                  color={displayMode === 'grid' ? '#79c0ff' : '#e6edf3'}
+                  color={displayMode === 'grid' ? palette.accent : palette.text}
                 />
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={toggleSelectMode}
-                style={[styles.iconBtn, selectMode && styles.selectModeBtnActive]}
+                style={[
+                  styles.iconBtn,
+                  { backgroundColor: palette.surfaceElevated },
+                  selectMode && {
+                    backgroundColor: `${palette.accent}33`,
+                    borderWidth: 1,
+                    borderColor: palette.accent,
+                  },
+                ]}
                 accessibilityLabel={
                   selectMode ? 'Exit multi-select mode' : 'Enter multi-select mode'
                 }
@@ -1208,39 +1304,55 @@ export function SessionsScreen({
                 <Ionicons
                   name={selectMode ? 'checkmark-done' : 'checkbox-outline'}
                   size={18}
-                  color={selectMode ? '#79c0ff' : '#e6edf3'}
+                  color={selectMode ? palette.accent : palette.text}
                 />
               </TouchableOpacity>
-              <TouchableOpacity onPress={() => load(true)} style={styles.iconBtn}>
-                <Ionicons name="refresh" size={19} color="#e6edf3" />
+              <TouchableOpacity
+                onPress={() => load(true)}
+                style={[styles.iconBtn, { backgroundColor: palette.surfaceElevated }]}
+              >
+                <Ionicons name="refresh" size={19} color={palette.text} />
               </TouchableOpacity>
             </>
           )}
-          <TouchableOpacity onPress={onOpenSettings} style={styles.iconBtn}>
-            <Ionicons name="settings-outline" size={19} color="#e6edf3" />
+          <TouchableOpacity
+            onPress={onOpenSettings}
+            style={[styles.iconBtn, { backgroundColor: palette.surfaceElevated }]}
+          >
+            <Ionicons name="settings-outline" size={19} color={palette.text} />
           </TouchableOpacity>
         </View>
       </View>
 
       {config && instances.length > 0 && (
-        <View style={styles.toolbar}>
-          <View style={styles.searchBox}>
-            <Ionicons name="search" size={16} color="#8b949e" />
+        <View
+          style={[
+            styles.toolbar,
+            { backgroundColor: palette.bg, borderBottomColor: palette.border },
+          ]}
+        >
+          <View
+            style={[
+              styles.searchBox,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <Ionicons name="search" size={16} color={palette.textMuted} />
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
               placeholder="搜索标题、目录或进程..."
-              placeholderTextColor="#6e7681"
+              placeholderTextColor={palette.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
-              style={styles.searchInput}
+              style={[styles.searchInput, { color: palette.text }]}
             />
             {searchQuery.length > 0 && (
               <TouchableOpacity
                 onPress={() => setSearchQuery('')}
                 hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
               >
-                <Ionicons name="close-circle" size={16} color="#6e7681" />
+                <Ionicons name="close-circle" size={16} color={palette.textMuted} />
               </TouchableOpacity>
             )}
           </View>
@@ -1262,7 +1374,11 @@ export function SessionsScreen({
                   onPress={() => setFilterMode(chip.id)}
                   style={[
                     styles.chip,
-                    active && (isPinnedChip ? styles.chipPinnedActive : styles.chipActive),
+                    { backgroundColor: palette.surface, borderColor: palette.border },
+                    active &&
+                      (isPinnedChip
+                        ? { backgroundColor: `${palette.warning}22`, borderColor: palette.warning }
+                        : { backgroundColor: `${palette.accent}22`, borderColor: palette.accent }),
                   ]}
                 >
                   <View style={styles.chipInner}>
@@ -1270,14 +1386,14 @@ export function SessionsScreen({
                       <Ionicons
                         name={active ? 'star' : 'star-outline'}
                         size={12}
-                        color={active ? '#e3b341' : '#8b949e'}
+                        color={active ? palette.warning : palette.textMuted}
                       />
                     )}
                     <Text
                       style={[
                         styles.chipText,
-                        active &&
-                          (isPinnedChip ? styles.chipPinnedTextActive : styles.chipTextActive),
+                        { color: palette.textMuted },
+                        active && { color: isPinnedChip ? palette.warning : palette.accent },
                       ]}
                     >
                       {chip.label}
@@ -1291,7 +1407,12 @@ export function SessionsScreen({
       )}
 
       {config && homeLayout === 'tabs' && osWindowItems.length > 0 && (
-        <View style={styles.osTabBarWrapper}>
+        <View
+          style={[
+            styles.osTabBarWrapper,
+            { backgroundColor: palette.surface, borderBottomColor: palette.border },
+          ]}
+        >
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -1310,18 +1431,48 @@ export function SessionsScreen({
                     setSelectedOsWindowKey(item.key);
                   }}
                   activeOpacity={0.75}
-                  style={[styles.osTabPill, isActive && styles.osTabPillActive]}
+                  style={[
+                    styles.osTabPill,
+                    { backgroundColor: palette.bg, borderColor: palette.border },
+                    isActive && {
+                      backgroundColor: palette.accent,
+                      borderColor: palette.accent,
+                    },
+                  ]}
                 >
-                  {item.hasRunning && <View style={styles.osTabRunningDot} />}
+                  {item.hasRunning && (
+                    <View
+                      style={[
+                        styles.osTabRunningDot,
+                        { backgroundColor: isActive ? palette.accentText : palette.success },
+                      ]}
+                    />
+                  )}
                   <Text
-                    style={[styles.osTabLabel, isActive && styles.osTabLabelActive]}
+                    style={[
+                      styles.osTabLabel,
+                      { color: isActive ? palette.accentText : palette.textMuted },
+                      isActive && { fontWeight: '700' },
+                    ]}
                     numberOfLines={1}
                   >
                     {item.label}
                   </Text>
-                  <View style={[styles.osTabCountBadge, isActive && styles.osTabCountBadgeActive]}>
+                  <View
+                    style={[
+                      styles.osTabCountBadge,
+                      {
+                        backgroundColor: isActive
+                          ? `${palette.accentText}22`
+                          : palette.surfaceElevated,
+                      },
+                    ]}
+                  >
                     <Text
-                      style={[styles.osTabCountText, isActive && styles.osTabCountTextActive]}
+                      style={[
+                        styles.osTabCountText,
+                        { color: isActive ? palette.accentText : palette.textMuted },
+                      ]}
                     >
                       {badgeCount}
                     </Text>
@@ -1333,17 +1484,25 @@ export function SessionsScreen({
           {activeOsWindow && (
             <TouchableOpacity
               onPress={() => openLaunchDialog(activeOsWindow.inst)}
-              style={styles.osTabAddBtn}
+              style={[
+                styles.osTabAddBtn,
+                { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
+              ]}
               accessibilityLabel={`New window or tab in ${activeOsWindow.label}`}
             >
-              <Ionicons name="add" size={18} color="#79c0ff" />
+              <Ionicons name="add" size={18} color={palette.accent} />
             </TouchableOpacity>
           )}
         </View>
       )}
 
       {completionAlert && (
-        <View style={styles.completionBanner}>
+        <View
+          style={[
+            styles.completionBanner,
+            { backgroundColor: `${palette.success}28`, borderColor: palette.success },
+          ]}
+        >
           <TouchableOpacity
             style={styles.completionContent}
             activeOpacity={0.75}
@@ -1357,11 +1516,11 @@ export function SessionsScreen({
               onSelectWindow(target);
             }}
           >
-            <Ionicons name="checkmark-done-circle" size={18} color="#3fb950" />
-            <Text style={styles.completionText} numberOfLines={2}>
+            <Ionicons name="checkmark-done-circle" size={18} color={palette.success} />
+            <Text style={[styles.completionText, { color: palette.success }]} numberOfLines={2}>
               "{completionAlert.title}" 已完成 — 点击查看
             </Text>
-            <Ionicons name="chevron-forward" size={16} color="#56d364" />
+            <Ionicons name="chevron-forward" size={16} color={palette.success} />
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => {
@@ -1375,15 +1534,20 @@ export function SessionsScreen({
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             accessibilityLabel="Dismiss completion alert"
           >
-            <Ionicons name="close" size={16} color="#8b949e" />
+            <Ionicons name="close" size={16} color={palette.textMuted} />
           </TouchableOpacity>
         </View>
       )}
 
       {notice && (
-        <View style={styles.noticeBanner}>
-          <Ionicons name="checkmark-circle" size={16} color="#3fb950" />
-          <Text style={styles.noticeText} numberOfLines={1}>
+        <View
+          style={[
+            styles.noticeBanner,
+            { backgroundColor: `${palette.success}22`, borderColor: palette.success },
+          ]}
+        >
+          <Ionicons name="checkmark-circle" size={16} color={palette.success} />
+          <Text style={[styles.noticeText, { color: palette.success }]} numberOfLines={1}>
             {notice}
           </Text>
         </View>
@@ -1391,19 +1555,22 @@ export function SessionsScreen({
 
       {!config ? (
         <View style={styles.center}>
-          <Ionicons name="terminal-outline" size={48} color="#58a6ff" />
-          <Text style={styles.emptyTitle}>连接到电脑上的 Kitty</Text>
-          <Text style={styles.emptyDesc}>
+          <Ionicons name="terminal-outline" size={48} color={palette.accent} />
+          <Text style={[styles.emptyTitle, { color: palette.text }]}>连接到电脑上的 Kitty</Text>
+          <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
             在电脑运行 kitty-bridge，然后扫码或手动填入公网地址与 Token。
           </Text>
-          <TouchableOpacity onPress={onOpenSettings} style={styles.primaryBtn}>
-            <Text style={styles.primaryBtnText}>去配置连接</Text>
+          <TouchableOpacity
+            onPress={onOpenSettings}
+            style={[styles.primaryBtn, { backgroundColor: palette.accent }]}
+          >
+            <Text style={[styles.primaryBtnText, { color: palette.accentText }]}>去配置连接</Text>
           </TouchableOpacity>
         </View>
       ) : loading && instances.length === 0 ? (
         <View style={styles.center}>
-          <ActivityIndicator size="large" color="#58a6ff" />
-          <Text style={styles.emptyDesc}>正在获取 Kitty 会话...</Text>
+          <ActivityIndicator size="large" color={palette.accent} />
+          <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>正在获取 Kitty 会话...</Text>
         </View>
       ) : (
         <ScrollView
@@ -1414,20 +1581,37 @@ export function SessionsScreen({
             <RefreshControl
               refreshing={refreshing}
               onRefresh={() => load(true)}
-              tintColor="#58a6ff"
+              tintColor={palette.accent}
             />
           }
         >
           {error && instances.length > 0 && (
-            <View style={styles.errorBanner}>
-              <Ionicons name="alert-circle" size={18} color="#ff7b72" />
-              <Text style={styles.errorText}>{error}</Text>
+            <View
+              style={[
+                styles.errorBanner,
+                { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
+              ]}
+            >
+              <Ionicons name="alert-circle" size={18} color={palette.danger} />
+              <Text style={[styles.errorText, { color: palette.danger }]}>{error}</Text>
               <View style={styles.errorBannerActions}>
-                <TouchableOpacity onPress={() => load(true)} style={styles.errorActionBtn}>
-                  <Text style={styles.errorActionText}>重试</Text>
+                <TouchableOpacity
+                  onPress={() => load(true)}
+                  style={[
+                    styles.errorActionBtn,
+                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                  ]}
+                >
+                  <Text style={[styles.errorActionText, { color: palette.text }]}>重试</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={onOpenSettings} style={styles.errorActionBtn}>
-                  <Text style={styles.errorActionText}>设置</Text>
+                <TouchableOpacity
+                  onPress={onOpenSettings}
+                  style={[
+                    styles.errorActionBtn,
+                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                  ]}
+                >
+                  <Text style={[styles.errorActionText, { color: palette.text }]}>设置</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -1435,16 +1619,25 @@ export function SessionsScreen({
 
           {error && instances.length === 0 && (
             <View style={styles.center}>
-              <Ionicons name="cloud-offline-outline" size={44} color="#ff7b72" />
-              <Text style={styles.emptyTitle}>无法连接到 Kitty Bridge</Text>
-              <Text style={styles.errorStateDesc}>{error}</Text>
+              <Ionicons name="cloud-offline-outline" size={44} color={palette.danger} />
+              <Text style={[styles.emptyTitle, { color: palette.text }]}>无法连接到 Kitty Bridge</Text>
+              <Text style={[styles.errorStateDesc, { color: palette.danger }]}>{error}</Text>
               <View style={styles.errorStateActions}>
-                <TouchableOpacity onPress={() => load(false)} style={styles.primaryBtn}>
-                  <Text style={styles.primaryBtnText}>重试连接</Text>
+                <TouchableOpacity
+                  onPress={() => load(false)}
+                  style={[styles.primaryBtn, { backgroundColor: palette.accent }]}
+                >
+                  <Text style={[styles.primaryBtnText, { color: palette.accentText }]}>重试连接</Text>
                 </TouchableOpacity>
-                <TouchableOpacity onPress={onOpenSettings} style={styles.secondaryBtn}>
-                  <Ionicons name="settings-outline" size={16} color="#e6edf3" />
-                  <Text style={styles.secondaryBtnText}>打开设置</Text>
+                <TouchableOpacity
+                  onPress={onOpenSettings}
+                  style={[
+                    styles.secondaryBtn,
+                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                  ]}
+                >
+                  <Ionicons name="settings-outline" size={16} color={palette.text} />
+                  <Text style={[styles.secondaryBtnText, { color: palette.text }]}>打开设置</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -1452,8 +1645,8 @@ export function SessionsScreen({
 
           {instances.length === 0 && !error && (
             <View style={styles.center}>
-              <Text style={styles.emptyTitle}>没有发现活跃的 Kitty 窗口</Text>
-              <Text style={styles.emptyDesc}>
+              <Text style={[styles.emptyTitle, { color: palette.text }]}>没有发现活跃的 Kitty 窗口</Text>
+              <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
                 请确认电脑上 Kitty 已开启 allow_remote_control 与 listen_on。
               </Text>
             </View>
@@ -1461,16 +1654,19 @@ export function SessionsScreen({
 
           {instances.length > 0 && !hasVisibleWindows && (searchQuery.trim() || filterMode !== 'all') && (
             <View style={styles.center}>
-              <Ionicons name="filter-outline" size={36} color="#8b949e" />
-              <Text style={styles.emptyTitle}>没有匹配的会话</Text>
+              <Ionicons name="filter-outline" size={36} color={palette.textMuted} />
+              <Text style={[styles.emptyTitle, { color: palette.text }]}>没有匹配的会话</Text>
               <TouchableOpacity
                 onPress={() => {
                   setSearchQuery('');
                   setFilterMode('all');
                 }}
-                style={styles.secondaryBtn}
+                style={[
+                  styles.secondaryBtn,
+                  { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                ]}
               >
-                <Text style={styles.secondaryBtnText}>清除筛选</Text>
+                <Text style={[styles.secondaryBtnText, { color: palette.text }]}>清除筛选</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -1481,8 +1677,8 @@ export function SessionsScreen({
                 pinnedEntries.length > 0 && (
                   <View style={styles.instanceSection}>
                     <View style={styles.pinnedSectionHeader}>
-                      <Ionicons name="star" size={13} color="#e3b341" />
-                      <Text style={styles.pinnedSectionTitle}>
+                      <Ionicons name="star" size={13} color={palette.warning} />
+                      <Text style={[styles.pinnedSectionTitle, { color: palette.warning }]}>
                         PINNED ({pinnedEntries.length})
                       </Text>
                     </View>
@@ -1513,9 +1709,9 @@ export function SessionsScreen({
                     if (isFilteringActive && otherMatchingWindows.length > 0) {
                       return (
                         <View style={styles.center}>
-                          <Ionicons name="browsers-outline" size={34} color="#8b949e" />
-                          <Text style={styles.emptyTitle}>当前窗口没有匹配的会话</Text>
-                          <Text style={styles.emptyDesc}>
+                          <Ionicons name="browsers-outline" size={34} color={palette.textMuted} />
+                          <Text style={[styles.emptyTitle, { color: palette.text }]}>当前窗口没有匹配的会话</Text>
+                          <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
                             其他窗口中有匹配的会话，点击下方快速切换：
                           </Text>
                           <View style={styles.otherWindowJumpRow}>
@@ -1523,9 +1719,12 @@ export function SessionsScreen({
                               <TouchableOpacity
                                 key={item.key}
                                 onPress={() => setSelectedOsWindowKey(item.key)}
-                                style={styles.otherWindowJumpBtn}
+                                style={[
+                                  styles.otherWindowJumpBtn,
+                                  { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}88` },
+                                ]}
                               >
-                                <Text style={styles.otherWindowJumpText}>
+                                <Text style={[styles.otherWindowJumpText, { color: palette.accent }]}>
                                   {item.label} ({item.matchingWindowCount})
                                 </Text>
                               </TouchableOpacity>
@@ -1541,16 +1740,22 @@ export function SessionsScreen({
                     <View style={styles.instanceSection}>
                       <View style={styles.instanceHeaderRow}>
                         <View style={styles.activeOsHeaderLeft}>
-                          <Text style={styles.instanceHeader} numberOfLines={1}>
+                          <Text
+                            style={[styles.instanceHeader, { color: palette.textMuted }]}
+                            numberOfLines={1}
+                          >
                             {activeOsWindow.label} · {activeTabs.length} TABS
                           </Text>
                         </View>
                         <TouchableOpacity
                           onPress={() => openLaunchDialog(activeOsWindow.inst)}
-                          style={styles.launchTabBtn}
+                          style={[
+                            styles.launchTabBtn,
+                            { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
+                          ]}
                           accessibilityLabel={`New window or tab in ${activeOsWindow.instanceName}`}
                         >
-                          <Ionicons name="add" size={18} color="#79c0ff" />
+                          <Ionicons name="add" size={18} color={palette.accent} />
                         </TouchableOpacity>
                       </View>
 
@@ -1566,44 +1771,59 @@ export function SessionsScreen({
                             const tabBusyKey = `${activeOsWindow.socket}-tab-${tab.id}`;
                             const isTabBusy = busyWindowKey === tabBusyKey;
                             return (
-                              <View key={`tab-${tab.id}`} style={styles.kittyTabGroup}>
+                              <View
+                                key={`tab-${tab.id}`}
+                                style={[
+                                  styles.kittyTabGroup,
+                                  { backgroundColor: palette.bg, borderColor: palette.border },
+                                ]}
+                              >
                                 <View style={styles.kittyTabGroupHeader}>
                                   <View style={styles.kittyTabGroupTitleRow}>
-                                    <Ionicons name="browsers-outline" size={13} color="#79c0ff" />
-                                    <Text style={styles.kittyTabGroupTitle} numberOfLines={1}>
+                                    <Ionicons name="browsers-outline" size={13} color={palette.accent} />
+                                    <Text
+                                      style={[styles.kittyTabGroupTitle, { color: palette.text }]}
+                                      numberOfLines={1}
+                                    >
                                       {tab.title || `Tab #${tab.id}`}
                                     </Text>
-                                    <Text style={styles.kittyTabGroupMeta}>
+                                    <Text style={[styles.kittyTabGroupMeta, { color: palette.textMuted }]}>
                                       {tab.windows.length} panes
                                     </Text>
                                   </View>
                                   <View style={styles.kittyTabGroupActions}>
                                     {isTabBusy ? (
-                                      <ActivityIndicator size="small" color="#79c0ff" />
+                                      <ActivityIndicator size="small" color={palette.accent} />
                                     ) : (
                                       <>
                                         <TouchableOpacity
                                           onPress={() => handleFocusTab(activeOsWindow.socket, tab)}
-                                          style={styles.kittyTabMiniBtn}
+                                          style={[
+                                            styles.kittyTabMiniBtn,
+                                            { backgroundColor: palette.surface, borderColor: palette.border },
+                                          ]}
                                           hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                                           accessibilityLabel="Focus Tab on Desktop"
                                         >
                                           <Ionicons
                                             name="desktop-outline"
                                             size={13}
-                                            color="#8b949e"
+                                            color={palette.textMuted}
                                           />
                                         </TouchableOpacity>
                                         <TouchableOpacity
                                           onPress={() => handleCloseTab(activeOsWindow.socket, tab)}
-                                          style={styles.kittyTabMiniBtn}
+                                          style={[
+                                            styles.kittyTabMiniBtn,
+                                            { backgroundColor: palette.surface, borderColor: palette.border },
+                                          ]}
                                           hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                                           accessibilityLabel="Close Tab"
                                         >
                                           <Ionicons
                                             name="close-circle-outline"
                                             size={14}
-                                            color="#f85149"
+                                            color={palette.danger}
                                           />
                                         </TouchableOpacity>
                                       </>
@@ -1634,8 +1854,8 @@ export function SessionsScreen({
               {pinnedEntries.length > 0 && (
                 <View style={styles.instanceSection}>
                   <View style={styles.pinnedSectionHeader}>
-                    <Ionicons name="star" size={13} color="#e3b341" />
-                    <Text style={styles.pinnedSectionTitle}>
+                    <Ionicons name="star" size={13} color={palette.warning} />
+                    <Text style={[styles.pinnedSectionTitle, { color: palette.warning }]}>
                       PINNED ({pinnedEntries.length})
                     </Text>
                   </View>
@@ -1660,15 +1880,18 @@ export function SessionsScreen({
                 return (
                   <View key={inst.socket} style={styles.instanceSection}>
                     <View style={styles.instanceHeaderRow}>
-                      <Text style={styles.instanceHeader} numberOfLines={1}>
+                      <Text style={[styles.instanceHeader, { color: palette.textMuted }]} numberOfLines={1}>
                         {inst.name}
                       </Text>
                       <TouchableOpacity
                         onPress={() => openLaunchDialog(inst)}
-                        style={styles.launchTabBtn}
+                        style={[
+                          styles.launchTabBtn,
+                          { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
+                        ]}
                         accessibilityLabel={`New window or tab in ${inst.name}`}
                       >
-                        <Ionicons name="add" size={18} color="#79c0ff" />
+                        <Ionicons name="add" size={18} color={palette.accent} />
                       </TouchableOpacity>
                     </View>
 
@@ -1692,11 +1915,16 @@ export function SessionsScreen({
       )}
 
       {config && selectMode && (
-        <View style={styles.broadcastBar}>
+        <View
+          style={[
+            styles.broadcastBar,
+            { backgroundColor: palette.surface, borderTopColor: palette.border },
+          ]}
+        >
           <View style={styles.broadcastTopRow}>
             <View style={styles.broadcastCountRow}>
-              <View style={styles.broadcastCountDot} />
-              <Text style={styles.broadcastCountText}>
+              <View style={[styles.broadcastCountDot, { backgroundColor: palette.accent }]} />
+              <Text style={[styles.broadcastCountText, { color: palette.text }]}>
                 {selectedTargets.length} selected
               </Text>
             </View>
@@ -1706,10 +1934,11 @@ export function SessionsScreen({
                 disabled={visibleWindowKeys.length === 0}
                 style={[
                   styles.broadcastPillBtn,
+                  { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
                   visibleWindowKeys.length === 0 && styles.broadcastBtnDisabled,
                 ]}
               >
-                <Text style={styles.broadcastPillText}>
+                <Text style={[styles.broadcastPillText, { color: palette.text }]}>
                   {allVisibleSelected ? 'Clear' : 'All'}
                 </Text>
               </TouchableOpacity>
@@ -1718,10 +1947,11 @@ export function SessionsScreen({
                 disabled={selectedTargets.length === 0 || broadcasting}
                 style={[
                   styles.broadcastCtrlCBtn,
+                  { backgroundColor: `${palette.danger}22`, borderColor: `${palette.danger}88` },
                   (selectedTargets.length === 0 || broadcasting) && styles.broadcastBtnDisabled,
                 ]}
               >
-                <Text style={styles.broadcastCtrlCText}>Ctrl+C</Text>
+                <Text style={[styles.broadcastCtrlCText, { color: palette.danger }]}>Ctrl+C</Text>
               </TouchableOpacity>
             </View>
           </View>
@@ -1731,7 +1961,7 @@ export function SessionsScreen({
               value={broadcastText}
               onChangeText={setBroadcastText}
               placeholder="Broadcast command..."
-              placeholderTextColor="#6e7681"
+              placeholderTextColor={palette.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
               returnKeyType="send"
@@ -1740,7 +1970,10 @@ export function SessionsScreen({
                   void handleBroadcast({ text: broadcastText, submit: true });
                 }
               }}
-              style={styles.broadcastInput}
+              style={[
+                styles.broadcastInput,
+                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+              ]}
             />
             <TouchableOpacity
               onPress={() => {
@@ -1751,17 +1984,18 @@ export function SessionsScreen({
               disabled={selectedTargets.length === 0 || !broadcastText.trim() || broadcasting}
               style={[
                 styles.broadcastSendBtn,
+                { backgroundColor: palette.accent },
                 (selectedTargets.length === 0 || !broadcastText.trim() || broadcasting) &&
                   styles.broadcastBtnDisabled,
               ]}
               accessibilityLabel="Broadcast to selected sessions"
             >
               {broadcasting ? (
-                <ActivityIndicator size="small" color="#ffffff" />
+                <ActivityIndicator size="small" color={palette.accentText} />
               ) : (
                 <>
-                  <Ionicons name="send" size={14} color="#ffffff" />
-                  <Text style={styles.broadcastSendText}>Send</Text>
+                  <Ionicons name="send" size={14} color={palette.accentText} />
+                  <Text style={[styles.broadcastSendText, { color: palette.accentText }]}>Send</Text>
                 </>
               )}
             </TouchableOpacity>
@@ -1781,11 +2015,17 @@ export function SessionsScreen({
           activeOpacity={1}
           onPress={() => setSwitcherOpen(false)}
         >
-          <View style={styles.modalCard} onStartShouldSetResponder={() => true}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+            onStartShouldSetResponder={() => true}
+          >
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>切换服务器</Text>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>切换服务器</Text>
               <TouchableOpacity onPress={() => setSwitcherOpen(false)}>
-                <Ionicons name="close" size={20} color="#8b949e" />
+                <Ionicons name="close" size={20} color={palette.textMuted} />
               </TouchableOpacity>
             </View>
 
@@ -1795,7 +2035,11 @@ export function SessionsScreen({
                 return (
                   <TouchableOpacity
                     key={p.id}
-                    style={[styles.switcherItem, isActive && styles.switcherItemActive]}
+                    style={[
+                      styles.switcherItem,
+                      { backgroundColor: palette.bg, borderColor: palette.border },
+                      isActive && { borderColor: palette.success },
+                    ]}
                     onPress={async () => {
                       setSwitcherOpen(false);
                       if (!isActive) {
@@ -1806,13 +2050,13 @@ export function SessionsScreen({
                     <Ionicons
                       name={isActive ? 'checkmark-circle' : 'ellipse-outline'}
                       size={20}
-                      color={isActive ? '#3fb950' : '#6e7681'}
+                      color={isActive ? palette.success : palette.textMuted}
                     />
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.switcherItemName} numberOfLines={1}>
+                      <Text style={[styles.switcherItemName, { color: palette.text }]} numberOfLines={1}>
                         {p.name}
                       </Text>
-                      <Text style={styles.switcherItemUrl} numberOfLines={1}>
+                      <Text style={[styles.switcherItemUrl, { color: palette.textMuted }]} numberOfLines={1}>
                         {p.url}
                       </Text>
                     </View>
@@ -1822,14 +2066,17 @@ export function SessionsScreen({
             </View>
 
             <TouchableOpacity
-              style={styles.modalLinkBtn}
+              style={[
+                styles.modalLinkBtn,
+                { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
+              ]}
               onPress={() => {
                 setSwitcherOpen(false);
                 onOpenSettings();
               }}
             >
-              <Ionicons name="settings-outline" size={16} color="#79c0ff" />
-              <Text style={styles.modalLinkText}>管理服务器配置</Text>
+              <Ionicons name="settings-outline" size={16} color={palette.accent} />
+              <Text style={[styles.modalLinkText, { color: palette.accent }]}>管理服务器配置</Text>
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
@@ -1851,9 +2098,15 @@ export function SessionsScreen({
             if (!launching) setLaunchTarget(null);
           }}
         >
-          <View style={styles.modalCard} onStartShouldSetResponder={() => true}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+            onStartShouldSetResponder={() => true}
+          >
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>
                 新建终端 · {launchTarget?.name ?? ''}
               </Text>
               <TouchableOpacity
@@ -1861,12 +2114,12 @@ export function SessionsScreen({
                   if (!launching) setLaunchTarget(null);
                 }}
               >
-                <Ionicons name="close" size={20} color="#8b949e" />
+                <Ionicons name="close" size={20} color={palette.textMuted} />
               </TouchableOpacity>
             </View>
 
             <View style={styles.modalField}>
-              <Text style={styles.modalLabel}>打开方式</Text>
+              <Text style={[styles.modalLabel, { color: palette.text }]}>打开方式</Text>
               <View style={styles.segmentedRow}>
                 {LAUNCH_MODES.map((m) => {
                   const selected = launchMode === m.id;
@@ -1876,13 +2129,14 @@ export function SessionsScreen({
                       onPress={() => setLaunchMode(m.id)}
                       style={[
                         styles.segmentedBtn,
-                        selected && styles.segmentedBtnActive,
+                        { backgroundColor: palette.bg, borderColor: palette.border },
+                        selected && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
                       ]}
                     >
                       <Text
                         style={[
                           styles.segmentedText,
-                          selected && styles.segmentedTextActive,
+                          { color: selected ? palette.accent : palette.textMuted },
                         ]}
                       >
                         {m.label}
@@ -1894,26 +2148,32 @@ export function SessionsScreen({
             </View>
 
             <View style={styles.modalField}>
-              <Text style={styles.modalLabel}>标题（可选）</Text>
+              <Text style={[styles.modalLabel, { color: palette.text }]}>标题（可选）</Text>
               <TextInput
                 value={launchTitle}
                 onChangeText={setLaunchTitle}
                 placeholder="例如：Claude Code"
-                placeholderTextColor="#6e7681"
-                style={styles.modalInput}
+                placeholderTextColor={palette.textMuted}
+                style={[
+                  styles.modalInput,
+                  { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                ]}
               />
             </View>
 
             <View style={styles.modalField}>
-              <Text style={styles.modalLabel}>工作目录 CWD（可选）</Text>
+              <Text style={[styles.modalLabel, { color: palette.text }]}>工作目录 CWD（可选）</Text>
               <TextInput
                 value={launchCwd}
                 onChangeText={setLaunchCwd}
                 placeholder="例如：~/projects/my-app"
-                placeholderTextColor="#6e7681"
+                placeholderTextColor={palette.textMuted}
                 autoCapitalize="none"
                 autoCorrect={false}
-                style={styles.modalInput}
+                style={[
+                  styles.modalInput,
+                  { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                ]}
               />
             </View>
 
@@ -1921,19 +2181,23 @@ export function SessionsScreen({
               <TouchableOpacity
                 onPress={() => setLaunchTarget(null)}
                 disabled={launching}
-                style={styles.modalCancelBtn}
+                style={[styles.modalCancelBtn, { backgroundColor: palette.surfaceElevated }]}
               >
-                <Text style={styles.modalCancelText}>取消</Text>
+                <Text style={[styles.modalCancelText, { color: palette.text }]}>取消</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={handleConfirmLaunch}
                 disabled={launching}
-                style={[styles.modalConfirmBtn, launching && { opacity: 0.6 }]}
+                style={[
+                  styles.modalConfirmBtn,
+                  { backgroundColor: palette.accent },
+                  launching && { opacity: 0.6 },
+                ]}
               >
                 {launching ? (
-                  <ActivityIndicator size="small" color="#ffffff" />
+                  <ActivityIndicator size="small" color={palette.accentText} />
                 ) : (
-                  <Text style={styles.modalConfirmText}>启动</Text>
+                  <Text style={[styles.modalConfirmText, { color: palette.accentText }]}>启动</Text>
                 )}
               </TouchableOpacity>
             </View>
@@ -1957,27 +2221,36 @@ export function SessionsScreen({
             if (!renaming) setRenameTarget(null);
           }}
         >
-          <View style={styles.modalCard} onStartShouldSetResponder={() => true}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+            onStartShouldSetResponder={() => true}
+          >
             <View style={styles.modalHeader}>
-              <Text style={styles.modalTitle}>重命名窗口</Text>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>重命名窗口</Text>
               <TouchableOpacity
                 onPress={() => {
                   if (!renaming) setRenameTarget(null);
                 }}
               >
-                <Ionicons name="close" size={20} color="#8b949e" />
+                <Ionicons name="close" size={20} color={palette.textMuted} />
               </TouchableOpacity>
             </View>
 
             <View style={styles.modalField}>
-              <Text style={styles.modalLabel}>窗口标题</Text>
+              <Text style={[styles.modalLabel, { color: palette.text }]}>窗口标题</Text>
               <TextInput
                 value={renameText}
                 onChangeText={setRenameText}
                 placeholder="输入新的窗口标题"
-                placeholderTextColor="#6e7681"
+                placeholderTextColor={palette.textMuted}
                 autoFocus
-                style={styles.modalInput}
+                style={[
+                  styles.modalInput,
+                  { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                ]}
                 onSubmitEditing={handleConfirmRename}
               />
             </View>
@@ -1986,22 +2259,23 @@ export function SessionsScreen({
               <TouchableOpacity
                 onPress={() => setRenameTarget(null)}
                 disabled={renaming}
-                style={styles.modalCancelBtn}
+                style={[styles.modalCancelBtn, { backgroundColor: palette.surfaceElevated }]}
               >
-                <Text style={styles.modalCancelText}>取消</Text>
+                <Text style={[styles.modalCancelText, { color: palette.text }]}>取消</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 onPress={handleConfirmRename}
                 disabled={renaming || !renameText.trim()}
                 style={[
                   styles.modalConfirmBtn,
+                  { backgroundColor: palette.accent },
                   (renaming || !renameText.trim()) && { opacity: 0.5 },
                 ]}
               >
                 {renaming ? (
-                  <ActivityIndicator size="small" color="#ffffff" />
+                  <ActivityIndicator size="small" color={palette.accentText} />
                 ) : (
-                  <Text style={styles.modalConfirmText}>保存</Text>
+                  <Text style={[styles.modalConfirmText, { color: palette.accentText }]}>保存</Text>
                 )}
               </TouchableOpacity>
             </View>

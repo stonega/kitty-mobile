@@ -4,6 +4,7 @@ import type {
   ServerMetrics,
   ServerProfile,
   SessionsResponse,
+  TerminalThemeColors,
 } from '../types/kitty';
 
 function normalizeBaseUrl(url: string): string {
@@ -157,6 +158,26 @@ export async function fetchSessions(cfg: ServerConfig): Promise<SessionsResponse
     throw new Error(`Failed to fetch sessions (HTTP ${res.status})`);
   }
   return res.json();
+}
+
+export async function fetchServerTheme(cfg: ServerConfig): Promise<TerminalThemeColors | null> {
+  const base = normalizeBaseUrl(cfg.url);
+  if (!base) return null;
+  try {
+    const res = await fetch(`${base}/api/theme`, {
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+      },
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { colors?: TerminalThemeColors | null };
+    if (data?.colors && typeof data.colors === 'object') {
+      return data.colors;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export interface LaunchWindowOptions {

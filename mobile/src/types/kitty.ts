@@ -106,6 +106,9 @@ export interface TerminalThemeColors {
   cursor?: string;
   selectionBackground?: string;
   selectionForeground?: string;
+  activeTabBackground?: string;
+  activeTabForeground?: string;
+  activeBorderColor?: string;
   black?: string;
   red?: string;
   green?: string;

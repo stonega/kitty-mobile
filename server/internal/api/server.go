@@ -58,7 +58,7 @@ func NewServer(cfg Config) *Server {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.8.0"
+		cfg.Version = "0.9.0"
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = defaultWSPingInterval
@@ -97,6 +97,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/metrics", s.withAuth(s.handleMetrics))
+	s.mux.HandleFunc("GET /api/theme", s.withAuth(s.handleGetTheme))
 	s.mux.HandleFunc("GET /api/sessions", s.withAuth(s.handleListSessions))
 	s.mux.HandleFunc("GET /api/window/text", s.withAuth(s.handleGetWindowText))
 	s.mux.HandleFunc("GET /api/window/plain", s.withAuth(s.handleGetWindowPlain))
@@ -853,6 +854,69 @@ type wsScreenMsg struct {
 	ProgramStatus []kitty.ProgramStatus `json:"program_status,omitempty"`
 	Colors        *kitty.ThemeColors    `json:"colors,omitempty"`
 	TS            int64                 `json:"ts"`
+}
+
+func (s *Server) handleGetTheme(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+
+	instances, err := kitty.ListInstances(ctx, s.cfg.SocketGlob)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	var (
+		focusedSock string
+		focusedID   int
+		activeSock  string
+		activeID    int
+		firstSock   string
+		firstID     int
+	)
+	for _, inst := range instances {
+		for _, osw := range inst.OSWindows {
+			for _, tab := range osw.Tabs {
+				for _, win := range tab.Windows {
+					if firstID == 0 {
+						firstSock = inst.Socket
+						firstID = win.ID
+					}
+					if activeID == 0 && win.IsActive {
+						activeSock = inst.Socket
+						activeID = win.ID
+					}
+					if focusedID == 0 && win.IsFocused {
+						focusedSock = inst.Socket
+						focusedID = win.ID
+					}
+				}
+			}
+		}
+	}
+
+	sock, winID := focusedSock, focusedID
+	if winID == 0 {
+		sock, winID = activeSock, activeID
+	}
+	if winID == 0 {
+		sock, winID = firstSock, firstID
+	}
+	if winID == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"colors": nil})
+		return
+	}
+
+	colors, err := kitty.GetColors(ctx, sock, winID)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"colors":    colors,
+		"socket":    sock,
+		"window_id": winID,
+	})
 }
 
 func (s *Server) handleGetWindowColors(w http.ResponseWriter, r *http.Request) {

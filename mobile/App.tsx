@@ -2,11 +2,16 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { resolveBestEndpoint } from './src/lib/api';
+import { fetchServerTheme, resolveBestEndpoint } from './src/lib/api';
+import { AppThemeContext, DEFAULT_PALETTE, deriveAppPalette } from './src/lib/appTheme';
 import {
+  loadAppThemeSync,
+  loadCachedKittyColors,
   loadHomeLayout,
   loadServerProfiles,
   loadSessionDisplayMode,
+  saveAppThemeSync,
+  saveCachedKittyColors,
   saveHomeLayout,
   saveServerProfiles,
   saveSessionDisplayMode,
@@ -21,6 +26,7 @@ import type {
   ServerConfig,
   ServerProfile,
   SessionDisplayMode,
+  TerminalThemeColors,
 } from './src/types/kitty';
 
 type Route = 'sessions' | 'terminal' | 'settings';
@@ -33,11 +39,14 @@ export default function App() {
   const [activeLatencyMs, setActiveLatencyMs] = useState<number | null>(null);
   const [homeLayout, setHomeLayout] = useState<HomeLayoutMode>('tabs');
   const [displayMode, setDisplayMode] = useState<SessionDisplayMode>('list');
+  const [appThemeSync, setAppThemeSync] = useState<boolean>(true);
+  const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
   const lastBackPressRef = useRef<number>(0);
   const resolveSeqRef = useRef(0);
+  const lastColorsJsonRef = useRef<string>('');
 
   const resolveForProfile = useCallback(async (profile: ServerProfile | null) => {
     const seq = ++resolveSeqRef.current;
@@ -87,17 +96,36 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([loadServerProfiles(), loadHomeLayout(), loadSessionDisplayMode()])
-      .then(async ([{ profiles: savedProfiles, activeId }, savedLayout, savedDisplay]) => {
-        if (cancelled) return;
-        setProfiles(savedProfiles);
-        setActiveProfileId(activeId);
-        setHomeLayout(savedLayout);
-        setDisplayMode(savedDisplay);
-        const initialActive =
-          savedProfiles.find((p) => p.id === activeId) ?? savedProfiles[0] ?? null;
-        await resolveForProfile(initialActive);
-      })
+    Promise.all([
+      loadServerProfiles(),
+      loadHomeLayout(),
+      loadSessionDisplayMode(),
+      loadAppThemeSync(),
+      loadCachedKittyColors(),
+    ])
+      .then(
+        async ([
+          { profiles: savedProfiles, activeId },
+          savedLayout,
+          savedDisplay,
+          savedThemeSync,
+          cachedColors,
+        ]) => {
+          if (cancelled) return;
+          setProfiles(savedProfiles);
+          setActiveProfileId(activeId);
+          setHomeLayout(savedLayout);
+          setDisplayMode(savedDisplay);
+          setAppThemeSync(savedThemeSync);
+          if (cachedColors) {
+            lastColorsJsonRef.current = JSON.stringify(cachedColors);
+            setKittyColors(cachedColors);
+          }
+          const initialActive =
+            savedProfiles.find((p) => p.id === activeId) ?? savedProfiles[0] ?? null;
+          await resolveForProfile(initialActive);
+        }
+      )
       .finally(() => {
         if (!cancelled) setLoaded(true);
       });
@@ -158,59 +186,97 @@ export default function App() {
     void saveSessionDisplayMode(mode).catch(() => {});
   }, []);
 
+  const handleToggleAppThemeSync = useCallback((enabled: boolean) => {
+    setAppThemeSync(enabled);
+    void saveAppThemeSync(enabled).catch(() => {});
+  }, []);
+
+  const handleKittyColorsUpdate = useCallback((colors: TerminalThemeColors) => {
+    const serialized = JSON.stringify(colors);
+    if (serialized === lastColorsJsonRef.current) return;
+    lastColorsJsonRef.current = serialized;
+    setKittyColors(colors);
+    void saveCachedKittyColors(colors).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!config) return;
+    let cancelled = false;
+    fetchServerTheme(config)
+      .then((colors) => {
+        if (cancelled || !colors) return;
+        handleKittyColorsUpdate(colors);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [config, handleKittyColorsUpdate]);
+
+  const palette = useMemo(
+    () => (appThemeSync ? deriveAppPalette(kittyColors) : DEFAULT_PALETTE),
+    [appThemeSync, kittyColors]
+  );
+
   if (!loaded) {
     return null;
   }
 
   return (
-    <SafeAreaProvider>
-      <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-        <StatusBar style="light" />
-        {route === 'settings' && (
-          <SettingsScreen
-            profiles={profiles}
-            activeProfileId={activeProfile?.id ?? null}
-            onSaveProfiles={handleSaveProfiles}
-            homeLayout={homeLayout}
-            onChangeHomeLayout={handleChangeHomeLayout}
-            displayMode={displayMode}
-            onChangeDisplayMode={handleChangeDisplayMode}
-            onBack={() => setRoute('sessions')}
-          />
-        )}
+    <AppThemeContext.Provider value={palette}>
+      <SafeAreaProvider>
+        <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>
+          <StatusBar style={palette.isDark ? 'light' : 'dark'} />
+          {route === 'settings' && (
+            <SettingsScreen
+              profiles={profiles}
+              activeProfileId={activeProfile?.id ?? null}
+              onSaveProfiles={handleSaveProfiles}
+              homeLayout={homeLayout}
+              onChangeHomeLayout={handleChangeHomeLayout}
+              displayMode={displayMode}
+              onChangeDisplayMode={handleChangeDisplayMode}
+              appThemeSync={appThemeSync}
+              onToggleAppThemeSync={handleToggleAppThemeSync}
+              kittyColors={kittyColors}
+              onBack={() => setRoute('sessions')}
+            />
+          )}
 
-        {route === 'terminal' && config && selected && (
-          <TerminalScreen
-            config={config}
-            activeRoute={activeRoute}
-            onRouteResolved={handleRouteResolved}
-            selected={selected}
-            onBack={() => setRoute('sessions')}
-            onSelectWindow={(win) => setSelected(win)}
-          />
-        )}
+          {route === 'terminal' && config && selected && (
+            <TerminalScreen
+              config={config}
+              activeRoute={activeRoute}
+              onRouteResolved={handleRouteResolved}
+              selected={selected}
+              onKittyColorsUpdate={handleKittyColorsUpdate}
+              onBack={() => setRoute('sessions')}
+              onSelectWindow={(win) => setSelected(win)}
+            />
+          )}
 
-        {route === 'sessions' && (
-          <SessionsScreen
-            config={config}
-            activeRoute={activeRoute}
-            activeLatencyMs={activeLatencyMs}
-            onRouteResolved={handleRouteResolved}
-            profiles={profiles}
-            activeProfile={activeProfile}
-            onSwitchProfile={handleSwitchProfile}
-            homeLayout={homeLayout}
-            displayMode={displayMode}
-            onChangeDisplayMode={handleChangeDisplayMode}
-            onSelectWindow={(win) => {
-              setSelected(win);
-              setRoute('terminal');
-            }}
-            onOpenSettings={() => setRoute('settings')}
-          />
-        )}
-      </SafeAreaView>
-    </SafeAreaProvider>
+          {route === 'sessions' && (
+            <SessionsScreen
+              config={config}
+              activeRoute={activeRoute}
+              activeLatencyMs={activeLatencyMs}
+              onRouteResolved={handleRouteResolved}
+              profiles={profiles}
+              activeProfile={activeProfile}
+              onSwitchProfile={handleSwitchProfile}
+              homeLayout={homeLayout}
+              displayMode={displayMode}
+              onChangeDisplayMode={handleChangeDisplayMode}
+              onSelectWindow={(win) => {
+                setSelected(win);
+                setRoute('terminal');
+              }}
+              onOpenSettings={() => setRoute('settings')}
+            />
+          )}
+        </SafeAreaView>
+      </SafeAreaProvider>
+    </AppThemeContext.Provider>
   );
 }
 

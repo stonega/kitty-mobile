@@ -5,6 +5,7 @@ import type {
   ServerConfig,
   ServerProfile,
   SessionDisplayMode,
+  TerminalThemeColors,
 } from '../types/kitty';
 
 const KEY_URL = 'kitty_mobile_server_url';
@@ -14,6 +15,8 @@ const KEY_ACTIVE_PROFILE_ID = 'kitty_mobile_active_profile_id';
 const KEY_PINNED_WINDOWS = 'kitty_mobile_pinned_windows';
 const KEY_HOME_LAYOUT = 'kitty_mobile_home_layout';
 const KEY_SESSION_DISPLAY_MODE = 'kitty_mobile_session_display_mode';
+const KEY_APP_THEME_SYNC = 'kitty_mobile_app_theme_sync';
+const KEY_CACHED_KITTY_COLORS = 'kitty_mobile_cached_kitty_colors';
 
 async function setItem(key: string, value: string): Promise<void> {
   if (Platform.OS === 'web') {
@@ -241,4 +244,32 @@ export async function loadSessionDisplayMode(): Promise<SessionDisplayMode> {
 
 export async function saveSessionDisplayMode(mode: SessionDisplayMode): Promise<void> {
   await setItem(KEY_SESSION_DISPLAY_MODE, mode);
+}
+
+export async function loadAppThemeSync(): Promise<boolean> {
+  const raw = await getItem(KEY_APP_THEME_SYNC);
+  if (raw === 'false' || raw === '0') return false;
+  return true;
+}
+
+export async function saveAppThemeSync(enabled: boolean): Promise<void> {
+  await setItem(KEY_APP_THEME_SYNC, enabled ? 'true' : 'false');
+}
+
+export async function loadCachedKittyColors(): Promise<TerminalThemeColors | null> {
+  const raw = await getItem(KEY_CACHED_KITTY_COLORS);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as TerminalThemeColors;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedKittyColors(colors: TerminalThemeColors): Promise<void> {
+  await setItem(KEY_CACHED_KITTY_COLORS, JSON.stringify(colors));
 }

@@ -449,6 +449,9 @@ type ThemeColors struct {
 	Cursor              string `json:"cursor,omitempty"`
 	SelectionBackground string `json:"selectionBackground,omitempty"`
 	SelectionForeground string `json:"selectionForeground,omitempty"`
+	ActiveTabBackground string `json:"activeTabBackground,omitempty"`
+	ActiveTabForeground string `json:"activeTabForeground,omitempty"`
+	ActiveBorderColor   string `json:"activeBorderColor,omitempty"`
 	Black               string `json:"black,omitempty"`
 	Red                 string `json:"red,omitempty"`
 	Green               string `json:"green,omitempty"`
@@ -494,6 +497,12 @@ func ParseKittyColors(raw string) *ThemeColors {
 			c.SelectionBackground = val
 		case "selection_foreground":
 			c.SelectionForeground = val
+		case "active_tab_background":
+			c.ActiveTabBackground = val
+		case "active_tab_foreground":
+			c.ActiveTabForeground = val
+		case "active_border_color":
+			c.ActiveBorderColor = val
 		case "color0":
 			c.Black = val
 			found = true

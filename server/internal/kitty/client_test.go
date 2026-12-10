@@ -594,3 +594,81 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 		}
 	})
 }
+
+func TestParseKittyColors(t *testing.T) {
+	t.Run("parses full palette including tab and border colors", func(t *testing.T) {
+		raw := strings.Join([]string{
+			"foreground                #cdd6f4",
+			"background                #1e1e2e",
+			"cursor                    #f5e0dc",
+			"selection_foreground      #1e1e2e",
+			"selection_background      #f5e0dc",
+			"active_tab_foreground     #11111b",
+			"active_tab_background     #cba6f7",
+			"active_border_color       #b4befe",
+			"inactive_border_color     none",
+			"color0                    #45475a",
+			"color1                    #f38ba8",
+			"color2                    #a6e3a1",
+			"color3                    #f9e2af",
+			"color4                    #89b4fa",
+			"color5                    #f5c2e7",
+			"color6                    #94e2d5",
+			"color7                    #bac2de",
+			"color8                    #585b70",
+			"color9                    #f38ba8",
+			"color10                   #a6e3a1",
+			"color11                   #f9e2af",
+			"color12                   #89b4fa",
+			"color13                   #f5c2e7",
+			"color14                   #94e2d5",
+			"color15                   #a6adc8",
+		}, "\n")
+
+		c := ParseKittyColors(raw)
+		if c == nil {
+			t.Fatal("expected non-nil ThemeColors")
+		}
+		if c.Background != "#1e1e2e" || c.Foreground != "#cdd6f4" || c.Cursor != "#f5e0dc" {
+			t.Fatalf("unexpected core colors: %+v", c)
+		}
+		if c.SelectionBackground != "#f5e0dc" || c.SelectionForeground != "#1e1e2e" {
+			t.Fatalf("unexpected selection colors: %+v", c)
+		}
+		if c.ActiveTabBackground != "#cba6f7" {
+			t.Fatalf("ActiveTabBackground = %q, want #cba6f7", c.ActiveTabBackground)
+		}
+		if c.ActiveTabForeground != "#11111b" {
+			t.Fatalf("ActiveTabForeground = %q, want #11111b", c.ActiveTabForeground)
+		}
+		if c.ActiveBorderColor != "#b4befe" {
+			t.Fatalf("ActiveBorderColor = %q, want #b4befe", c.ActiveBorderColor)
+		}
+		if c.Black != "#45475a" || c.BrightWhite != "#a6adc8" {
+			t.Fatalf("unexpected ANSI colors: black=%q brightWhite=%q", c.Black, c.BrightWhite)
+		}
+
+		// Verify JSON field names match xterm.js / mobile contract
+		encoded, err := json.Marshal(c)
+		if err != nil {
+			t.Fatalf("marshal ThemeColors: %v", err)
+		}
+		var asMap map[string]string
+		if err := json.Unmarshal(encoded, &asMap); err != nil {
+			t.Fatalf("unmarshal ThemeColors map: %v", err)
+		}
+		if asMap["activeTabBackground"] != "#cba6f7" || asMap["activeTabForeground"] != "#11111b" || asMap["activeBorderColor"] != "#b4befe" {
+			t.Fatalf("unexpected JSON keys/values: %+v", asMap)
+		}
+	})
+
+	t.Run("ignores non-hex values and returns nil when empty", func(t *testing.T) {
+		raw := "background none\nactive_tab_background none\nactive_border_color none\n"
+		if c := ParseKittyColors(raw); c != nil {
+			t.Fatalf("expected nil for non-hex values, got %+v", c)
+		}
+		if c := ParseKittyColors(""); c != nil {
+			t.Fatalf("expected nil for empty string, got %+v", c)
+		}
+	})
+}

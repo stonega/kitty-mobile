@@ -26,7 +26,7 @@ import (
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 )
 
-var version = "0.8.0"
+var version = "0.9.0"
 
 type pairingPayload struct {
 	URL      string `json:"url"`
