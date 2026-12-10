@@ -2519,9 +2519,9 @@ const styles = StyleSheet.create({
     letterSpacing: -0.3,
   },
   routeBadge: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 999,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
     borderWidth: 1,
   },
   routeBadgeLan: {
