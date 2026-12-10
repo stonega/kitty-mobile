@@ -994,8 +994,15 @@ export function SessionsScreen({
     const isSelected = selectedSet.has(winKey);
     const cleanTabTitle = tab.title?.trim() || '';
     const cleanWinTitle = win.title?.trim() || '';
+    const rawTab =
+      inst.os_windows.flatMap((o) => o.tabs).find((t) => t.id === tab.id) ?? tab;
+    const totalPanes = rawTab.windows.length;
+    const paneIndex =
+      totalPanes > 1 ? Math.max(1, rawTab.windows.findIndex((w) => w.id === win.id) + 1) : 0;
     const displayTabBadge =
-      showTabBadge && cleanTabTitle.length > 0 && cleanTabTitle !== cleanWinTitle;
+      (showTabBadge || totalPanes > 1) &&
+      cleanTabTitle.length > 0 &&
+      (totalPanes > 1 || cleanTabTitle !== cleanWinTitle);
 
     return (
       <TouchableOpacity
@@ -1184,8 +1191,15 @@ export function SessionsScreen({
     const isSelected = selectedSet.has(winKey);
     const cleanTabTitle = tab.title?.trim() || '';
     const cleanWinTitle = win.title?.trim() || '';
+    const rawTab =
+      inst.os_windows.flatMap((o) => o.tabs).find((t) => t.id === tab.id) ?? tab;
+    const totalPanes = rawTab.windows.length;
+    const paneIndex =
+      totalPanes > 1 ? Math.max(1, rawTab.windows.findIndex((w) => w.id === win.id) + 1) : 0;
     const displayTabBadge =
-      showTabBadge && cleanTabTitle.length > 0 && cleanTabTitle !== cleanWinTitle;
+      (showTabBadge || totalPanes > 1) &&
+      cleanTabTitle.length > 0 &&
+      (totalPanes > 1 || cleanTabTitle !== cleanWinTitle);
 
     return (
       <TouchableOpacity
@@ -1250,6 +1264,33 @@ export function SessionsScreen({
                 {badge.label}
               </Text>
             </View>
+            {totalPanes > 1 && paneIndex > 0 && (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 2,
+                  paddingHorizontal: 5,
+                  paddingVertical: 2,
+                  borderRadius: 5,
+                  borderWidth: 1,
+                  backgroundColor: `${palette.accent}1a`,
+                  borderColor: `${palette.accent}55`,
+                }}
+              >
+                <Ionicons name="browsers-outline" size={10} color={palette.accent} />
+                <Text
+                  style={{
+                    fontSize: 10,
+                    fontWeight: '700',
+                    color: palette.accent,
+                    fontVariant: ['tabular-nums'],
+                  }}
+                >
+                  {paneIndex}/{totalPanes}
+                </Text>
+              </View>
+            )}
           </View>
           <TouchableOpacity
             onPress={() => togglePin(inst.socket, win.id)}
