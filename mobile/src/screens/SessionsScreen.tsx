@@ -132,6 +132,7 @@ export function SessionsScreen({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [refreshTick, setRefreshTick] = useState(1);
   const inFlightRef = useRef(false);
 
   // Pinned windows state (`${socket}::${windowId}`)
@@ -376,10 +377,19 @@ export function SessionsScreen({
   }, [load]);
 
   useEffect(() => {
-    if (!config || !autoRefresh) return;
+    if (!config || !autoRefresh) {
+      setRefreshTick(0);
+      return;
+    }
+    setRefreshTick(1);
+    let step = 1;
     const timer = setInterval(() => {
-      void load(false, true);
-    }, 5000);
+      step = step >= 5 ? 1 : step + 1;
+      setRefreshTick(step);
+      if (step === 5) {
+        void load(false, true);
+      }
+    }, 1000);
     return () => clearInterval(timer);
   }, [config, autoRefresh, load]);
 
@@ -1277,60 +1287,78 @@ export function SessionsScreen({
               </View>
             );
           })()}
-          {config && activeRoute && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 4 }}>
-              <View
-                style={[
-                  styles.routeBadge,
-                  activeRoute === 'lan'
-                    ? { backgroundColor: `${palette.success}26`, borderColor: `${palette.success}55` }
-                    : { backgroundColor: `${palette.accent}26`, borderColor: `${palette.accent}55` },
-                ]}
-              >
-                <Text
+          {config && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
+              {activeRoute && (
+                <View
                   style={[
-                    styles.routeBadgeText,
+                    styles.routeBadge,
                     activeRoute === 'lan'
-                      ? { color: palette.success }
-                      : { color: palette.accent },
+                      ? { backgroundColor: `${palette.success}26`, borderColor: `${palette.success}55` }
+                      : { backgroundColor: `${palette.accent}26`, borderColor: `${palette.accent}55` },
                   ]}
                 >
-                  {activeRoute === 'lan' ? 'LAN' : 'REMOTE'}
-                  {typeof activeLatencyMs === 'number' ? ` ${Math.round(activeLatencyMs)}ms` : ''}
-                </Text>
-              </View>
+                  <Text
+                    style={[
+                      styles.routeBadgeText,
+                      activeRoute === 'lan'
+                        ? { color: palette.success }
+                        : { color: palette.accent },
+                    ]}
+                  >
+                    {activeRoute === 'lan' ? 'LAN' : 'REMOTE'}
+                    {typeof activeLatencyMs === 'number' ? ` ${Math.round(activeLatencyMs)}ms` : ''}
+                  </Text>
+                </View>
+              )}
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  setAutoRefresh((prev) => !prev);
+                }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 3,
+                  paddingHorizontal: 7,
+                  paddingVertical: 4,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  backgroundColor: autoRefresh ? `${palette.success}18` : palette.surfaceElevated,
+                  borderColor: autoRefresh ? `${palette.success}55` : palette.border,
+                }}
+                accessibilityLabel={
+                  autoRefresh ? 'Pause 5s auto-refresh' : 'Enable 5s auto-refresh'
+                }
+              >
+                {[1, 2, 3, 4, 5].map((idx) => {
+                  const lit = autoRefresh && refreshTick >= idx;
+                  return (
+                    <View
+                      key={idx}
+                      style={{
+                        width: 4,
+                        height: 8,
+                        borderRadius: 2,
+                        backgroundColor: lit
+                          ? palette.success
+                          : autoRefresh
+                            ? `${palette.success}30`
+                            : `${palette.textMuted}40`,
+                      }}
+                    />
+                  );
+                })}
+              </TouchableOpacity>
             </View>
           )}
         </View>
         <View style={styles.headerActions}>
           {config && (
             <>
-              <TouchableOpacity
-                onPress={() => setAutoRefresh((prev) => !prev)}
-                style={[
-                  styles.autoRefreshBtn,
-                  { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                  autoRefresh && { backgroundColor: `${palette.success}22`, borderColor: `${palette.success}66` },
-                ]}
-                accessibilityLabel={
-                  autoRefresh ? 'Disable 5s auto-refresh' : 'Enable 5s auto-refresh'
-                }
-              >
-                <View
-                  style={[
-                    styles.autoRefreshDot,
-                    { backgroundColor: autoRefresh ? palette.success : palette.textMuted },
-                  ]}
-                />
-                <Text
-                  style={[
-                    styles.autoRefreshText,
-                    { color: autoRefresh ? palette.success : palette.textMuted },
-                  ]}
-                >
-                  5s
-                </Text>
-              </TouchableOpacity>
               <TouchableOpacity
                 onPress={handleToggleDisplayMode}
                 style={[
