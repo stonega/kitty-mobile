@@ -150,6 +150,7 @@ export function SessionsScreen({
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
+  const [filterMenuOpen, setFilterMenuOpen] = useState(false);
 
   // Selected OS Window tab key for `tabs` home layout
   const [selectedOsWindowKey, setSelectedOsWindowKey] = useState<string | null>(null);
@@ -199,6 +200,10 @@ export function SessionsScreen({
         setSwitcherOpen(false);
         return true;
       }
+      if (filterMenuOpen) {
+        setFilterMenuOpen(false);
+        return true;
+      }
       if (launchTarget) {
         setLaunchTarget(null);
         return true;
@@ -218,7 +223,7 @@ export function SessionsScreen({
       return false;
     });
     return () => sub.remove();
-  }, [selectMode, exitSelectMode, switcherOpen, launchTarget, renameTarget, searchQuery, filterMode]);
+  }, [selectMode, exitSelectMode, switcherOpen, filterMenuOpen, launchTarget, renameTarget, searchQuery, filterMode]);
 
   useEffect(() => {
     loadPinnedWindows()
@@ -1389,13 +1394,19 @@ export function SessionsScreen({
         <View
           style={[
             styles.toolbar,
-            { backgroundColor: palette.bg, borderBottomColor: palette.border },
+            {
+              backgroundColor: palette.bg,
+              borderBottomColor: palette.border,
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 8,
+            },
           ]}
         >
           <View
             style={[
               styles.searchBox,
-              { backgroundColor: palette.surface, borderColor: palette.border },
+              { flex: 1, backgroundColor: palette.surface, borderColor: palette.border },
             ]}
           >
             <Ionicons name="search" size={16} color={palette.textMuted} />
@@ -1418,54 +1429,143 @@ export function SessionsScreen({
             )}
           </View>
 
-          <View style={styles.chipsRow}>
+          {(() => {
+            const isFiltered = filterMode !== 'all';
+            const isPinnedFilter = filterMode === 'pinned';
+            const activeTint = isPinnedFilter ? palette.warning : palette.accent;
+            const filterLabel =
+              filterMode === 'pinned'
+                ? 'Pinned'
+                : filterMode === 'ai'
+                  ? 'AI'
+                  : filterMode === 'running'
+                    ? 'Running'
+                    : '筛选';
+            return (
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => setFilterMenuOpen(true)}
+                style={{
+                  height: 38,
+                  paddingHorizontal: 11,
+                  borderRadius: 10,
+                  borderWidth: 1,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 5,
+                  backgroundColor: isFiltered ? `${activeTint}22` : palette.surface,
+                  borderColor: isFiltered ? activeTint : palette.border,
+                }}
+                accessibilityLabel="Filter sessions"
+              >
+                <Ionicons
+                  name={isFiltered ? 'funnel' : 'funnel-outline'}
+                  size={15}
+                  color={isFiltered ? activeTint : palette.textMuted}
+                />
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '600',
+                    color: isFiltered ? activeTint : palette.textMuted,
+                  }}
+                >
+                  {filterLabel}
+                </Text>
+              </TouchableOpacity>
+            );
+          })()}
+        </View>
+      )}
+
+      <Modal
+        visible={filterMenuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFilterMenuOpen(false)}
+      >
+        <TouchableOpacity
+          activeOpacity={1}
+          onPress={() => setFilterMenuOpen(false)}
+          style={styles.modalBackdrop}
+        >
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <View style={styles.modalHeader}>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>筛选会话</Text>
+              <TouchableOpacity onPress={() => setFilterMenuOpen(false)}>
+                <Ionicons name="close" size={20} color={palette.textMuted} />
+              </TouchableOpacity>
+            </View>
             {(
               [
-                { id: 'all', label: `All (${counts.all})` },
-                { id: 'pinned', label: `Pinned (${counts.pinned})` },
-                { id: 'ai', label: `AI (${counts.ai})` },
-                { id: 'running', label: `Running (${counts.running})` },
+                { id: 'all', label: '全部会话 (All)', count: counts.all, icon: 'layers-outline' as const },
+                { id: 'pinned', label: '已置顶 (Pinned)', count: counts.pinned, icon: 'star-outline' as const },
+                { id: 'ai', label: 'AI 代理 (Codex / agy)', count: counts.ai, icon: 'sparkles-outline' as const },
+                { id: 'running', label: '运行中 (Running)', count: counts.running, icon: 'radio-button-on-outline' as const },
               ] as const
-            ).map((chip) => {
-              const active = filterMode === chip.id;
-              const isPinnedChip = chip.id === 'pinned';
+            ).map((opt) => {
+              const active = filterMode === opt.id;
+              const optTint =
+                opt.id === 'pinned'
+                  ? palette.warning
+                  : opt.id === 'running'
+                    ? palette.success
+                    : palette.accent;
               return (
                 <TouchableOpacity
-                  key={chip.id}
-                  onPress={() => setFilterMode(chip.id)}
-                  style={[
-                    styles.chip,
-                    { backgroundColor: palette.surface, borderColor: palette.border },
-                    active &&
-                      (isPinnedChip
-                        ? { backgroundColor: `${palette.warning}22`, borderColor: palette.warning }
-                        : { backgroundColor: `${palette.accent}22`, borderColor: palette.accent }),
-                  ]}
+                  key={opt.id}
+                  activeOpacity={0.75}
+                  onPress={() => {
+                    if (Platform.OS !== 'web') {
+                      Haptics.selectionAsync().catch(() => {});
+                    }
+                    setFilterMode(opt.id);
+                    setFilterMenuOpen(false);
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 10,
+                    paddingHorizontal: 12,
+                    paddingVertical: 11,
+                    borderRadius: 10,
+                    borderWidth: 1,
+                    backgroundColor: active ? `${optTint}18` : palette.bg,
+                    borderColor: active ? optTint : palette.border,
+                  }}
                 >
-                  <View style={styles.chipInner}>
-                    {isPinnedChip && (
-                      <Ionicons
-                        name={active ? 'star' : 'star-outline'}
-                        size={12}
-                        color={active ? palette.warning : palette.textMuted}
-                      />
-                    )}
-                    <Text
-                      style={[
-                        styles.chipText,
-                        { color: palette.textMuted },
-                        active && { color: isPinnedChip ? palette.warning : palette.accent },
-                      ]}
-                    >
-                      {chip.label}
-                    </Text>
-                  </View>
+                  <Ionicons name={opt.icon} size={17} color={active ? optTint : palette.textMuted} />
+                  <Text
+                    style={{
+                      flex: 1,
+                      fontSize: 14,
+                      fontWeight: active ? '700' : '500',
+                      color: active ? optTint : palette.text,
+                    }}
+                  >
+                    {opt.label}
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: '600',
+                      color: active ? optTint : palette.textMuted,
+                    }}
+                  >
+                    {opt.count}
+                  </Text>
+                  {active && <Ionicons name="checkmark" size={18} color={optTint} />}
                 </TouchableOpacity>
               );
             })}
           </View>
-        </View>
-      )}
+        </TouchableOpacity>
+      </Modal>
 
       {config && homeLayout === 'tabs' && osWindowItems.length > 0 && (
         <View
