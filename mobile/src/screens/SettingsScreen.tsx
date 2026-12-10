@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   BackHandler,
+  KeyboardAvoidingView,
   Modal,
   Platform,
   ScrollView,
@@ -111,6 +112,7 @@ export function SettingsScreen({
   const [token, setToken] = useState(initialActive?.token ?? '');
   const [testing, setTesting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [editorOpen, setEditorOpen] = useState(profiles.length === 0);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
 
@@ -121,11 +123,15 @@ export function SettingsScreen({
         setScannerOpen(false);
         return true;
       }
+      if (editorOpen) {
+        setEditorOpen(false);
+        return true;
+      }
       onBack();
       return true;
     });
     return () => sub.remove();
-  }, [scannerOpen, onBack]);
+  }, [scannerOpen, editorOpen, onBack]);
 
   const [metrics, setMetrics] = useState<ServerMetrics | null>(null);
   const [metricsLoading, setMetricsLoading] = useState(false);
@@ -196,6 +202,7 @@ export function SettingsScreen({
     setLocalUrl('');
     setToken('');
     setStatusMsg(null);
+    setEditorOpen(true);
   };
 
   const startEditProfile = (profile: ServerProfile) => {
@@ -206,6 +213,7 @@ export function SettingsScreen({
     setLocalUrl(urls.localUrl);
     setToken(profile.token);
     setStatusMsg(null);
+    setEditorOpen(true);
   };
 
   const handleSelectProfile = async (profile: ServerProfile) => {
@@ -361,7 +369,12 @@ export function SettingsScreen({
         ok: true,
         text: `连接成功 (${resolved.route === 'lan' ? 'LAN' : 'REMOTE'})！发现 ${sessions.instances.length} 个 Kitty 实例`,
       });
-      setTimeout(onBack, 600);
+      setTimeout(() => {
+        setEditorOpen(false);
+        if (profiles.length === 0) {
+          onBack();
+        }
+      }, 600);
     } catch (err) {
       setStatusMsg({
         ok: false,
@@ -383,7 +396,19 @@ export function SettingsScreen({
       </View>
 
       <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-        {profiles.length > 0 && (
+        {profiles.length === 0 ? (
+          <TouchableOpacity
+            onPress={startNewProfile}
+            activeOpacity={0.8}
+            style={[
+              styles.qrBtn,
+              { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+            ]}
+          >
+            <Ionicons name="add-circle-outline" size={20} color={palette.accent} />
+            <Text style={[styles.qrBtnText, { color: palette.accent }]}>添加服务器连接</Text>
+          </TouchableOpacity>
+        ) : (
           <View style={styles.profilesSection}>
             <View style={styles.sectionHeaderRow}>
               <Text style={[styles.sectionTitle, { color: palette.textMuted }]}>
@@ -787,138 +812,190 @@ export function SettingsScreen({
             ) : null}
           </View>
         )}
-
-        <View
-          style={[
-            styles.formCard,
-            { backgroundColor: palette.surface, borderColor: palette.border },
-          ]}
-        >
-          <View style={styles.sectionHeaderRow}>
-            <Text style={[styles.formTitle, { color: palette.text }]}>
-              {editingId ? '编辑服务器' : '新增服务器'}
-            </Text>
-            {editingId && profiles.length > 0 && (
-              <TouchableOpacity onPress={startNewProfile}>
-                <Text style={[styles.resetFormText, { color: palette.accent }]}>切换为新增</Text>
-              </TouchableOpacity>
-            )}
-          </View>
-
-          <TouchableOpacity
-            onPress={handleOpenScanner}
-            style={[
-              styles.qrBtn,
-              { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-            ]}
-          >
-            <Ionicons name="qr-code-outline" size={20} color={palette.accent} />
-            <Text style={[styles.qrBtnText, { color: palette.accent }]}>扫描 kitty-bridge 配对二维码</Text>
-          </TouchableOpacity>
-
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: palette.text }]}>名称</Text>
-            <TextInput
-              value={name}
-              onChangeText={setName}
-              placeholder="例如：Work Mac / Home Linux"
-              placeholderTextColor={palette.textMuted}
-              autoCorrect={false}
-              style={[
-                styles.input,
-                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-              ]}
-            />
-          </View>
-
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: palette.text }]}>Remote URL (外网隧道地址)</Text>
-            <TextInput
-              value={remoteUrl}
-              onChangeText={setRemoteUrl}
-              placeholder="https://kitty.example.com"
-              placeholderTextColor={palette.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              style={[
-                styles.input,
-                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-              ]}
-            />
-          </View>
-
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: palette.text }]}>LAN URL (局域网地址，可选)</Text>
-            <TextInput
-              value={localUrl}
-              onChangeText={setLocalUrl}
-              placeholder="http://192.168.1.10:8787"
-              placeholderTextColor={palette.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              keyboardType="url"
-              style={[
-                styles.input,
-                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-              ]}
-            />
-            <Text style={[styles.hint, { color: palette.textMuted }]}>
-              两者至少填写一项；同时配置时在局域网内自动直连，切换 4G/5G 时自动回落外网隧道
-            </Text>
-          </View>
-
-          <View style={styles.field}>
-            <Text style={[styles.label, { color: palette.text }]}>Auth Token</Text>
-            <TextInput
-              value={token}
-              onChangeText={setToken}
-              placeholder="粘贴 kitty-bridge 启动时输出的 token"
-              placeholderTextColor={palette.textMuted}
-              autoCapitalize="none"
-              autoCorrect={false}
-              secureTextEntry
-              style={[
-                styles.input,
-                { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-              ]}
-            />
-          </View>
-
-          {statusMsg && (
-            <View
-              style={[
-                styles.statusBox,
-                statusMsg.ok
-                  ? { backgroundColor: `${palette.success}22`, borderColor: palette.success }
-                  : { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
-              ]}
-            >
-              <Text style={statusMsg.ok ? { color: palette.success, fontSize: 13 } : { color: palette.danger, fontSize: 13 }}>
-                {statusMsg.text}
-              </Text>
-            </View>
-          )}
-
-          <TouchableOpacity
-            onPress={handleTestAndSave}
-            disabled={testing}
-            style={[
-              styles.saveBtn,
-              { backgroundColor: palette.accent },
-              testing && { opacity: 0.6 },
-            ]}
-          >
-            {testing ? (
-              <ActivityIndicator color={palette.accentText} />
-            ) : (
-              <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
-                {editingId ? '测试并更新' : '测试并添加'}
-              </Text>
-            )}
-          </TouchableOpacity>
-        </View>
       </ScrollView>
+
+      {/* Edit / Add Server Bottom Sheet */}
+      <Modal
+        visible={editorOpen}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setEditorOpen(false)}
+      >
+        <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.58)' }}>
+          <TouchableOpacity
+            style={{ flex: 1 }}
+            activeOpacity={1}
+            onPress={() => setEditorOpen(false)}
+          />
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
+            <View
+              style={{
+                backgroundColor: palette.surface,
+                borderTopLeftRadius: 20,
+                borderTopRightRadius: 20,
+                borderTopWidth: 1,
+                borderColor: palette.border,
+                maxHeight: '88%',
+                paddingBottom: 16,
+              }}
+            >
+              <View style={{ alignItems: 'center', paddingTop: 10, paddingBottom: 4 }}>
+                <View
+                  style={{
+                    width: 38,
+                    height: 4,
+                    borderRadius: 2,
+                    backgroundColor: palette.border,
+                  }}
+                />
+              </View>
+              <View
+                style={[
+                  styles.sectionHeaderRow,
+                  { paddingHorizontal: 18, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border },
+                ]}
+              >
+                <Text style={[styles.formTitle, { color: palette.text }]}>
+                  {editingId ? '编辑服务器' : '新增服务器'}
+                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+                  {editingId && profiles.length > 0 && (
+                    <TouchableOpacity onPress={startNewProfile}>
+                      <Text style={[styles.resetFormText, { color: palette.accent }]}>切换为新增</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    onPress={() => setEditorOpen(false)}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  >
+                    <Ionicons name="close" size={22} color={palette.textMuted} />
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <ScrollView
+                contentContainerStyle={{ padding: 18, gap: 14 }}
+                keyboardShouldPersistTaps="handled"
+              >
+                <TouchableOpacity
+                  onPress={handleOpenScanner}
+                  style={[
+                    styles.qrBtn,
+                    { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+                  ]}
+                >
+                  <Ionicons name="qr-code-outline" size={20} color={palette.accent} />
+                  <Text style={[styles.qrBtnText, { color: palette.accent }]}>扫描 kitty-bridge 配对二维码</Text>
+                </TouchableOpacity>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.text }]}>名称</Text>
+                  <TextInput
+                    value={name}
+                    onChangeText={setName}
+                    placeholder="例如：Work Mac / Home Linux"
+                    placeholderTextColor={palette.textMuted}
+                    autoCorrect={false}
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                    ]}
+                  />
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.text }]}>Remote URL (外网隧道地址)</Text>
+                  <TextInput
+                    value={remoteUrl}
+                    onChangeText={setRemoteUrl}
+                    placeholder="https://kitty.example.com"
+                    placeholderTextColor={palette.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                    ]}
+                  />
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.text }]}>LAN URL (局域网地址，可选)</Text>
+                  <TextInput
+                    value={localUrl}
+                    onChangeText={setLocalUrl}
+                    placeholder="http://192.168.1.10:8787"
+                    placeholderTextColor={palette.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    keyboardType="url"
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                    ]}
+                  />
+                  <Text style={[styles.hint, { color: palette.textMuted }]}>
+                    两者至少填写一项；同时配置时在局域网内自动直连，切换 4G/5G 时自动回落外网隧道
+                  </Text>
+                </View>
+
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.text }]}>Auth Token</Text>
+                  <TextInput
+                    value={token}
+                    onChangeText={setToken}
+                    placeholder="粘贴 kitty-bridge 启动时输出的 token"
+                    placeholderTextColor={palette.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    secureTextEntry
+                    style={[
+                      styles.input,
+                      { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                    ]}
+                  />
+                </View>
+
+                {statusMsg && (
+                  <View
+                    style={[
+                      styles.statusBox,
+                      statusMsg.ok
+                        ? { backgroundColor: `${palette.success}22`, borderColor: palette.success }
+                        : { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
+                    ]}
+                  >
+                    <Text style={statusMsg.ok ? { color: palette.success, fontSize: 13 } : { color: palette.danger, fontSize: 13 }}>
+                      {statusMsg.text}
+                    </Text>
+                  </View>
+                )}
+
+                <TouchableOpacity
+                  onPress={handleTestAndSave}
+                  disabled={testing}
+                  style={[
+                    styles.saveBtn,
+                    { backgroundColor: palette.accent },
+                    testing && { opacity: 0.6 },
+                  ]}
+                >
+                  {testing ? (
+                    <ActivityIndicator color={palette.accentText} />
+                  ) : (
+                    <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
+                      {editingId ? '测试并更新' : '测试并添加'}
+                    </Text>
+                  )}
+                </TouchableOpacity>
+              </ScrollView>
+            </View>
+          </KeyboardAvoidingView>
+        </View>
+      </Modal>
 
       <Modal
         visible={scannerOpen}
