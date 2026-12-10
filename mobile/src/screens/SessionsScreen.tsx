@@ -1875,6 +1875,7 @@ export function SessionsScreen({
           <KittyLoader
             size="sm"
             horizontal
+            blinkOnly
             eyeColor={palette.surface}
             label={
               pullState === 'refreshing'

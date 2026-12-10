@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../lib/appTheme';
 
@@ -8,125 +8,148 @@ interface KittyLoaderProps {
   eyeColor?: string;
   label?: string;
   horizontal?: boolean;
+  blinkOnly?: boolean;
 }
 
-const SIZE_MAP = {
-  sm: 26,
-  md: 48,
-  lg: 64,
+// 21x13 pixel-art kitty with stepped pointed ears, inner-ear cutouts, whiskers, 2x2 eyes & cat mouth
+const KITTY_GRID = [
+  '....#...........#....',
+  '...###.........###...',
+  '...#.##.......##.#...',
+  '...#..#########..#...',
+  '...##..#######..##...',
+  '...###############...',
+  '...###############...',
+  '##.###..#####..###.##',
+  '...###..#####..###...',
+  '##.#######.#######.##',
+  '...######.#.######...',
+  '....#############....',
+  '......#########......',
+] as const;
+
+const GRID_COLS = KITTY_GRID[0].length; // 21
+const GRID_ROWS = KITTY_GRID.length; // 13
+
+// Pixel unit size per loader preset (keeps all pixels razor sharp on integer grid)
+const PIXEL_SIZE = {
+  sm: 2, // 42 x 26
+  md: 3, // 63 x 39
+  lg: 4, // 84 x 52
 } as const;
+
+interface PixelSpan {
+  x: number;
+  y: number;
+  w: number;
+}
+
+function buildSpans(grid: readonly string[]): PixelSpan[] {
+  const spans: PixelSpan[] = [];
+  for (let y = 0; y < grid.length; y++) {
+    const row = grid[y];
+    let x = 0;
+    while (x < row.length) {
+      if (row[x] === '#') {
+        const start = x;
+        while (x < row.length && row[x] === '#') x++;
+        spans.push({ x: start, y, w: x - start });
+      } else {
+        x++;
+      }
+    }
+  }
+  return spans;
+}
+
+const KITTY_SPANS = buildSpans(KITTY_GRID);
 
 export function KittyLoader({
   size = 'md',
   color,
-  eyeColor,
   label,
   horizontal = false,
+  blinkOnly = false,
 }: KittyLoaderProps) {
   const palette = useAppTheme();
   const fill = color ?? palette.accent;
-  const cutout = eyeColor ?? palette.bg;
-  const px = SIZE_MAP[size];
+  const p = PIXEL_SIZE[size];
 
   const bounce = useRef(new Animated.Value(0)).current;
-  const blink = useRef(new Animated.Value(1)).current;
-  const tilt = useRef(new Animated.Value(0)).current;
+  const eyelid = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    const bounceLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(bounce, {
-          toValue: 1,
-          duration: 380,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(bounce, {
-          toValue: 0,
-          duration: 420,
-          easing: Easing.in(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.delay(120),
-      ])
-    );
-
-    const tiltLoop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(tilt, {
-          toValue: 1,
-          duration: 460,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-        Animated.timing(tilt, {
-          toValue: -1,
-          duration: 460,
-          easing: Easing.inOut(Easing.sin),
-          useNativeDriver: true,
-        }),
-      ])
-    );
-
     const blinkLoop = Animated.loop(
       Animated.sequence([
-        Animated.delay(1900),
-        Animated.timing(blink, {
-          toValue: 0.12,
-          duration: 90,
-          useNativeDriver: true,
-        }),
-        Animated.timing(blink, {
+        Animated.delay(blinkOnly ? 1200 : 1700),
+        Animated.timing(eyelid, {
           toValue: 1,
-          duration: 110,
+          duration: 30,
           useNativeDriver: true,
         }),
-        Animated.delay(220),
-        Animated.timing(blink, {
-          toValue: 0.12,
-          duration: 80,
+        Animated.delay(110),
+        Animated.timing(eyelid, {
+          toValue: 0,
+          duration: 30,
           useNativeDriver: true,
         }),
-        Animated.timing(blink, {
+        Animated.delay(180),
+        Animated.timing(eyelid, {
           toValue: 1,
-          duration: 100,
+          duration: 30,
+          useNativeDriver: true,
+        }),
+        Animated.delay(95),
+        Animated.timing(eyelid, {
+          toValue: 0,
+          duration: 30,
           useNativeDriver: true,
         }),
       ])
     );
 
-    bounceLoop.start();
-    tiltLoop.start();
     blinkLoop.start();
 
+    let bounceLoop: Animated.CompositeAnimation | null = null;
+    if (!blinkOnly) {
+      bounceLoop = Animated.loop(
+        Animated.sequence([
+          Animated.timing(bounce, {
+            toValue: 1,
+            duration: 360,
+            easing: Easing.out(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.timing(bounce, {
+            toValue: 0,
+            duration: 400,
+            easing: Easing.in(Easing.quad),
+            useNativeDriver: true,
+          }),
+          Animated.delay(140),
+        ])
+      );
+      bounceLoop.start();
+    } else {
+      bounce.setValue(0);
+    }
+
     return () => {
-      bounceLoop.stop();
-      tiltLoop.stop();
       blinkLoop.stop();
+      bounceLoop?.stop();
     };
-  }, [bounce, blink, tilt]);
+  }, [blinkOnly, bounce, eyelid]);
+
+  const spriteW = GRID_COLS * p;
+  const spriteH = GRID_ROWS * p;
+  const hopPx = p * 2;
 
   const translateY = bounce.interpolate({
     inputRange: [0, 1],
-    outputRange: [0, -Math.max(3, Math.round(px * 0.15))],
+    outputRange: [0, -hopPx],
   });
 
-  const scaleX = bounce.interpolate({
-    inputRange: [0, 0.25, 1],
-    outputRange: [1.05, 0.96, 0.97],
-  });
-
-  const scaleY = bounce.interpolate({
-    inputRange: [0, 0.25, 1],
-    outputRange: [0.94, 1.04, 1.03],
-  });
-
-  const rotate = tilt.interpolate({
-    inputRange: [-1, 1],
-    outputRange: ['-5deg', '5deg'],
-  });
-
-  const shadowScale = bounce.interpolate({
+  const shadowScaleX = bounce.interpolate({
     inputRange: [0, 1],
     outputRange: [1, 0.72],
   });
@@ -136,172 +159,83 @@ export function KittyLoader({
     outputRange: [0.28, 0.1],
   });
 
-  const headW = px;
-  const headH = Math.round(px * 0.78);
-  const earSize = Math.round(px * 0.34);
-  const earOffset = Math.round(px * 0.08);
-  const eyeW = Math.max(3, Math.round(px * 0.13));
-  const eyeH = Math.max(4, Math.round(px * 0.17));
-  const noseW = Math.max(3, Math.round(px * 0.11));
-  const noseH = Math.max(2, Math.round(px * 0.08));
-  const whiskerW = Math.max(4, Math.round(px * 0.2));
-  const whiskerH = Math.max(1.5, Math.round(px * 0.045));
+  const renderedSpans = useMemo(
+    () =>
+      KITTY_SPANS.map((span, idx) => (
+        <View
+          key={idx}
+          style={{
+            position: 'absolute',
+            left: span.x * p,
+            top: span.y * p,
+            width: span.w * p,
+            height: p,
+            backgroundColor: fill,
+          }}
+        />
+      )),
+    [fill, p]
+  );
 
   return (
     <View style={[styles.root, horizontal && styles.rootHorizontal]}>
-      <View style={[styles.stage, { width: px + whiskerW, height: px + Math.round(px * 0.22) }]}>
-        <Animated.View
-          style={[
-            styles.kittyWrap,
-            {
-              transform: [{ translateY }, { rotate }, { scaleX }, { scaleY }],
-            },
-          ]}
-        >
-          {/* Left & Right Pointy Ears */}
-          <View
-            style={[
-              styles.ear,
-              {
-                width: earSize,
-                height: earSize,
-                left: earOffset,
-                top: 0,
-                backgroundColor: fill,
-                borderTopLeftRadius: Math.round(earSize * 0.25),
-                transform: [{ rotate: '-18deg' }],
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.ear,
-              {
-                width: earSize,
-                height: earSize,
-                right: earOffset,
-                top: 0,
-                backgroundColor: fill,
-                borderTopRightRadius: Math.round(earSize * 0.25),
-                transform: [{ rotate: '18deg' }],
-              },
-            ]}
-          />
-
-          {/* Side Whiskers */}
-          <View
-            style={[
-              styles.whisker,
-              {
-                width: whiskerW,
-                height: whiskerH,
-                left: -Math.round(whiskerW * 0.45),
-                top: Math.round(headH * 0.62),
-                backgroundColor: fill,
-                transform: [{ rotate: '8deg' }],
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.whisker,
-              {
-                width: whiskerW,
-                height: whiskerH,
-                left: -Math.round(whiskerW * 0.4),
-                top: Math.round(headH * 0.8),
-                backgroundColor: fill,
-                transform: [{ rotate: '-8deg' }],
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.whisker,
-              {
-                width: whiskerW,
-                height: whiskerH,
-                right: -Math.round(whiskerW * 0.45),
-                top: Math.round(headH * 0.62),
-                backgroundColor: fill,
-                transform: [{ rotate: '-8deg' }],
-              },
-            ]}
-          />
-          <View
-            style={[
-              styles.whisker,
-              {
-                width: whiskerW,
-                height: whiskerH,
-                right: -Math.round(whiskerW * 0.4),
-                top: Math.round(headH * 0.8),
-                backgroundColor: fill,
-                transform: [{ rotate: '8deg' }],
-              },
-            ]}
-          />
-
-          {/* Solid Rounded Kitty Head */}
-          <View
-            style={[
-              styles.head,
-              {
-                width: headW,
-                height: headH,
-                marginTop: Math.round(earSize * 0.42),
-                borderRadius: Math.round(headH * 0.48),
-                backgroundColor: fill,
-              },
-            ]}
-          >
-            {/* Blinking Eyes */}
-            <View style={[styles.eyesRow, { gap: Math.round(headW * 0.24) }]}>
-              <Animated.View
-                style={{
-                  width: eyeW,
-                  height: eyeH,
-                  borderRadius: eyeW,
-                  backgroundColor: cutout,
-                  transform: [{ scaleY: blink }],
-                }}
-              />
-              <Animated.View
-                style={{
-                  width: eyeW,
-                  height: eyeH,
-                  borderRadius: eyeW,
-                  backgroundColor: cutout,
-                  transform: [{ scaleY: blink }],
-                }}
-              />
-            </View>
-            {/* Cute Tiny Nose */}
-            <View
-              style={{
-                width: noseW,
-                height: noseH,
-                borderRadius: noseW,
-                backgroundColor: cutout,
-                marginTop: Math.max(2, Math.round(px * 0.06)),
-                opacity: 0.9,
-              }}
-            />
-          </View>
-        </Animated.View>
-
-        {/* Ground Shadow */}
+      <View
+        style={[
+          styles.stage,
+          {
+            width: spriteW,
+            height: blinkOnly ? spriteH : spriteH + hopPx + p * 2,
+          },
+        ]}
+      >
         <Animated.View
           style={{
-            width: Math.round(headW * 0.64),
-            height: Math.max(3, Math.round(px * 0.08)),
-            borderRadius: 999,
-            backgroundColor: fill,
-            marginTop: Math.max(3, Math.round(px * 0.08)),
-            opacity: shadowOpacity,
-            transform: [{ scaleX: shadowScale }],
+            width: spriteW,
+            height: spriteH,
+            position: 'relative',
+            transform: blinkOnly ? undefined : [{ translateY }],
           }}
-        />
+        >
+          {renderedSpans}
+
+          {/* Pixel eyelids: cover top half of 2x2 eyes (row 7, cols 6-7 & 13-14) to form crisp '- -' blink */}
+          <Animated.View
+            style={{
+              position: 'absolute',
+              left: 6 * p,
+              top: 7 * p,
+              width: 2 * p,
+              height: p,
+              backgroundColor: fill,
+              opacity: eyelid,
+            }}
+          />
+          <Animated.View
+            style={{
+              position: 'absolute',
+              left: 13 * p,
+              top: 7 * p,
+              width: 2 * p,
+              height: p,
+              backgroundColor: fill,
+              opacity: eyelid,
+            }}
+          />
+        </Animated.View>
+
+        {/* Crisp pixel ground shadow (only when bouncing) */}
+        {!blinkOnly && (
+          <Animated.View
+            style={{
+              width: 11 * p,
+              height: p,
+              backgroundColor: fill,
+              marginTop: p,
+              opacity: shadowOpacity,
+              transform: [{ scaleX: shadowScaleX }],
+            }}
+          />
+        )}
       </View>
 
       {!!label && (
@@ -332,28 +266,6 @@ const styles = StyleSheet.create({
   stage: {
     alignItems: 'center',
     justifyContent: 'flex-end',
-  },
-  kittyWrap: {
-    position: 'relative',
-    alignItems: 'center',
-  },
-  ear: {
-    position: 'absolute',
-  },
-  whisker: {
-    position: 'absolute',
-    borderRadius: 999,
-    opacity: 0.85,
-  },
-  head: {
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingTop: 2,
-  },
-  eyesRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
   },
   label: {
     fontSize: 13,
