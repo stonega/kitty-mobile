@@ -1,12 +1,19 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
-import type { ServerConfig, ServerProfile } from '../types/kitty';
+import type {
+  HomeLayoutMode,
+  ServerConfig,
+  ServerProfile,
+  SessionDisplayMode,
+} from '../types/kitty';
 
 const KEY_URL = 'kitty_mobile_server_url';
 const KEY_TOKEN = 'kitty_mobile_server_token';
 const KEY_PROFILES = 'kitty_mobile_server_profiles';
 const KEY_ACTIVE_PROFILE_ID = 'kitty_mobile_active_profile_id';
 const KEY_PINNED_WINDOWS = 'kitty_mobile_pinned_windows';
+const KEY_HOME_LAYOUT = 'kitty_mobile_home_layout';
+const KEY_SESSION_DISPLAY_MODE = 'kitty_mobile_session_display_mode';
 
 async function setItem(key: string, value: string): Promise<void> {
   if (Platform.OS === 'web') {
@@ -210,4 +217,28 @@ export async function savePinnedWindows(keys: string[]): Promise<void> {
     }
   }
   await setItem(KEY_PINNED_WINDOWS, JSON.stringify(normalized));
+}
+
+export async function loadHomeLayout(): Promise<HomeLayoutMode> {
+  const raw = await getItem(KEY_HOME_LAYOUT);
+  if (raw === 'classic' || raw === 'tabs') {
+    return raw;
+  }
+  return 'tabs';
+}
+
+export async function saveHomeLayout(mode: HomeLayoutMode): Promise<void> {
+  await setItem(KEY_HOME_LAYOUT, mode);
+}
+
+export async function loadSessionDisplayMode(): Promise<SessionDisplayMode> {
+  const raw = await getItem(KEY_SESSION_DISPLAY_MODE);
+  if (raw === 'grid' || raw === 'list') {
+    return raw;
+  }
+  return 'list';
+}
+
+export async function saveSessionDisplayMode(mode: SessionDisplayMode): Promise<void> {
+  await setItem(KEY_SESSION_DISPLAY_MODE, mode);
 }

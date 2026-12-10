@@ -13,6 +13,7 @@ import {
   View,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import {
   checkHealth,
@@ -21,12 +22,22 @@ import {
   isLanUrl,
   resolveBestEndpoint,
 } from '../lib/api';
-import type { ServerConfig, ServerMetrics, ServerProfile } from '../types/kitty';
+import type {
+  HomeLayoutMode,
+  ServerConfig,
+  ServerMetrics,
+  ServerProfile,
+  SessionDisplayMode,
+} from '../types/kitty';
 
 interface SettingsScreenProps {
   profiles: ServerProfile[];
   activeProfileId: string | null;
   onSaveProfiles: (profiles: ServerProfile[], activeId: string | null) => Promise<void>;
+  homeLayout: HomeLayoutMode;
+  onChangeHomeLayout: (mode: HomeLayoutMode) => void;
+  displayMode: SessionDisplayMode;
+  onChangeDisplayMode: (mode: SessionDisplayMode) => void;
   onBack: () => void;
 }
 
@@ -73,6 +84,10 @@ export function SettingsScreen({
   profiles,
   activeProfileId,
   onSaveProfiles,
+  homeLayout,
+  onChangeHomeLayout,
+  displayMode,
+  onChangeDisplayMode,
   onBack,
 }: SettingsScreenProps) {
   const initialActive =
@@ -436,6 +451,130 @@ export function SettingsScreen({
           </View>
         )}
 
+        <View style={styles.layoutCard}>
+          <View style={styles.diagTitleRow}>
+            <Ionicons name="layers-outline" size={16} color="#58a6ff" />
+            <Text style={styles.diagTitle}>外观与首页布局</Text>
+            <Text style={styles.diagSubtitle}>· Home Layout</Text>
+          </View>
+
+          <View style={styles.prefGroup}>
+            <Text style={styles.prefLabel}>Home Layout</Text>
+            <View style={styles.segmentedRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onChangeHomeLayout('tabs');
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  homeLayout === 'tabs' && styles.segmentedBtnActive,
+                ]}
+              >
+                <Ionicons
+                  name="browsers-outline"
+                  size={15}
+                  color={homeLayout === 'tabs' ? '#79c0ff' : '#8b949e'}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    homeLayout === 'tabs' && styles.segmentedTextActive,
+                  ]}
+                >
+                  窗口标签页 (默认)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onChangeHomeLayout('classic');
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  homeLayout === 'classic' && styles.segmentedBtnActive,
+                ]}
+              >
+                <Ionicons
+                  name="albums-outline"
+                  size={15}
+                  color={homeLayout === 'classic' ? '#79c0ff' : '#8b949e'}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    homeLayout === 'classic' && styles.segmentedTextActive,
+                  ]}
+                >
+                  经典分组列表
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={styles.prefGroup}>
+            <Text style={styles.prefLabel}>Kitty Tab 显示样式</Text>
+            <View style={styles.segmentedRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onChangeDisplayMode('list');
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  displayMode === 'list' && styles.segmentedBtnActive,
+                ]}
+              >
+                <Ionicons
+                  name="list-outline"
+                  size={15}
+                  color={displayMode === 'list' ? '#79c0ff' : '#8b949e'}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    displayMode === 'list' && styles.segmentedTextActive,
+                  ]}
+                >
+                  列表 (List)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onChangeDisplayMode('grid');
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  displayMode === 'grid' && styles.segmentedBtnActive,
+                ]}
+              >
+                <Ionicons
+                  name="grid-outline"
+                  size={15}
+                  color={displayMode === 'grid' ? '#79c0ff' : '#8b949e'}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    displayMode === 'grid' && styles.segmentedTextActive,
+                  ]}
+                >
+                  网格 (Grid)
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+
         {initialActive && (
           <View style={styles.diagCard}>
             <View style={styles.sectionHeaderRow}>
@@ -757,6 +896,51 @@ const styles = StyleSheet.create({
     backgroundColor: '#21262d',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  layoutCard: {
+    gap: 12,
+    padding: 14,
+    borderRadius: 12,
+    backgroundColor: '#161b22',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  prefGroup: {
+    gap: 7,
+  },
+  prefLabel: {
+    color: '#8b949e',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  segmentedRow: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  segmentedBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: 9,
+    backgroundColor: '#0d1117',
+    borderWidth: 1,
+    borderColor: '#30363d',
+  },
+  segmentedBtnActive: {
+    backgroundColor: '#1f6feb22',
+    borderColor: '#388bfd',
+  },
+  segmentedText: {
+    color: '#8b949e',
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  segmentedTextActive: {
+    color: '#79c0ff',
   },
   diagCard: {
     gap: 12,

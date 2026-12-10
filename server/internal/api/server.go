@@ -58,7 +58,7 @@ func NewServer(cfg Config) *Server {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.7.0"
+		cfg.Version = "0.8.0"
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = defaultWSPingInterval
@@ -110,6 +110,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/window/close", s.withAuth(s.handleCloseWindow))
 	s.mux.HandleFunc("POST /api/window/clear", s.withAuth(s.handleClearWindow))
 	s.mux.HandleFunc("POST /api/window/scroll", s.withAuth(s.handleScrollWindow))
+	s.mux.HandleFunc("POST /api/tab/focus", s.withAuth(s.handleFocusTab))
+	s.mux.HandleFunc("POST /api/tab/close", s.withAuth(s.handleCloseTab))
 	s.mux.HandleFunc("POST /api/windows/broadcast", s.withAuth(s.handleBroadcast))
 	s.mux.HandleFunc("GET /ws/window", s.withAuth(s.handleWindowWS))
 }
@@ -234,6 +236,16 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) validateSocketAndID(socketPath string, id int) error {
 	if id <= 0 {
 		return fmt.Errorf("invalid window id")
+	}
+	if !kitty.IsAllowedSocket(s.cfg.SocketGlob, socketPath) {
+		return fmt.Errorf("socket not found or not allowed")
+	}
+	return nil
+}
+
+func (s *Server) validateSocketAndTabID(socketPath string, id int) error {
+	if id <= 0 {
+		return fmt.Errorf("invalid tab id")
 	}
 	if !kitty.IsAllowedSocket(s.cfg.SocketGlob, socketPath) {
 		return fmt.Errorf("socket not found or not allowed")
@@ -586,6 +598,53 @@ func (s *Server) handleCloseWindow(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 
 	if err := kitty.CloseWindow(ctx, req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type tabActionRequest struct {
+	Socket string `json:"socket"`
+	ID     int    `json:"id"`
+}
+
+func (s *Server) handleFocusTab(w http.ResponseWriter, r *http.Request) {
+	var req tabActionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndTabID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := kitty.FocusTab(ctx, req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleCloseTab(w http.ResponseWriter, r *http.Request) {
+	var req tabActionRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndTabID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := kitty.CloseTab(ctx, req.Socket, req.ID); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}

@@ -414,6 +414,24 @@ func CloseWindow(ctx context.Context, socketPath string, windowID int) error {
 	return err
 }
 
+// FocusTab focuses a Kitty tab by ID.
+func FocusTab(ctx context.Context, socketPath string, tabID int) error {
+	payload := map[string]any{
+		"match": fmt.Sprintf("id:%d", tabID),
+	}
+	_, err := SendCommand(ctx, socketPath, "focus-tab", payload)
+	return err
+}
+
+// CloseTab closes a Kitty tab by ID.
+func CloseTab(ctx context.Context, socketPath string, tabID int) error {
+	payload := map[string]any{
+		"match": fmt.Sprintf("id:%d", tabID),
+	}
+	_, err := SendCommand(ctx, socketPath, "close-tab", payload)
+	return err
+}
+
 // SetWindowTitle sets the title of a Kitty window by ID.
 func SetWindowTitle(ctx context.Context, socketPath string, windowID int, title string) error {
 	payload := map[string]any{

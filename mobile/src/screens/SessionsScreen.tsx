@@ -18,8 +18,10 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
   broadcastToWindows,
+  closeTab,
   closeWindow,
   fetchSessions,
+  focusTab,
   focusWindow,
   formatCwd,
   getPrimaryProcessName,
@@ -29,13 +31,16 @@ import {
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
 import type {
+  HomeLayoutMode,
   KittyInstance,
+  KittyOSWindow,
   KittyTab,
   KittyWindow,
   RouteType,
   SelectedWindow,
   ServerConfig,
   ServerProfile,
+  SessionDisplayMode,
 } from '../types/kitty';
 
 interface SessionsScreenProps {
@@ -46,8 +51,25 @@ interface SessionsScreenProps {
   profiles: ServerProfile[];
   activeProfile: ServerProfile | null;
   onSwitchProfile: (profileId: string) => Promise<void>;
+  homeLayout: HomeLayoutMode;
+  displayMode: SessionDisplayMode;
+  onChangeDisplayMode: (mode: SessionDisplayMode) => void;
   onSelectWindow: (selected: SelectedWindow) => void;
   onOpenSettings: () => void;
+}
+
+interface OsWindowTabItem {
+  key: string;
+  socket: string;
+  instanceName: string;
+  inst: KittyInstance;
+  osWindow: KittyOSWindow;
+  filteredOsWindow: KittyOSWindow | null;
+  label: string;
+  tabCount: number;
+  windowCount: number;
+  matchingWindowCount: number;
+  hasRunning: boolean;
 }
 
 type FilterMode = 'all' | 'pinned' | 'ai' | 'running';
@@ -95,6 +117,9 @@ export function SessionsScreen({
   profiles,
   activeProfile,
   onSwitchProfile,
+  homeLayout,
+  displayMode,
+  onChangeDisplayMode,
   onSelectWindow,
   onOpenSettings,
 }: SessionsScreenProps) {
@@ -122,6 +147,9 @@ export function SessionsScreen({
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
+
+  // Selected OS Window tab key for `tabs` home layout
+  const [selectedOsWindowKey, setSelectedOsWindowKey] = useState<string | null>(null);
 
   // Profile quick-switcher modal
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -335,6 +363,7 @@ export function SessionsScreen({
     setSelectMode(false);
     setSelectedKeys([]);
     setBroadcastText('');
+    setSelectedOsWindowKey(null);
     load(false);
   }, [load]);
 
@@ -481,22 +510,114 @@ export function SessionsScreen({
     return map;
   }, [instances]);
 
+  const osWindowItems = useMemo<OsWindowTabItem[]>(() => {
+    const filteredMap = new Map<string, KittyOSWindow>();
+    for (const inst of filteredInstances) {
+      for (const osw of inst.os_windows) {
+        filteredMap.set(`${inst.socket}::osw-${osw.id}`, osw);
+      }
+    }
+
+    const items: OsWindowTabItem[] = [];
+    const multiInstance = instances.length > 1;
+    for (const inst of instances) {
+      const multiOsWindows = inst.os_windows.length > 1;
+      inst.os_windows.forEach((osw, idx) => {
+        const key = `${inst.socket}::osw-${osw.id}`;
+        const filteredOsWindow = filteredMap.get(key) ?? null;
+        let windowCount = 0;
+        let hasRunning = false;
+        for (const tab of osw.tabs) {
+          for (const win of tab.windows) {
+            windowCount += 1;
+            if (getWindowBadge(win).isRunning) {
+              hasRunning = true;
+            }
+          }
+        }
+        let matchingWindowCount = 0;
+        if (filteredOsWindow) {
+          for (const tab of filteredOsWindow.tabs) {
+            matchingWindowCount += tab.windows.length;
+          }
+        }
+        const shortName = inst.name.trim() || 'Kitty';
+        const label = !multiInstance
+          ? `Window ${idx + 1}`
+          : multiOsWindows
+            ? `${shortName} · W${idx + 1}`
+            : shortName;
+
+        items.push({
+          key,
+          socket: inst.socket,
+          instanceName: inst.name,
+          inst,
+          osWindow: osw,
+          filteredOsWindow,
+          label,
+          tabCount: osw.tabs.length,
+          windowCount,
+          matchingWindowCount,
+          hasRunning,
+        });
+      });
+    }
+    return items;
+  }, [instances, filteredInstances]);
+
+  const activeOsWindow = useMemo<OsWindowTabItem | null>(() => {
+    if (osWindowItems.length === 0) return null;
+    if (selectedOsWindowKey) {
+      const found = osWindowItems.find((item) => item.key === selectedOsWindowKey);
+      if (found) return found;
+    }
+    return osWindowItems.find((item) => item.osWindow.is_focused) ?? osWindowItems[0];
+  }, [osWindowItems, selectedOsWindowKey]);
+
+  const isFilteringActive = searchQuery.trim().length > 0 || filterMode !== 'all';
+
   const visibleWindowKeys = useMemo(() => {
+    const seen = new Set<string>();
     const keys: string[] = [];
+    const pushKey = (k: string) => {
+      if (!seen.has(k)) {
+        seen.add(k);
+        keys.push(k);
+      }
+    };
+
+    if (homeLayout === 'tabs') {
+      if (filterMode === 'pinned') {
+        for (const entry of pinnedEntries) {
+          pushKey(entry.key);
+        }
+        return keys;
+      }
+      if (activeOsWindow?.filteredOsWindow) {
+        for (const tab of activeOsWindow.filteredOsWindow.tabs) {
+          for (const win of tab.windows) {
+            pushKey(getWindowKey(activeOsWindow.socket, win.id));
+          }
+        }
+      }
+      return keys;
+    }
+
     for (const entry of pinnedEntries) {
-      keys.push(entry.key);
+      pushKey(entry.key);
     }
     for (const inst of unpinnedInstances) {
       for (const osw of inst.os_windows) {
         for (const tab of osw.tabs) {
           for (const win of tab.windows) {
-            keys.push(getWindowKey(inst.socket, win.id));
+            pushKey(getWindowKey(inst.socket, win.id));
           }
         }
       }
     }
     return keys;
-  }, [pinnedEntries, unpinnedInstances]);
+  }, [homeLayout, filterMode, pinnedEntries, activeOsWindow, unpinnedInstances]);
 
   const selectedTargets = useMemo(() => {
     const targets: { socket: string; id: number }[] = [];
@@ -667,13 +788,63 @@ export function SessionsScreen({
     ]);
   };
 
+  const handleFocusTab = async (socket: string, tab: KittyTab) => {
+    if (!config || busyWindowKey) return;
+    const key = `${socket}-tab-${tab.id}`;
+    setBusyWindowKey(key);
+    setError(null);
+    try {
+      await focusTab(config, socket, tab.id);
+      showNotice(`已在桌面切换标签页：${tab.title || `Tab #${tab.id}`}`);
+      await load(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '切换标签页失败');
+    } finally {
+      setBusyWindowKey(null);
+    }
+  };
+
+  const handleCloseTab = (socket: string, tab: KittyTab) => {
+    if (!config || busyWindowKey) return;
+    const displayTitle = tab.title || `Tab #${tab.id}`;
+    Alert.alert('关闭标签页', `确定要在电脑上关闭标签页「${displayTitle}」及其所有分屏吗？`, [
+      { text: '取消', style: 'cancel' },
+      {
+        text: '关闭',
+        style: 'destructive',
+        onPress: async () => {
+          const key = `${socket}-tab-${tab.id}`;
+          setBusyWindowKey(key);
+          setError(null);
+          try {
+            await closeTab(config, socket, tab.id);
+            showNotice(`已关闭标签页：${displayTitle}`);
+            await load(true);
+          } catch (err) {
+            setError(err instanceof Error ? err.message : '关闭标签页失败');
+          } finally {
+            setBusyWindowKey(null);
+          }
+        },
+      },
+    ]);
+  };
+
+  const handleToggleDisplayMode = useCallback(() => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    onChangeDisplayMode(displayMode === 'list' ? 'grid' : 'list');
+  }, [displayMode, onChangeDisplayMode]);
+
   const canQuickSwitch = profiles.length > 1;
 
   const renderWindowCard = (
     inst: KittyInstance,
     tab: KittyTab,
     win: KittyWindow,
-    showInstanceTag = false
+    showInstanceTag = false,
+    showTabBadge = false
   ) => {
     const badge = getWindowBadge(win);
     const winKey = getWindowKey(inst.socket, win.id);
@@ -681,6 +852,11 @@ export function SessionsScreen({
     const isBusy = busyWindowKey === busyKey;
     const isPinned = pinnedSet.has(winKey);
     const isSelected = selectedSet.has(winKey);
+    const cleanTabTitle = tab.title?.trim() || '';
+    const cleanWinTitle = win.title?.trim() || '';
+    const displayTabBadge =
+      showTabBadge && cleanTabTitle.length > 0 && cleanTabTitle !== cleanWinTitle;
+
     return (
       <TouchableOpacity
         key={winKey}
@@ -727,6 +903,14 @@ export function SessionsScreen({
                 {badge.label}
               </Text>
             </View>
+            {displayTabBadge && (
+              <View style={styles.tabTitlePill}>
+                <Ionicons name="browsers-outline" size={11} color="#8b949e" />
+                <Text style={styles.tabTitlePillText} numberOfLines={1}>
+                  {cleanTabTitle}
+                </Text>
+              </View>
+            )}
             {win.is_focused && <Text style={styles.focusedTag}>ACTIVE</Text>}
             {showInstanceTag && (
               <Text style={styles.instanceTag} numberOfLines={1}>
@@ -803,6 +987,120 @@ export function SessionsScreen({
               </>
             )}
           </View>
+        </View>
+      </TouchableOpacity>
+    );
+  };
+
+  const renderGridWindowCard = (
+    inst: KittyInstance,
+    tab: KittyTab,
+    win: KittyWindow,
+    showInstanceTag = false,
+    showTabBadge = false
+  ) => {
+    const badge = getWindowBadge(win);
+    const winKey = getWindowKey(inst.socket, win.id);
+    const isPinned = pinnedSet.has(winKey);
+    const isSelected = selectedSet.has(winKey);
+    const cleanTabTitle = tab.title?.trim() || '';
+    const cleanWinTitle = win.title?.trim() || '';
+    const displayTabBadge =
+      showTabBadge && cleanTabTitle.length > 0 && cleanTabTitle !== cleanWinTitle;
+
+    return (
+      <TouchableOpacity
+        key={winKey}
+        activeOpacity={0.75}
+        onPress={() => {
+          if (selectMode) {
+            toggleSelectWindow(inst.socket, win.id);
+            return;
+          }
+          onSelectWindow({
+            socket: inst.socket,
+            instanceName: inst.name,
+            tabTitle: tab.title,
+            window: win,
+          });
+        }}
+        style={[
+          styles.gridCard,
+          isPinned && styles.cardPinned,
+          selectMode && isSelected && styles.cardSelected,
+        ]}
+      >
+        <View style={styles.gridCardTop}>
+          <View style={styles.gridBadges}>
+            {selectMode && (
+              <Ionicons
+                name={isSelected ? 'checkmark-circle' : 'ellipse-outline'}
+                size={17}
+                color={isSelected ? '#58a6ff' : '#6e7681'}
+              />
+            )}
+            <View style={[styles.gridProcBadge, badge.isAI && styles.procBadgeAI]}>
+              <View
+                style={[
+                  styles.statusDot,
+                  badge.isRunning
+                    ? styles.dotRunning
+                    : win.needs_attention
+                      ? styles.dotAttention
+                      : styles.dotIdle,
+                ]}
+              />
+              <Text
+                style={[styles.gridProcBadgeText, badge.isAI && styles.procBadgeTextAI]}
+                numberOfLines={1}
+              >
+                {badge.label}
+              </Text>
+            </View>
+          </View>
+          <TouchableOpacity
+            onPress={() => togglePin(inst.socket, win.id)}
+            style={styles.gridPinBtn}
+            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+            accessibilityLabel={isPinned ? 'Unpin session' : 'Pin session'}
+          >
+            <Ionicons
+              name={isPinned ? 'star' : 'star-outline'}
+              size={14}
+              color={isPinned ? '#e3b341' : '#6e7681'}
+            />
+          </TouchableOpacity>
+        </View>
+
+        {displayTabBadge && (
+          <Text style={styles.gridTabSubtitle} numberOfLines={1}>
+            {cleanTabTitle}
+          </Text>
+        )}
+
+        <Text style={styles.gridCardTitle} numberOfLines={2}>
+          {win.title || tab.title || `Window #${win.id}`}
+        </Text>
+
+        {Boolean(win.preview_line?.trim()) ? (
+          <View style={styles.gridPreviewBox}>
+            <Text style={styles.gridPreviewText} numberOfLines={2} ellipsizeMode="tail">
+              {win.preview_line!.trim()}
+            </Text>
+          </View>
+        ) : (
+          <View style={styles.gridSpacer} />
+        )}
+
+        <View style={styles.gridCardFooter}>
+          <Text style={styles.gridCardCwd} numberOfLines={1}>
+            {showInstanceTag && !win.cwd
+              ? inst.name
+              : win.cwd
+                ? formatCwd(win.cwd)
+                : `${win.columns}×${win.lines}`}
+          </Text>
+          {win.is_focused && <View style={styles.gridFocusedDot} />}
         </View>
       </TouchableOpacity>
     );
@@ -888,6 +1186,19 @@ export function SessionsScreen({
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
+                onPress={handleToggleDisplayMode}
+                style={[styles.iconBtn, displayMode === 'grid' && styles.displayModeBtnActive]}
+                accessibilityLabel={
+                  displayMode === 'list' ? 'Switch to grid view' : 'Switch to list view'
+                }
+              >
+                <Ionicons
+                  name={displayMode === 'list' ? 'grid-outline' : 'list-outline'}
+                  size={18}
+                  color={displayMode === 'grid' ? '#79c0ff' : '#e6edf3'}
+                />
+              </TouchableOpacity>
+              <TouchableOpacity
                 onPress={toggleSelectMode}
                 style={[styles.iconBtn, selectMode && styles.selectModeBtnActive]}
                 accessibilityLabel={
@@ -896,17 +1207,17 @@ export function SessionsScreen({
               >
                 <Ionicons
                   name={selectMode ? 'checkmark-done' : 'checkbox-outline'}
-                  size={19}
+                  size={18}
                   color={selectMode ? '#79c0ff' : '#e6edf3'}
                 />
               </TouchableOpacity>
               <TouchableOpacity onPress={() => load(true)} style={styles.iconBtn}>
-                <Ionicons name="refresh" size={20} color="#e6edf3" />
+                <Ionicons name="refresh" size={19} color="#e6edf3" />
               </TouchableOpacity>
             </>
           )}
           <TouchableOpacity onPress={onOpenSettings} style={styles.iconBtn}>
-            <Ionicons name="settings-outline" size={20} color="#e6edf3" />
+            <Ionicons name="settings-outline" size={19} color="#e6edf3" />
           </TouchableOpacity>
         </View>
       </View>
@@ -976,6 +1287,58 @@ export function SessionsScreen({
               );
             })}
           </View>
+        </View>
+      )}
+
+      {config && homeLayout === 'tabs' && osWindowItems.length > 0 && (
+        <View style={styles.osTabBarWrapper}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.osTabBarContent}
+          >
+            {osWindowItems.map((item) => {
+              const isActive = item.key === activeOsWindow?.key;
+              const badgeCount = isFilteringActive ? item.matchingWindowCount : item.tabCount;
+              return (
+                <TouchableOpacity
+                  key={item.key}
+                  onPress={() => {
+                    if (Platform.OS !== 'web') {
+                      Haptics.selectionAsync().catch(() => {});
+                    }
+                    setSelectedOsWindowKey(item.key);
+                  }}
+                  activeOpacity={0.75}
+                  style={[styles.osTabPill, isActive && styles.osTabPillActive]}
+                >
+                  {item.hasRunning && <View style={styles.osTabRunningDot} />}
+                  <Text
+                    style={[styles.osTabLabel, isActive && styles.osTabLabelActive]}
+                    numberOfLines={1}
+                  >
+                    {item.label}
+                  </Text>
+                  <View style={[styles.osTabCountBadge, isActive && styles.osTabCountBadgeActive]}>
+                    <Text
+                      style={[styles.osTabCountText, isActive && styles.osTabCountTextActive]}
+                    >
+                      {badgeCount}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+          {activeOsWindow && (
+            <TouchableOpacity
+              onPress={() => openLaunchDialog(activeOsWindow.inst)}
+              style={styles.osTabAddBtn}
+              accessibilityLabel={`New window or tab in ${activeOsWindow.label}`}
+            >
+              <Ionicons name="add" size={18} color="#79c0ff" />
+            </TouchableOpacity>
+          )}
         </View>
       )}
 
@@ -1112,40 +1475,219 @@ export function SessionsScreen({
             </View>
           )}
 
-          {pinnedEntries.length > 0 && (
-            <View style={styles.instanceSection}>
-              <View style={styles.pinnedSectionHeader}>
-                <Ionicons name="star" size={13} color="#e3b341" />
-                <Text style={styles.pinnedSectionTitle}>
-                  PINNED ({pinnedEntries.length})
-                </Text>
-              </View>
-              {pinnedEntries.map(({ inst, tab, win }) => renderWindowCard(inst, tab, win, true))}
-            </View>
-          )}
-
-          {unpinnedInstances.map((inst) => (
-            <View key={inst.socket} style={styles.instanceSection}>
-              <View style={styles.instanceHeaderRow}>
-                <Text style={styles.instanceHeader} numberOfLines={1}>
-                  {inst.name}
-                </Text>
-                <TouchableOpacity
-                  onPress={() => openLaunchDialog(inst)}
-                  style={styles.launchTabBtn}
-                  accessibilityLabel={`New window or tab in ${inst.name}`}
-                >
-                  <Ionicons name="add" size={18} color="#79c0ff" />
-                </TouchableOpacity>
-              </View>
-
-              {inst.os_windows.map((osw) =>
-                osw.tabs.map((tab) =>
-                  tab.windows.map((win) => renderWindowCard(inst, tab, win, false))
+          {homeLayout === 'tabs' ? (
+            <>
+              {filterMode === 'pinned' ? (
+                pinnedEntries.length > 0 && (
+                  <View style={styles.instanceSection}>
+                    <View style={styles.pinnedSectionHeader}>
+                      <Ionicons name="star" size={13} color="#e3b341" />
+                      <Text style={styles.pinnedSectionTitle}>
+                        PINNED ({pinnedEntries.length})
+                      </Text>
+                    </View>
+                    {displayMode === 'grid' ? (
+                      <View style={styles.gridContainer}>
+                        {pinnedEntries.map(({ inst, tab, win }) =>
+                          renderGridWindowCard(inst, tab, win, true, true)
+                        )}
+                      </View>
+                    ) : (
+                      pinnedEntries.map(({ inst, tab, win }) =>
+                        renderWindowCard(inst, tab, win, true, true)
+                      )
+                    )}
+                  </View>
                 )
+              ) : activeOsWindow ? (
+                (() => {
+                  const activeTabs = activeOsWindow.filteredOsWindow?.tabs ?? [];
+                  const activeWindows = activeTabs.flatMap((tab) =>
+                    tab.windows.map((win) => ({ tab, win }))
+                  );
+                  const otherMatchingWindows = osWindowItems.filter(
+                    (item) => item.key !== activeOsWindow.key && item.matchingWindowCount > 0
+                  );
+
+                  if (activeTabs.length === 0) {
+                    if (isFilteringActive && otherMatchingWindows.length > 0) {
+                      return (
+                        <View style={styles.center}>
+                          <Ionicons name="browsers-outline" size={34} color="#8b949e" />
+                          <Text style={styles.emptyTitle}>当前窗口没有匹配的会话</Text>
+                          <Text style={styles.emptyDesc}>
+                            其他窗口中有匹配的会话，点击下方快速切换：
+                          </Text>
+                          <View style={styles.otherWindowJumpRow}>
+                            {otherMatchingWindows.map((item) => (
+                              <TouchableOpacity
+                                key={item.key}
+                                onPress={() => setSelectedOsWindowKey(item.key)}
+                                style={styles.otherWindowJumpBtn}
+                              >
+                                <Text style={styles.otherWindowJumpText}>
+                                  {item.label} ({item.matchingWindowCount})
+                                </Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        </View>
+                      );
+                    }
+                    return null;
+                  }
+
+                  return (
+                    <View style={styles.instanceSection}>
+                      <View style={styles.instanceHeaderRow}>
+                        <View style={styles.activeOsHeaderLeft}>
+                          <Text style={styles.instanceHeader} numberOfLines={1}>
+                            {activeOsWindow.label} · {activeTabs.length} TABS
+                          </Text>
+                        </View>
+                        <TouchableOpacity
+                          onPress={() => openLaunchDialog(activeOsWindow.inst)}
+                          style={styles.launchTabBtn}
+                          accessibilityLabel={`New window or tab in ${activeOsWindow.instanceName}`}
+                        >
+                          <Ionicons name="add" size={18} color="#79c0ff" />
+                        </TouchableOpacity>
+                      </View>
+
+                      {displayMode === 'grid' ? (
+                        <View style={styles.gridContainer}>
+                          {activeWindows.map(({ tab, win }) =>
+                            renderGridWindowCard(activeOsWindow.inst, tab, win, false, true)
+                          )}
+                        </View>
+                      ) : (
+                        activeTabs.map((tab) => {
+                          if (tab.windows.length > 1) {
+                            const tabBusyKey = `${activeOsWindow.socket}-tab-${tab.id}`;
+                            const isTabBusy = busyWindowKey === tabBusyKey;
+                            return (
+                              <View key={`tab-${tab.id}`} style={styles.kittyTabGroup}>
+                                <View style={styles.kittyTabGroupHeader}>
+                                  <View style={styles.kittyTabGroupTitleRow}>
+                                    <Ionicons name="browsers-outline" size={13} color="#79c0ff" />
+                                    <Text style={styles.kittyTabGroupTitle} numberOfLines={1}>
+                                      {tab.title || `Tab #${tab.id}`}
+                                    </Text>
+                                    <Text style={styles.kittyTabGroupMeta}>
+                                      {tab.windows.length} panes
+                                    </Text>
+                                  </View>
+                                  <View style={styles.kittyTabGroupActions}>
+                                    {isTabBusy ? (
+                                      <ActivityIndicator size="small" color="#79c0ff" />
+                                    ) : (
+                                      <>
+                                        <TouchableOpacity
+                                          onPress={() => handleFocusTab(activeOsWindow.socket, tab)}
+                                          style={styles.kittyTabMiniBtn}
+                                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                                          accessibilityLabel="Focus Tab on Desktop"
+                                        >
+                                          <Ionicons
+                                            name="desktop-outline"
+                                            size={13}
+                                            color="#8b949e"
+                                          />
+                                        </TouchableOpacity>
+                                        <TouchableOpacity
+                                          onPress={() => handleCloseTab(activeOsWindow.socket, tab)}
+                                          style={styles.kittyTabMiniBtn}
+                                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                                          accessibilityLabel="Close Tab"
+                                        >
+                                          <Ionicons
+                                            name="close-circle-outline"
+                                            size={14}
+                                            color="#f85149"
+                                          />
+                                        </TouchableOpacity>
+                                      </>
+                                    )}
+                                  </View>
+                                </View>
+                                <View style={styles.kittyTabGroupBody}>
+                                  {tab.windows.map((win) =>
+                                    renderWindowCard(activeOsWindow.inst, tab, win, false, false)
+                                  )}
+                                </View>
+                              </View>
+                            );
+                          }
+
+                          return tab.windows.map((win) =>
+                            renderWindowCard(activeOsWindow.inst, tab, win, false, true)
+                          );
+                        })
+                      )}
+                    </View>
+                  );
+                })()
+              ) : null}
+            </>
+          ) : (
+            <>
+              {pinnedEntries.length > 0 && (
+                <View style={styles.instanceSection}>
+                  <View style={styles.pinnedSectionHeader}>
+                    <Ionicons name="star" size={13} color="#e3b341" />
+                    <Text style={styles.pinnedSectionTitle}>
+                      PINNED ({pinnedEntries.length})
+                    </Text>
+                  </View>
+                  {displayMode === 'grid' ? (
+                    <View style={styles.gridContainer}>
+                      {pinnedEntries.map(({ inst, tab, win }) =>
+                        renderGridWindowCard(inst, tab, win, true, false)
+                      )}
+                    </View>
+                  ) : (
+                    pinnedEntries.map(({ inst, tab, win }) =>
+                      renderWindowCard(inst, tab, win, true, false)
+                    )
+                  )}
+                </View>
               )}
-            </View>
-          ))}
+
+              {unpinnedInstances.map((inst) => {
+                const instWindows = inst.os_windows.flatMap((osw) =>
+                  osw.tabs.flatMap((tab) => tab.windows.map((win) => ({ tab, win })))
+                );
+                return (
+                  <View key={inst.socket} style={styles.instanceSection}>
+                    <View style={styles.instanceHeaderRow}>
+                      <Text style={styles.instanceHeader} numberOfLines={1}>
+                        {inst.name}
+                      </Text>
+                      <TouchableOpacity
+                        onPress={() => openLaunchDialog(inst)}
+                        style={styles.launchTabBtn}
+                        accessibilityLabel={`New window or tab in ${inst.name}`}
+                      >
+                        <Ionicons name="add" size={18} color="#79c0ff" />
+                      </TouchableOpacity>
+                    </View>
+
+                    {displayMode === 'grid' ? (
+                      <View style={styles.gridContainer}>
+                        {instWindows.map(({ tab, win }) =>
+                          renderGridWindowCard(inst, tab, win, false, false)
+                        )}
+                      </View>
+                    ) : (
+                      instWindows.map(({ tab, win }) =>
+                        renderWindowCard(inst, tab, win, false, false)
+                      )
+                    )}
+                  </View>
+                );
+              })}
+            </>
+          )}
         </ScrollView>
       )}
 
@@ -1559,14 +2101,14 @@ const styles = StyleSheet.create({
   headerActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
   },
   autoRefreshBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    height: 36,
-    paddingHorizontal: 10,
+    height: 34,
+    paddingHorizontal: 9,
     borderRadius: 10,
     backgroundColor: '#21262d',
     borderWidth: 1,
@@ -1597,17 +2139,98 @@ const styles = StyleSheet.create({
     color: '#3fb950',
   },
   iconBtn: {
-    width: 36,
-    height: 36,
+    width: 34,
+    height: 34,
     borderRadius: 10,
     backgroundColor: '#21262d',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  displayModeBtnActive: {
+    backgroundColor: '#1f6feb28',
+    borderWidth: 1,
+    borderColor: '#388bfd88',
+  },
   selectModeBtnActive: {
     backgroundColor: '#1f6feb33',
     borderWidth: 1,
     borderColor: '#388bfd',
+  },
+  osTabBarWrapper: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#161b22',
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: '#30363d',
+    paddingVertical: 8,
+    paddingRight: 12,
+  },
+  osTabBarContent: {
+    paddingLeft: 14,
+    paddingRight: 8,
+    gap: 8,
+    alignItems: 'center',
+  },
+  osTabPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#0d1117',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    maxWidth: 190,
+  },
+  osTabPillActive: {
+    backgroundColor: '#1f6feb26',
+    borderColor: '#58a6ff',
+  },
+  osTabRunningDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#3fb950',
+  },
+  osTabLabel: {
+    color: '#8b949e',
+    fontSize: 13,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  osTabLabelActive: {
+    color: '#e6edf3',
+    fontWeight: '700',
+  },
+  osTabCountBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 999,
+    backgroundColor: '#21262d',
+  },
+  osTabCountBadgeActive: {
+    backgroundColor: '#388bfd33',
+  },
+  osTabCountText: {
+    color: '#8b949e',
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  osTabCountTextActive: {
+    color: '#79c0ff',
+  },
+  osTabAddBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 9,
+    backgroundColor: '#1f6feb22',
+    borderWidth: 1,
+    borderColor: '#388bfd55',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 4,
   },
   toolbar: {
     paddingHorizontal: 14,
@@ -1902,9 +2525,11 @@ const styles = StyleSheet.create({
     maxWidth: 110,
   },
   badges: {
+    flex: 1,
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
   },
   procBadge: {
     flexDirection: 'row',
@@ -2008,6 +2633,198 @@ const styles = StyleSheet.create({
     borderColor: '#30363d',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  tabTitlePill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    backgroundColor: '#0d1117',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    maxWidth: 130,
+  },
+  tabTitlePillText: {
+    color: '#8b949e',
+    fontSize: 11,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  activeOsHeaderLeft: {
+    flex: 1,
+    paddingRight: 8,
+  },
+  kittyTabGroup: {
+    borderRadius: 12,
+    backgroundColor: '#0f141b',
+    borderWidth: 1,
+    borderColor: '#21262d',
+    padding: 8,
+    gap: 8,
+  },
+  kittyTabGroupHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 4,
+    gap: 8,
+  },
+  kittyTabGroupTitleRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  kittyTabGroupTitle: {
+    color: '#c9d1d9',
+    fontSize: 12,
+    fontWeight: '700',
+    flexShrink: 1,
+  },
+  kittyTabGroupMeta: {
+    color: '#6e7681',
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  kittyTabGroupActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  kittyTabMiniBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 6,
+    backgroundColor: '#161b22',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  kittyTabGroupBody: {
+    gap: 8,
+  },
+  otherWindowJumpRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 6,
+  },
+  otherWindowJumpBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 8,
+    backgroundColor: '#1f6feb22',
+    borderWidth: 1,
+    borderColor: '#388bfd88',
+  },
+  otherWindowJumpText: {
+    color: '#79c0ff',
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  gridContainer: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    rowGap: 10,
+  },
+  gridCard: {
+    width: '48.5%',
+    backgroundColor: '#161b22',
+    borderRadius: 12,
+    padding: 11,
+    borderWidth: 1,
+    borderColor: '#30363d',
+    gap: 6,
+    minHeight: 132,
+  },
+  gridCardTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+  },
+  gridBadges: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    overflow: 'hidden',
+  },
+  gridProcBadge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 5,
+    backgroundColor: '#21262d',
+    flexShrink: 1,
+  },
+  gridProcBadgeText: {
+    color: '#c9d1d9',
+    fontSize: 11,
+    fontWeight: '600',
+    flexShrink: 1,
+  },
+  gridPinBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gridTabSubtitle: {
+    color: '#79c0ff',
+    fontSize: 10,
+    fontWeight: '600',
+    marginTop: -2,
+  },
+  gridCardTitle: {
+    color: '#e6edf3',
+    fontSize: 13,
+    fontWeight: '600',
+    lineHeight: 18,
+  },
+  gridPreviewBox: {
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#0d1117',
+    borderWidth: 1,
+    borderColor: '#21262d',
+    flexGrow: 1,
+  },
+  gridPreviewText: {
+    color: '#9da7b3',
+    fontSize: 11,
+    lineHeight: 15,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  gridSpacer: {
+    flexGrow: 1,
+  },
+  gridCardFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    marginTop: 2,
+  },
+  gridCardCwd: {
+    color: '#8b949e',
+    fontSize: 11,
+    flex: 1,
+  },
+  gridFocusedDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#3fb950',
   },
   modalBackdrop: {
     flex: 1,

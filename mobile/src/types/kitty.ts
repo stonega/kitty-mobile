@@ -66,6 +66,9 @@ export interface SessionsResponse {
 
 export type RouteType = 'lan' | 'remote';
 
+export type HomeLayoutMode = 'tabs' | 'classic';
+export type SessionDisplayMode = 'list' | 'grid';
+
 export interface ServerConfig {
   url: string;
   token: string;

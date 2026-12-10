@@ -41,8 +41,10 @@ type fakeKitty struct {
 	getTextDelay time.Duration
 	requests     []fakeRCRequest
 	nextLaunch   int
-	closedIDs    []int
-	focusedIDs   []int
+	closedIDs      []int
+	focusedIDs     []int
+	focusedTabMatches []string
+	closedTabMatches  []string
 	sentKeys     [][]string
 	sentTexts    []string
 	setTitles    []struct {
@@ -220,6 +222,22 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 
 	case "close-window":
 		f.closedIDs = append(f.closedIDs, 7)
+		return map[string]any{"ok": true}
+
+	case "focus-tab":
+		match, _ := req.Payload["match"].(string)
+		if match == "id:999" {
+			return map[string]any{"ok": false, "error": "no such tab"}
+		}
+		f.focusedTabMatches = append(f.focusedTabMatches, match)
+		return map[string]any{"ok": true}
+
+	case "close-tab":
+		match, _ := req.Payload["match"].(string)
+		if match == "id:999" {
+			return map[string]any{"ok": false, "error": "no such tab"}
+		}
+		f.closedTabMatches = append(f.closedTabMatches, match)
 		return map[string]any{"ok": true}
 
 	case "set-window-title":
@@ -413,6 +431,24 @@ func TestAuthMiddlewareAndCORS(t *testing.T) {
 		srv.ServeHTTP(rr, req)
 		if rr.Code != http.StatusUnauthorized {
 			t.Fatalf("windows broadcast without token: got %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("tab focus requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/tab/focus", strings.NewReader(`{}`))
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("tab focus without token: got %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("tab close requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/tab/close", strings.NewReader(`{}`))
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("tab close without token: got %d, want 401", rr.Code)
 		}
 	})
 }
@@ -682,6 +718,124 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 		})
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("invalid id: got %d, want 400", rr.Code)
+		}
+	})
+
+	t.Run("POST /api/tab/focus", func(t *testing.T) {
+		rr := doReq(http.MethodPost, "/api/tab/focus", map[string]any{
+			"socket": fk.socketPath,
+			"id":     3,
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal tab focus resp: %v", err)
+		}
+		if resp["ok"] != true {
+			t.Fatalf("expected ok=true, got %+v", resp)
+		}
+		fk.mu.Lock()
+		gotMatches := append([]string(nil), fk.focusedTabMatches...)
+		fk.mu.Unlock()
+		if len(gotMatches) != 1 || gotMatches[0] != "id:3" {
+			t.Fatalf("unexpected focus-tab calls: %+v", gotMatches)
+		}
+
+		// Invalid id -> 400
+		rr = doReq(http.MethodPost, "/api/tab/focus", map[string]any{
+			"socket": fk.socketPath,
+			"id":     0,
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid id 0: got %d, want 400", rr.Code)
+		}
+
+		// Disallowed socket -> 400
+		rr = doReq(http.MethodPost, "/api/tab/focus", map[string]any{
+			"socket": outside.socketPath,
+			"id":     3,
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("disallowed socket: got %d, want 400", rr.Code)
+		}
+
+		// Invalid JSON -> 400
+		badReq := httptest.NewRequest(http.MethodPost, "/api/tab/focus", strings.NewReader("{bad"))
+		badReq.Header.Set("Authorization", "Bearer "+tok)
+		badRR := httptest.NewRecorder()
+		srv.ServeHTTP(badRR, badReq)
+		if badRR.Code != http.StatusBadRequest {
+			t.Fatalf("invalid json: got %d, want 400", badRR.Code)
+		}
+
+		// Kitty RC error -> 502
+		rr = doReq(http.MethodPost, "/api/tab/focus", map[string]any{
+			"socket": fk.socketPath,
+			"id":     999,
+		})
+		if rr.Code != http.StatusBadGateway {
+			t.Fatalf("kitty error: got %d, want 502", rr.Code)
+		}
+	})
+
+	t.Run("POST /api/tab/close", func(t *testing.T) {
+		rr := doReq(http.MethodPost, "/api/tab/close", map[string]any{
+			"socket": fk.socketPath,
+			"id":     3,
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal tab close resp: %v", err)
+		}
+		if resp["ok"] != true {
+			t.Fatalf("expected ok=true, got %+v", resp)
+		}
+		fk.mu.Lock()
+		gotMatches := append([]string(nil), fk.closedTabMatches...)
+		fk.mu.Unlock()
+		if len(gotMatches) != 1 || gotMatches[0] != "id:3" {
+			t.Fatalf("unexpected close-tab calls: %+v", gotMatches)
+		}
+
+		// Invalid id -> 400
+		rr = doReq(http.MethodPost, "/api/tab/close", map[string]any{
+			"socket": fk.socketPath,
+			"id":     -1,
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid id -1: got %d, want 400", rr.Code)
+		}
+
+		// Disallowed socket -> 400
+		rr = doReq(http.MethodPost, "/api/tab/close", map[string]any{
+			"socket": outside.socketPath,
+			"id":     3,
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("disallowed socket: got %d, want 400", rr.Code)
+		}
+
+		// Invalid JSON -> 400
+		badReq := httptest.NewRequest(http.MethodPost, "/api/tab/close", strings.NewReader("{bad"))
+		badReq.Header.Set("Authorization", "Bearer "+tok)
+		badRR := httptest.NewRecorder()
+		srv.ServeHTTP(badRR, badReq)
+		if badRR.Code != http.StatusBadRequest {
+			t.Fatalf("invalid json: got %d, want 400", badRR.Code)
+		}
+
+		// Kitty RC error -> 502
+		rr = doReq(http.MethodPost, "/api/tab/close", map[string]any{
+			"socket": fk.socketPath,
+			"id":     999,
+		})
+		if rr.Code != http.StatusBadGateway {
+			t.Fatalf("kitty error: got %d, want 502", rr.Code)
 		}
 	})
 
@@ -1284,8 +1438,8 @@ func TestSessionsPreviewAndStatus(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp.ServerVersion != "0.7.0" {
-			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.7.0")
+		if resp.ServerVersion != "0.8.0" {
+			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.8.0")
 		}
 		wins := resp.Instances[0].OSWindows[0].Tabs[0].Windows
 		if len(wins) != 3 {

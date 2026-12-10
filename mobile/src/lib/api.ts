@@ -277,6 +277,45 @@ export async function focusWindow(
   }
 }
 
+export async function focusTab(
+  cfg: ServerConfig,
+  socket: string,
+  id: number
+): Promise<void> {
+  const base = normalizeBaseUrl(cfg.url);
+  const res = await fetch(`${base}/api/tab/focus`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ socket, id }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to focus tab'));
+  }
+}
+
+export async function closeTab(
+  cfg: ServerConfig,
+  socket: string,
+  id: number
+): Promise<{ ok: boolean }> {
+  const base = normalizeBaseUrl(cfg.url);
+  const res = await fetch(`${base}/api/tab/close`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ socket, id }),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to close tab'));
+  }
+  return res.json();
+}
+
 export async function setWindowTitle(
   cfg: ServerConfig,
   socket: string,

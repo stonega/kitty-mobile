@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0] - 2026-12-10
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **Kitty Tab Control Endpoints (`POST /api/tab/focus`, `POST /api/tab/close`)**: Authenticated endpoints accepting `{socket, id}` to focus or close an allowlisted Kitty tab via Kitty's native `focus-tab` and `close-tab` remote-control RPCs (`match: "id:<tabID>"`), plus server version bump to `0.8.0`.
+
+#### Mobile App (`mobile/`)
+- **Default Tabbed Home Layout (OS Window Tabs)**: New default Home layout (`tabs`) presenting a horizontal scrollable top tab bar with one tab per Kitty OS Window (with tab/window count badge, running indicator, and quick `+` launch action) and displaying all Kitty Tabs of the active OS Window inside the tab content. The previous instance-grouped layout (`classic`) is preserved and switchable anytime in Settings.
+- **List & Grid (2-Column Tile) Display Modes**: Toggle between full-width `List` cards and a compact 2-column `Grid` tile layout (showing status dot, process badge, title, live monospaced `preview_line`, shortened CWD, and pin star) directly from the Home header or Settings, persisted across sessions and supported in both Tabbed and Classic layouts.
+- **Kitty Tab Control API Helpers**: Added `focusTab` (`POST /api/tab/focus`) and `closeTab` (`POST /api/tab/close`) client helpers alongside persistent Home layout and display mode preferences.
+
 ## [0.7.0] - 2026-12-09
 
 ### Added

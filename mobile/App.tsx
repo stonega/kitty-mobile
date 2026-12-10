@@ -3,15 +3,24 @@ import { BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { resolveBestEndpoint } from './src/lib/api';
-import { loadServerProfiles, saveServerProfiles } from './src/lib/storage';
+import {
+  loadHomeLayout,
+  loadServerProfiles,
+  loadSessionDisplayMode,
+  saveHomeLayout,
+  saveServerProfiles,
+  saveSessionDisplayMode,
+} from './src/lib/storage';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import type {
+  HomeLayoutMode,
   RouteType,
   SelectedWindow,
   ServerConfig,
   ServerProfile,
+  SessionDisplayMode,
 } from './src/types/kitty';
 
 type Route = 'sessions' | 'terminal' | 'settings';
@@ -22,6 +31,8 @@ export default function App() {
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [activeRoute, setActiveRoute] = useState<RouteType | null>(null);
   const [activeLatencyMs, setActiveLatencyMs] = useState<number | null>(null);
+  const [homeLayout, setHomeLayout] = useState<HomeLayoutMode>('tabs');
+  const [displayMode, setDisplayMode] = useState<SessionDisplayMode>('list');
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
@@ -76,11 +87,13 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    loadServerProfiles()
-      .then(async ({ profiles: savedProfiles, activeId }) => {
+    Promise.all([loadServerProfiles(), loadHomeLayout(), loadSessionDisplayMode()])
+      .then(async ([{ profiles: savedProfiles, activeId }, savedLayout, savedDisplay]) => {
         if (cancelled) return;
         setProfiles(savedProfiles);
         setActiveProfileId(activeId);
+        setHomeLayout(savedLayout);
+        setDisplayMode(savedDisplay);
         const initialActive =
           savedProfiles.find((p) => p.id === activeId) ?? savedProfiles[0] ?? null;
         await resolveForProfile(initialActive);
@@ -135,6 +148,16 @@ export default function App() {
     [profiles, resolveForProfile]
   );
 
+  const handleChangeHomeLayout = useCallback((mode: HomeLayoutMode) => {
+    setHomeLayout(mode);
+    void saveHomeLayout(mode).catch(() => {});
+  }, []);
+
+  const handleChangeDisplayMode = useCallback((mode: SessionDisplayMode) => {
+    setDisplayMode(mode);
+    void saveSessionDisplayMode(mode).catch(() => {});
+  }, []);
+
   if (!loaded) {
     return null;
   }
@@ -148,6 +171,10 @@ export default function App() {
             profiles={profiles}
             activeProfileId={activeProfile?.id ?? null}
             onSaveProfiles={handleSaveProfiles}
+            homeLayout={homeLayout}
+            onChangeHomeLayout={handleChangeHomeLayout}
+            displayMode={displayMode}
+            onChangeDisplayMode={handleChangeDisplayMode}
             onBack={() => setRoute('sessions')}
           />
         )}
@@ -172,6 +199,9 @@ export default function App() {
             profiles={profiles}
             activeProfile={activeProfile}
             onSwitchProfile={handleSwitchProfile}
+            homeLayout={homeLayout}
+            displayMode={displayMode}
+            onChangeDisplayMode={handleChangeDisplayMode}
             onSelectWindow={(win) => {
               setSelected(win);
               setRoute('terminal');

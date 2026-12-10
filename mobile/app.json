@@ -3,7 +3,7 @@
     "name": "Kitty Mobile",
     "slug": "kitty-mobile",
     "scheme": "kitty-mobile",
-    "version": "0.7.0",
+    "version": "0.8.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -15,14 +15,14 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.stone.kittymobile",
-      "buildNumber": "8",
+      "buildNumber": "9",
       "infoPlist": {
         "NSCameraUsageDescription": "Allow Kitty Mobile to use the camera to scan pairing QR codes."
       }
     },
     "android": {
       "package": "com.stone.kittymobile",
-      "versionCode": 8,
+      "versionCode": 9,
       "adaptiveIcon": {
         "backgroundColor": "#0d1117",
         "foregroundImage": "./assets/android-icon-foreground.png",

@@ -295,6 +295,16 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 				return false, nil, "no such window"
 			}
 			return true, nil, ""
+		case "focus-tab":
+			if req.Payload["match"] == "id:999" {
+				return false, nil, "no such tab"
+			}
+			return true, nil, ""
+		case "close-tab":
+			if req.Payload["match"] == "id:999" {
+				return false, nil, "no such tab"
+			}
+			return true, nil, ""
 		case "set-window-title":
 			if req.Payload["match"] == "id:999" {
 				return false, nil, "no such window"
@@ -476,6 +486,32 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 		}
 		if err := CloseWindow(ctx, fake.socketPath, 999); err == nil {
 			t.Fatal("expected error closing unknown window")
+		}
+	})
+
+	t.Run("focus-tab", func(t *testing.T) {
+		if err := FocusTab(ctx, fake.socketPath, 10); err != nil {
+			t.Fatalf("FocusTab: %v", err)
+		}
+		req, _ := fake.lastRequest()
+		if req.Cmd != "focus-tab" || req.Payload["match"] != "id:10" {
+			t.Fatalf("unexpected focus-tab req: %+v", req)
+		}
+		if err := FocusTab(ctx, fake.socketPath, 999); err == nil {
+			t.Fatal("expected error focusing unknown tab")
+		}
+	})
+
+	t.Run("close-tab", func(t *testing.T) {
+		if err := CloseTab(ctx, fake.socketPath, 10); err != nil {
+			t.Fatalf("CloseTab: %v", err)
+		}
+		req, _ := fake.lastRequest()
+		if req.Cmd != "close-tab" || req.Payload["match"] != "id:10" {
+			t.Fatalf("unexpected close-tab req: %+v", req)
+		}
+		if err := CloseTab(ctx, fake.socketPath, 999); err == nil {
+			t.Fatal("expected error closing unknown tab")
 		}
 	})
 
