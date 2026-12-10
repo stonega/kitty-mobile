@@ -5,6 +5,7 @@ import {
   BackHandler,
   KeyboardAvoidingView,
   Modal,
+  PanResponder,
   Platform,
   RefreshControl,
   ScrollView,
@@ -576,6 +577,62 @@ export function SessionsScreen({
     }
     return osWindowItems.find((item) => item.osWindow.is_focused) ?? osWindowItems[0];
   }, [osWindowItems, selectedOsWindowKey]);
+
+  const osTabBarScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const osTabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
+  const osTabBarWidthRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (homeLayout !== 'tabs' || !activeOsWindow?.key) return;
+    const layout = osTabLayoutsRef.current[activeOsWindow.key];
+    if (!layout || !osTabBarScrollRef.current) return;
+    const barWidth = osTabBarWidthRef.current;
+    const targetX =
+      barWidth > 0 ? Math.max(0, layout.x - (barWidth - layout.width) / 2) : Math.max(0, layout.x - 16);
+    osTabBarScrollRef.current.scrollTo({ x: targetX, animated: true });
+  }, [homeLayout, activeOsWindow?.key]);
+
+  const swipeContextRef = useRef<{
+    enabled: boolean;
+    items: OsWindowTabItem[];
+    activeKey: string | null;
+  }>({ enabled: false, items: [], activeKey: null });
+
+  swipeContextRef.current = {
+    enabled: homeLayout === 'tabs' && filterMode !== 'pinned' && osWindowItems.length > 1,
+    items: osWindowItems,
+    activeKey: activeOsWindow?.key ?? null,
+  };
+
+  const osWindowSwipeResponder = useRef(
+    PanResponder.create({
+      onMoveShouldSetPanResponder: (_evt, gestureState) => {
+        const ctx = swipeContextRef.current;
+        if (!ctx.enabled) return false;
+        const absDx = Math.abs(gestureState.dx);
+        const absDy = Math.abs(gestureState.dy);
+        return absDx > 18 && absDx > absDy * 1.4;
+      },
+      onPanResponderRelease: (_evt, gestureState) => {
+        const ctx = swipeContextRef.current;
+        if (!ctx.enabled || ctx.items.length < 2) return;
+        const absDx = Math.abs(gestureState.dx);
+        const absVx = Math.abs(gestureState.vx);
+        if (absDx < 48 && absVx < 0.45) return;
+
+        const currentIdx = ctx.items.findIndex((item) => item.key === ctx.activeKey);
+        const idx = currentIdx >= 0 ? currentIdx : 0;
+        // Swipe left (dx < 0) -> next window; swipe right (dx > 0) -> previous window
+        const nextIdx = gestureState.dx < 0 ? idx + 1 : idx - 1;
+        if (nextIdx < 0 || nextIdx >= ctx.items.length) return;
+
+        if (Platform.OS !== 'web') {
+          Haptics.selectionAsync().catch(() => {});
+        }
+        setSelectedOsWindowKey(ctx.items[nextIdx].key);
+      },
+    })
+  ).current;
 
   const isFilteringActive = searchQuery.trim().length > 0 || filterMode !== 'all';
 
@@ -1414,9 +1471,13 @@ export function SessionsScreen({
           ]}
         >
           <ScrollView
+            ref={osTabBarScrollRef}
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.osTabBarContent}
+            onLayout={(e) => {
+              osTabBarWidthRef.current = e.nativeEvent.layout.width;
+            }}
           >
             {osWindowItems.map((item) => {
               const isActive = item.key === activeOsWindow?.key;
@@ -1424,6 +1485,12 @@ export function SessionsScreen({
               return (
                 <TouchableOpacity
                   key={item.key}
+                  onLayout={(e) => {
+                    osTabLayoutsRef.current[item.key] = {
+                      x: e.nativeEvent.layout.x,
+                      width: e.nativeEvent.layout.width,
+                    };
+                  }}
                   onPress={() => {
                     if (Platform.OS !== 'web') {
                       Haptics.selectionAsync().catch(() => {});
@@ -1573,6 +1640,7 @@ export function SessionsScreen({
           <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>正在获取 Kitty 会话...</Text>
         </View>
       ) : (
+        <View style={styles.list} {...osWindowSwipeResponder.panHandlers}>
         <ScrollView
           style={styles.list}
           contentContainerStyle={styles.listContent}
@@ -1912,6 +1980,7 @@ export function SessionsScreen({
             </>
           )}
         </ScrollView>
+        </View>
       )}
 
       {config && selectMode && (
