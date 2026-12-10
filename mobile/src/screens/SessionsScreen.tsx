@@ -2,11 +2,11 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Alert,
+  Animated,
   BackHandler,
   KeyboardAvoidingView,
   Modal,
   Platform,
-  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -601,6 +601,90 @@ export function SessionsScreen({
   const osTabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const osTabBarWidthRef = useRef<number>(0);
   const pagerDragStartIdxRef = useRef<number>(0);
+
+  // Custom zero-native-spinner Kitty pull-to-refresh
+  const pullHeight = useRef(new Animated.Value(0)).current;
+  const [pullState, setPullState] = useState<'idle' | 'pulling' | 'ready' | 'refreshing'>('idle');
+  const pullStateRef = useRef<'idle' | 'pulling' | 'ready' | 'refreshing'>('idle');
+  const scrollOffsetYRef = useRef<number>(0);
+  const pullTouchStartRef = useRef<{ x: number; y: number } | null>(null);
+  const pullReadyHapticRef = useRef<boolean>(false);
+
+  const setPullStateSynced = useCallback((next: 'idle' | 'pulling' | 'ready' | 'refreshing') => {
+    pullStateRef.current = next;
+    setPullState(next);
+  }, []);
+
+  useEffect(() => {
+    if (refreshing) {
+      setPullStateSynced('refreshing');
+      Animated.timing(pullHeight, {
+        toValue: 54,
+        duration: 160,
+        useNativeDriver: false,
+      }).start();
+    } else if (pullStateRef.current === 'refreshing') {
+      Animated.timing(pullHeight, {
+        toValue: 0,
+        duration: 220,
+        useNativeDriver: false,
+      }).start(() => {
+        setPullStateSynced('idle');
+      });
+    }
+  }, [refreshing, pullHeight, setPullStateSynced]);
+
+  const handlePullTouchStart = useCallback((e: { nativeEvent: { pageX: number; pageY: number } }) => {
+    pullTouchStartRef.current = { x: e.nativeEvent.pageX, y: e.nativeEvent.pageY };
+    pullReadyHapticRef.current = false;
+  }, []);
+
+  const handlePullTouchMove = useCallback(
+    (e: { nativeEvent: { pageX: number; pageY: number } }) => {
+      if (refreshing || !pullTouchStartRef.current) return;
+      if (scrollOffsetYRef.current > 2) return;
+      const dy = e.nativeEvent.pageY - pullTouchStartRef.current.y;
+      const dx = Math.abs(e.nativeEvent.pageX - pullTouchStartRef.current.x);
+      if (dy > 10 && dy > dx * 1.35) {
+        const visual = Math.min(76, (dy - 10) * 0.5);
+        pullHeight.setValue(visual);
+        if (visual >= 46) {
+          if (!pullReadyHapticRef.current) {
+            pullReadyHapticRef.current = true;
+            if (Platform.OS !== 'web') {
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+            }
+          }
+          if (pullStateRef.current !== 'ready') setPullStateSynced('ready');
+        } else if (pullStateRef.current !== 'pulling') {
+          setPullStateSynced('pulling');
+        }
+      }
+    },
+    [refreshing, pullHeight, setPullStateSynced]
+  );
+
+  const handlePullTouchEnd = useCallback(() => {
+    pullTouchStartRef.current = null;
+    if (refreshing) return;
+    if (pullStateRef.current === 'ready') {
+      setPullStateSynced('refreshing');
+      Animated.timing(pullHeight, {
+        toValue: 54,
+        duration: 140,
+        useNativeDriver: false,
+      }).start();
+      void load(true);
+    } else if (pullStateRef.current !== 'idle') {
+      Animated.timing(pullHeight, {
+        toValue: 0,
+        duration: 180,
+        useNativeDriver: false,
+      }).start(() => {
+        setPullStateSynced('idle');
+      });
+    }
+  }, [refreshing, pullHeight, load, setPullStateSynced]);
 
   const selectOsWindowByKey = useCallback(
     (key: string, animatePager = true) => {
@@ -1735,20 +1819,32 @@ export function SessionsScreen({
         </View>
       )}
 
-      {refreshing && (
-        <View
-          style={{
-            paddingVertical: 8,
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: palette.surface,
-            borderBottomWidth: StyleSheet.hairlineWidth,
-            borderBottomColor: palette.border,
-          }}
-        >
-          <KittyLoader size="sm" horizontal eyeColor={palette.surface} label="正在刷新 Kitty 会话..." />
-        </View>
-      )}
+      <Animated.View
+        style={{
+          height: pullHeight,
+          overflow: 'hidden',
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: palette.surface,
+          borderBottomWidth: pullState !== 'idle' ? StyleSheet.hairlineWidth : 0,
+          borderBottomColor: palette.border,
+        }}
+      >
+        {pullState !== 'idle' && (
+          <KittyLoader
+            size="sm"
+            horizontal
+            eyeColor={palette.surface}
+            label={
+              pullState === 'refreshing'
+                ? '正在刷新 Kitty 会话...'
+                : pullState === 'ready'
+                  ? '松开刷新 Kitty 会话'
+                  : '下拉刷新'
+            }
+          />
+        )}
+      </Animated.View>
 
       {!config ? (
         <View style={styles.center}>
@@ -1827,16 +1923,14 @@ export function SessionsScreen({
                 contentContainerStyle={styles.listContent}
                 keyboardShouldPersistTaps="handled"
                 nestedScrollEnabled
-                refreshControl={
-                  <RefreshControl
-                    refreshing={refreshing}
-                    onRefresh={() => load(true)}
-                    tintColor="transparent"
-                    colors={['transparent']}
-                    progressBackgroundColor="transparent"
-                    progressViewOffset={-10000}
-                  />
-                }
+                scrollEventThrottle={16}
+                onScroll={(e) => {
+                  scrollOffsetYRef.current = e.nativeEvent.contentOffset.y;
+                }}
+                onTouchStart={handlePullTouchStart}
+                onTouchMove={handlePullTouchMove}
+                onTouchEnd={handlePullTouchEnd}
+                onTouchCancel={handlePullTouchEnd}
               >
                 {error && instances.length > 0 && (
                   <View
@@ -2033,16 +2127,14 @@ export function SessionsScreen({
           style={styles.list}
           contentContainerStyle={styles.listContent}
           keyboardShouldPersistTaps="handled"
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={() => load(true)}
-              tintColor="transparent"
-              colors={['transparent']}
-              progressBackgroundColor="transparent"
-              progressViewOffset={-10000}
-            />
-          }
+          scrollEventThrottle={16}
+          onScroll={(e) => {
+            scrollOffsetYRef.current = e.nativeEvent.contentOffset.y;
+          }}
+          onTouchStart={handlePullTouchStart}
+          onTouchMove={handlePullTouchMove}
+          onTouchEnd={handlePullTouchEnd}
+          onTouchCancel={handlePullTouchEnd}
         >
           {error && instances.length > 0 && (
             <View
