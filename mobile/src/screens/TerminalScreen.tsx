@@ -842,6 +842,9 @@ export function TerminalScreen({
             accessibilityLabel="Rename window"
           >
             <View style={styles.titleRow}>
+              <Text style={[styles.title, { color: palette.text }]} numberOfLines={1}>
+                {title || `Window #${activeSelected.window.id}`}
+              </Text>
               <View
                 style={[
                   styles.statusPill,
@@ -875,32 +878,10 @@ export function TerminalScreen({
                   {statusLabel}
                 </Text>
               </View>
-              <Text style={[styles.title, { color: palette.text }]} numberOfLines={1}>
-                {title || `Window #${activeSelected.window.id}`}
-              </Text>
               <Ionicons name="pencil-outline" size={12} color={palette.textMuted} />
             </View>
             {!isLandscape && (
               <View style={styles.subtitleRow}>
-                <View
-                  style={[
-                    styles.routeBadge,
-                    currentRoute === 'lan'
-                      ? { backgroundColor: `${palette.success}26`, borderColor: `${palette.success}55` }
-                      : { backgroundColor: `${palette.accent}26`, borderColor: `${palette.accent}55` },
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.routeBadgeText,
-                      currentRoute === 'lan'
-                        ? { color: palette.success }
-                        : { color: palette.accent },
-                    ]}
-                  >
-                    {currentRoute === 'lan' ? 'LAN' : 'REMOTE'}
-                  </Text>
-                </View>
                 <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
                   {formatCwd(cwd)} · {cols}×{rows}
                 </Text>
