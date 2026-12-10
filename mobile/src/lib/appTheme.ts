@@ -25,7 +25,7 @@ export const DEFAULT_PALETTE: AppPalette = {
   textMuted: '#8b949e',
   accent: '#58a6ff',
   accentText: '#000000',
-  success: '#3fb950',
+  success: '#10b981',
   warning: '#d29922',
   danger: '#f85149',
   isDark: true,
@@ -182,12 +182,7 @@ export function deriveAppPalette(colors: TerminalThemeColors | null): AppPalette
 
   const accentText = pickContrastText(accentRgb);
 
-  const success = ensureReadableColor(
-    colors.green || colors.brightGreen,
-    surfaceRgb,
-    isDark,
-    isDark ? '#3fb950' : '#1a7f37'
-  );
+  const success = isDark ? '#34d399' : '#059669';
   const warning = ensureReadableColor(
     colors.yellow || colors.brightYellow,
     surfaceRgb,

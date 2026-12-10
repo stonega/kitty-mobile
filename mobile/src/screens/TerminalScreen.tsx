@@ -1285,8 +1285,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   pillLive: {
-    backgroundColor: '#23863626',
-    borderColor: '#3fb95055',
+    backgroundColor: '#05966926',
+    borderColor: '#34d39955',
   },
   pillIdle: {
     backgroundColor: '#21262d',
@@ -1302,7 +1302,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
   },
   pillTextLive: {
-    color: '#3fb950',
+    color: '#34d399',
   },
   pillTextIdle: {
     color: '#8b949e',
@@ -1311,7 +1311,7 @@ const styles = StyleSheet.create({
     color: '#ff7b72',
   },
   dotRunning: {
-    backgroundColor: '#3fb950',
+    backgroundColor: '#34d399',
   },
   dotIdle: {
     backgroundColor: '#8b949e',
@@ -1338,8 +1338,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   routeBadgeLan: {
-    backgroundColor: '#23863626',
-    borderColor: '#3fb95055',
+    backgroundColor: '#05966926',
+    borderColor: '#34d39955',
   },
   routeBadgeRemote: {
     backgroundColor: '#1f6feb26',
@@ -1351,7 +1351,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
   },
   routeBadgeTextLan: {
-    color: '#3fb950',
+    color: '#34d399',
   },
   routeBadgeTextRemote: {
     color: '#58a6ff',
@@ -1423,8 +1423,8 @@ const styles = StyleSheet.create({
     borderColor: '#30363d',
   },
   approvalBtnYes: {
-    backgroundColor: '#23863633',
-    borderColor: '#3fb950',
+    backgroundColor: '#05966933',
+    borderColor: '#34d399',
   },
   approvalBtnNo: {
     backgroundColor: '#f8514922',
@@ -1440,7 +1440,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   approvalBtnTextYes: {
-    color: '#3fb950',
+    color: '#34d399',
   },
   approvalBtnTextNo: {
     color: '#ff7b72',
@@ -1525,9 +1525,9 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#23863626',
+    backgroundColor: '#05966926',
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#3fb95055',
+    borderBottomColor: '#34d39955',
     paddingHorizontal: 12,
     paddingVertical: 7,
     gap: 8,
@@ -1539,7 +1539,7 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   idleAlertText: {
-    color: '#3fb950',
+    color: '#34d399',
     fontSize: 12,
     fontWeight: '600',
   },
@@ -1615,7 +1615,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 8,
     borderRadius: 8,
-    backgroundColor: '#238636',
+    backgroundColor: '#059669',
     minWidth: 68,
     alignItems: 'center',
   },

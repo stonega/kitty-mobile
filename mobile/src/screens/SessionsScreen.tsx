@@ -2322,8 +2322,8 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   routeBadgeLan: {
-    backgroundColor: '#23863626',
-    borderColor: '#3fb95055',
+    backgroundColor: '#05966926',
+    borderColor: '#34d39955',
   },
   routeBadgeRemote: {
     backgroundColor: '#1f6feb26',
@@ -2335,7 +2335,7 @@ const styles = StyleSheet.create({
     letterSpacing: 0.4,
   },
   routeBadgeTextLan: {
-    color: '#3fb950',
+    color: '#34d399',
   },
   routeBadgeTextRemote: {
     color: '#58a6ff',
@@ -2364,7 +2364,7 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: '#3fb950',
+    backgroundColor: '#34d399',
   },
   profileSwitcherText: {
     color: '#79c0ff',
@@ -2389,8 +2389,8 @@ const styles = StyleSheet.create({
     borderColor: '#30363d',
   },
   autoRefreshBtnActive: {
-    backgroundColor: '#23863622',
-    borderColor: '#3fb95066',
+    backgroundColor: '#05966922',
+    borderColor: '#34d39966',
   },
   autoRefreshDot: {
     width: 6,
@@ -2398,7 +2398,7 @@ const styles = StyleSheet.create({
     borderRadius: 3,
   },
   autoRefreshDotOn: {
-    backgroundColor: '#3fb950',
+    backgroundColor: '#34d399',
   },
   autoRefreshDotOff: {
     backgroundColor: '#6e7681',
@@ -2410,7 +2410,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   autoRefreshTextActive: {
-    color: '#3fb950',
+    color: '#34d399',
   },
   iconBtn: {
     width: 34,
@@ -2465,7 +2465,7 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: '#3fb950',
+    backgroundColor: '#34d399',
   },
   osTabLabel: {
     color: '#8b949e',
@@ -2579,9 +2579,9 @@ const styles = StyleSheet.create({
     paddingRight: 8,
     paddingVertical: 9,
     borderRadius: 10,
-    backgroundColor: '#23863628',
+    backgroundColor: '#05966928',
     borderWidth: 1,
-    borderColor: '#3fb950',
+    borderColor: '#34d399',
     gap: 6,
   },
   completionContent: {
@@ -2612,12 +2612,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 8,
     borderRadius: 8,
-    backgroundColor: '#23863622',
+    backgroundColor: '#05966922',
     borderWidth: 1,
-    borderColor: '#3fb950',
+    borderColor: '#34d399',
   },
   noticeText: {
-    color: '#56d364',
+    color: '#6ee7b7',
     fontSize: 13,
     flex: 1,
   },
@@ -2645,7 +2645,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingVertical: 12,
     borderRadius: 10,
-    backgroundColor: '#238636',
+    backgroundColor: '#059669',
   },
   primaryBtnText: {
     color: '#ffffff',
@@ -2825,7 +2825,7 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   dotRunning: {
-    backgroundColor: '#3fb950',
+    backgroundColor: '#34d399',
   },
   dotAttention: {
     backgroundColor: '#d29922',
@@ -2842,7 +2842,7 @@ const styles = StyleSheet.create({
     color: '#79c0ff',
   },
   focusedTag: {
-    color: '#3fb950',
+    color: '#34d399',
     fontSize: 10,
     fontWeight: '700',
     letterSpacing: 0.5,
@@ -3098,7 +3098,7 @@ const styles = StyleSheet.create({
     width: 6,
     height: 6,
     borderRadius: 3,
-    backgroundColor: '#3fb950',
+    backgroundColor: '#34d399',
   },
   modalBackdrop: {
     flex: 1,
@@ -3138,7 +3138,7 @@ const styles = StyleSheet.create({
     borderColor: '#30363d',
   },
   switcherItemActive: {
-    borderColor: '#238636',
+    borderColor: '#059669',
   },
   switcherItemName: {
     color: '#e6edf3',
@@ -3231,7 +3231,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 18,
     paddingVertical: 10,
     borderRadius: 8,
-    backgroundColor: '#238636',
+    backgroundColor: '#059669',
     minWidth: 72,
     alignItems: 'center',
   },

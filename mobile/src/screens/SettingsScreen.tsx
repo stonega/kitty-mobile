@@ -1024,7 +1024,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   profileCardActive: {
-    borderColor: '#238636',
+    borderColor: '#059669',
   },
   profileCardEditing: {
     borderColor: '#388bfd',
@@ -1051,13 +1051,13 @@ const styles = StyleSheet.create({
     flexShrink: 1,
   },
   activePill: {
-    color: '#3fb950',
+    color: '#34d399',
     fontSize: 10,
     fontWeight: '700',
     paddingHorizontal: 6,
     paddingVertical: 1,
     borderRadius: 4,
-    backgroundColor: '#23863622',
+    backgroundColor: '#05966922',
     overflow: 'hidden',
   },
   profileUrl: {
@@ -1065,7 +1065,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
   },
   profileLocalUrl: {
-    color: '#3fb950',
+    color: '#34d399',
     fontSize: 11,
   },
   profileActions: {
@@ -1297,15 +1297,15 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   statusOk: {
-    backgroundColor: '#23863622',
-    borderColor: '#3fb950',
+    backgroundColor: '#05966922',
+    borderColor: '#34d399',
   },
   statusErr: {
     backgroundColor: '#f8514922',
     borderColor: '#f85149',
   },
   statusTextOk: {
-    color: '#56d364',
+    color: '#6ee7b7',
     fontSize: 13,
   },
   statusTextErr: {
@@ -1316,7 +1316,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
     paddingVertical: 13,
     borderRadius: 10,
-    backgroundColor: '#238636',
+    backgroundColor: '#059669',
     alignItems: 'center',
   },
   saveBtnText: {

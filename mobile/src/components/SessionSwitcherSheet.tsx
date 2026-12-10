@@ -304,7 +304,7 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   dotRunning: {
-    backgroundColor: '#3fb950',
+    backgroundColor: '#34d399',
   },
   dotIdle: {
     backgroundColor: '#6e7681',
