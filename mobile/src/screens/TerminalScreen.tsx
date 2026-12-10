@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Animated,
   BackHandler,
   KeyboardAvoidingView,
   Modal,
@@ -655,35 +656,105 @@ export function TerminalScreen({
     };
   }, [config.url, config.token, activeSelected.socket, activeSelected.window.id]);
 
+  const swipeTranslateX = useRef(new Animated.Value(0)).current;
+  const [swipePreview, setSwipePreview] = useState<{
+    direction: 'prev' | 'next';
+    title: string;
+    indexLabel: string;
+  } | null>(null);
+  const screenWidthRef = useRef(width);
+  screenWidthRef.current = width;
+
   const inputSwipeResponder = useRef(
     PanResponder.create({
       onMoveShouldSetPanResponder: (_evt, gestureState) => {
         if (siblingWindowsRef.current.length < 2) return false;
         const absDx = Math.abs(gestureState.dx);
         const absDy = Math.abs(gestureState.dy);
-        return absDx > 20 && absDx > absDy * 1.4;
+        return absDx > 14 && absDx > absDy * 1.3;
       },
-      onPanResponderRelease: (_evt, gestureState) => {
+      onPanResponderMove: (_evt, gestureState) => {
         const list = siblingWindowsRef.current;
         if (list.length < 2) return;
-        const absDx = Math.abs(gestureState.dx);
-        const absVx = Math.abs(gestureState.vx);
-        if (absDx < 44 && absVx < 0.45) return;
-
         const cur = activeKeyRef.current;
         const idx = list.findIndex(
           (item) => item.socket === cur.socket && item.window.id === cur.id
         );
         if (idx < 0) return;
-        // Swipe left (dx < 0) -> next session; swipe right (dx > 0) -> previous session
-        const nextIdx = gestureState.dx < 0 ? idx + 1 : idx - 1;
-        if (nextIdx < 0 || nextIdx >= list.length) return;
 
-        const nextWin = list[nextIdx];
-        if (Platform.OS !== 'web') {
-          Haptics.selectionAsync().catch(() => {});
+        const isNext = gestureState.dx < 0;
+        const targetIdx = isNext ? idx + 1 : idx - 1;
+        const hasTarget = targetIdx >= 0 && targetIdx < list.length;
+
+        // Smooth 1:1 follow when target exists, soft rubber-band at edges
+        const maxDrag = Math.min(180, screenWidthRef.current * 0.48);
+        const visualDx = hasTarget
+          ? Math.max(-maxDrag, Math.min(maxDrag, gestureState.dx * 0.72))
+          : Math.max(-36, Math.min(36, gestureState.dx * 0.2));
+        swipeTranslateX.setValue(visualDx);
+
+        if (hasTarget && Math.abs(gestureState.dx) > 18) {
+          const target = list[targetIdx];
+          setSwipePreview({
+            direction: isNext ? 'next' : 'prev',
+            title: target.window.title || target.tabTitle || `Window #${target.window.id}`,
+            indexLabel: `${targetIdx + 1}/${list.length}`,
+          });
+        } else {
+          setSwipePreview(null);
         }
-        handleSelectWindowRef.current(nextWin);
+      },
+      onPanResponderRelease: (_evt, gestureState) => {
+        setSwipePreview(null);
+        const list = siblingWindowsRef.current;
+        const cur = activeKeyRef.current;
+        const idx = list.findIndex(
+          (item) => item.socket === cur.socket && item.window.id === cur.id
+        );
+        const absDx = Math.abs(gestureState.dx);
+        const absVx = Math.abs(gestureState.vx);
+        const shouldSwitch = idx >= 0 && list.length >= 2 && (absDx >= 52 || absVx >= 0.45);
+        const nextIdx = gestureState.dx < 0 ? idx + 1 : idx - 1;
+
+        if (shouldSwitch && nextIdx >= 0 && nextIdx < list.length) {
+          const nextWin = list[nextIdx];
+          const slideOutTo = gestureState.dx < 0 ? -screenWidthRef.current * 0.32 : screenWidthRef.current * 0.32;
+          const slideInFrom = gestureState.dx < 0 ? screenWidthRef.current * 0.22 : -screenWidthRef.current * 0.22;
+
+          if (Platform.OS !== 'web') {
+            Haptics.selectionAsync().catch(() => {});
+          }
+          Animated.timing(swipeTranslateX, {
+            toValue: slideOutTo,
+            duration: 95,
+            useNativeDriver: true,
+          }).start(() => {
+            handleSelectWindowRef.current(nextWin);
+            swipeTranslateX.setValue(slideInFrom);
+            Animated.spring(swipeTranslateX, {
+              toValue: 0,
+              speed: 22,
+              bounciness: 3,
+              useNativeDriver: true,
+            }).start();
+          });
+        } else {
+          Animated.spring(swipeTranslateX, {
+            toValue: 0,
+            speed: 24,
+            bounciness: 5,
+            useNativeDriver: true,
+          }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        setSwipePreview(null);
+        Animated.spring(swipeTranslateX, {
+          toValue: 0,
+          speed: 24,
+          bounciness: 5,
+          useNativeDriver: true,
+        }).start();
       },
     })
   ).current;
@@ -1047,23 +1118,73 @@ export function TerminalScreen({
         </TouchableOpacity>
       )}
 
-      {readerMode ? (
-        <PlainTextReader
-          ansi={ansi}
-          fontSize={fontSize}
-          onClose={() => setReaderMode(false)}
-          onLoadFullScrollback={handleLoadFullScrollback}
-        />
-      ) : (
-        <TerminalView
-          ansi={ansi}
-          cols={cols}
-          rows={rows}
-          fontSize={fontSize}
-          scrollToBottom={scrollbackMode}
-          theme={theme}
-          customTheme={theme === 'kitty-sync' ? kittyColors : null}
-        />
+      <Animated.View style={{ flex: 1, transform: [{ translateX: swipeTranslateX }] }}>
+        {readerMode ? (
+          <PlainTextReader
+            ansi={ansi}
+            fontSize={fontSize}
+            onClose={() => setReaderMode(false)}
+            onLoadFullScrollback={handleLoadFullScrollback}
+          />
+        ) : (
+          <TerminalView
+            ansi={ansi}
+            cols={cols}
+            rows={rows}
+            fontSize={fontSize}
+            scrollToBottom={scrollbackMode}
+            theme={theme}
+            customTheme={theme === 'kitty-sync' ? kittyColors : null}
+          />
+        )}
+      </Animated.View>
+
+      {swipePreview && (
+        <View
+          pointerEvents="none"
+          style={{
+            position: 'absolute',
+            bottom: 118,
+            left: 16,
+            right: 16,
+            alignItems: swipePreview.direction === 'prev' ? 'flex-start' : 'flex-end',
+            zIndex: 40,
+          }}
+        >
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 6,
+              paddingHorizontal: 12,
+              paddingVertical: 7,
+              borderRadius: 999,
+              borderWidth: 1,
+              backgroundColor: palette.surface,
+              borderColor: palette.accent,
+              maxWidth: '82%',
+              elevation: 8,
+            }}
+          >
+            {swipePreview.direction === 'prev' && (
+              <Ionicons name="chevron-back" size={14} color={palette.accent} />
+            )}
+            <Text
+              style={{ color: palette.accent, fontSize: 11, fontWeight: '700' }}
+            >
+              {swipePreview.indexLabel}
+            </Text>
+            <Text
+              style={{ color: palette.text, fontSize: 12, fontWeight: '600', flexShrink: 1 }}
+              numberOfLines={1}
+            >
+              {swipePreview.title}
+            </Text>
+            {swipePreview.direction === 'next' && (
+              <Ionicons name="chevron-forward" size={14} color={palette.accent} />
+            )}
+          </View>
+        </View>
       )}
 
       {showApprovalStrip && (

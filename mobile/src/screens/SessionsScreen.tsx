@@ -5,7 +5,6 @@ import {
   BackHandler,
   KeyboardAvoidingView,
   Modal,
-  PanResponder,
   Platform,
   RefreshControl,
   ScrollView,
@@ -13,6 +12,7 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
@@ -593,9 +593,23 @@ export function SessionsScreen({
     return osWindowItems.find((item) => item.osWindow.is_focused) ?? osWindowItems[0];
   }, [osWindowItems, selectedOsWindowKey]);
 
+  const { width: windowWidth } = useWindowDimensions();
+  const pageWidth = Math.max(1, windowWidth);
   const osTabBarScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const osPagerRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const osTabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const osTabBarWidthRef = useRef<number>(0);
+
+  const selectOsWindowByKey = useCallback(
+    (key: string, animatePager = true) => {
+      setSelectedOsWindowKey(key);
+      const idx = osWindowItems.findIndex((item) => item.key === key);
+      if (idx >= 0 && osPagerRef.current) {
+        osPagerRef.current.scrollTo({ x: idx * pageWidth, animated: animatePager });
+      }
+    },
+    [osWindowItems, pageWidth]
+  );
 
   useEffect(() => {
     if (homeLayout !== 'tabs' || !activeOsWindow?.key) return;
@@ -607,47 +621,13 @@ export function SessionsScreen({
     osTabBarScrollRef.current.scrollTo({ x: targetX, animated: true });
   }, [homeLayout, activeOsWindow?.key]);
 
-  const swipeContextRef = useRef<{
-    enabled: boolean;
-    items: OsWindowTabItem[];
-    activeKey: string | null;
-  }>({ enabled: false, items: [], activeKey: null });
-
-  swipeContextRef.current = {
-    enabled: homeLayout === 'tabs' && filterMode !== 'pinned' && osWindowItems.length > 1,
-    items: osWindowItems,
-    activeKey: activeOsWindow?.key ?? null,
-  };
-
-  const osWindowSwipeResponder = useRef(
-    PanResponder.create({
-      onMoveShouldSetPanResponder: (_evt, gestureState) => {
-        const ctx = swipeContextRef.current;
-        if (!ctx.enabled) return false;
-        const absDx = Math.abs(gestureState.dx);
-        const absDy = Math.abs(gestureState.dy);
-        return absDx > 18 && absDx > absDy * 1.4;
-      },
-      onPanResponderRelease: (_evt, gestureState) => {
-        const ctx = swipeContextRef.current;
-        if (!ctx.enabled || ctx.items.length < 2) return;
-        const absDx = Math.abs(gestureState.dx);
-        const absVx = Math.abs(gestureState.vx);
-        if (absDx < 48 && absVx < 0.45) return;
-
-        const currentIdx = ctx.items.findIndex((item) => item.key === ctx.activeKey);
-        const idx = currentIdx >= 0 ? currentIdx : 0;
-        // Swipe left (dx < 0) -> next window; swipe right (dx > 0) -> previous window
-        const nextIdx = gestureState.dx < 0 ? idx + 1 : idx - 1;
-        if (nextIdx < 0 || nextIdx >= ctx.items.length) return;
-
-        if (Platform.OS !== 'web') {
-          Haptics.selectionAsync().catch(() => {});
-        }
-        setSelectedOsWindowKey(ctx.items[nextIdx].key);
-      },
-    })
-  ).current;
+  useEffect(() => {
+    if (homeLayout !== 'tabs' || filterMode === 'pinned' || !activeOsWindow?.key) return;
+    const idx = osWindowItems.findIndex((item) => item.key === activeOsWindow.key);
+    if (idx >= 0 && osPagerRef.current) {
+      osPagerRef.current.scrollTo({ x: idx * pageWidth, animated: false });
+    }
+  }, [pageWidth, homeLayout, filterMode]);
 
   const isFilteringActive = searchQuery.trim().length > 0 || filterMode !== 'all';
 
@@ -1628,7 +1608,7 @@ export function SessionsScreen({
                     if (Platform.OS !== 'web') {
                       Haptics.selectionAsync().catch(() => {});
                     }
-                    setSelectedOsWindowKey(item.key);
+                    selectOsWindowByKey(item.key, true);
                   }}
                   activeOpacity={0.75}
                   style={[
@@ -1772,8 +1752,245 @@ export function SessionsScreen({
           <ActivityIndicator size="large" color={palette.accent} />
           <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>正在获取 Kitty 会话...</Text>
         </View>
+      ) : homeLayout === 'tabs' && filterMode !== 'pinned' && osWindowItems.length > 0 && instances.length > 0 ? (
+        <ScrollView
+          ref={osPagerRef}
+          horizontal
+          pagingEnabled
+          nestedScrollEnabled
+          showsHorizontalScrollIndicator={false}
+          decelerationRate="fast"
+          scrollEventThrottle={16}
+          style={styles.list}
+          onMomentumScrollEnd={(e) => {
+            const offsetX = e.nativeEvent.contentOffset.x;
+            const idx = Math.max(
+              0,
+              Math.min(osWindowItems.length - 1, Math.round(offsetX / pageWidth))
+            );
+            const nextItem = osWindowItems[idx];
+            if (nextItem && nextItem.key !== activeOsWindow?.key) {
+              if (Platform.OS !== 'web') {
+                Haptics.selectionAsync().catch(() => {});
+              }
+              setSelectedOsWindowKey(nextItem.key);
+            }
+          }}
+        >
+          {osWindowItems.map((targetOsWindow) => {
+            const activeTabs = targetOsWindow.filteredOsWindow?.tabs ?? [];
+            const activeWindows = activeTabs.flatMap((tab) =>
+              tab.windows.map((win) => ({ tab, win }))
+            );
+            const otherMatchingWindows = osWindowItems.filter(
+              (item) => item.key !== targetOsWindow.key && item.matchingWindowCount > 0
+            );
+            return (
+              <ScrollView
+                key={targetOsWindow.key}
+                style={{ width: pageWidth, flex: 1 }}
+                contentContainerStyle={styles.listContent}
+                keyboardShouldPersistTaps="handled"
+                nestedScrollEnabled
+                refreshControl={
+                  <RefreshControl
+                    refreshing={refreshing}
+                    onRefresh={() => load(true)}
+                    tintColor={palette.accent}
+                  />
+                }
+              >
+                {error && instances.length > 0 && (
+                  <View
+                    style={[
+                      styles.errorBanner,
+                      { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
+                    ]}
+                  >
+                    <Ionicons name="alert-circle" size={18} color={palette.danger} />
+                    <Text style={[styles.errorText, { color: palette.danger }]}>{error}</Text>
+                    <View style={styles.errorBannerActions}>
+                      <TouchableOpacity
+                        onPress={() => load(true)}
+                        style={[
+                          styles.errorActionBtn,
+                          { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                        ]}
+                      >
+                        <Text style={[styles.errorActionText, { color: palette.text }]}>重试</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={onOpenSettings}
+                        style={[
+                          styles.errorActionBtn,
+                          { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                        ]}
+                      >
+                        <Text style={[styles.errorActionText, { color: palette.text }]}>设置</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
+                {activeTabs.length === 0 ? (
+                  isFilteringActive && otherMatchingWindows.length > 0 ? (
+                    <View style={styles.center}>
+                      <Ionicons name="browsers-outline" size={34} color={palette.textMuted} />
+                      <Text style={[styles.emptyTitle, { color: palette.text }]}>当前窗口没有匹配的会话</Text>
+                      <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
+                        其他窗口中有匹配的会话，点击下方或左右滑动切换：
+                      </Text>
+                      <View style={styles.otherWindowJumpRow}>
+                        {otherMatchingWindows.map((item) => (
+                          <TouchableOpacity
+                            key={item.key}
+                            onPress={() => selectOsWindowByKey(item.key, true)}
+                            style={[
+                              styles.otherWindowJumpBtn,
+                              { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}88` },
+                            ]}
+                          >
+                            <Text style={[styles.otherWindowJumpText, { color: palette.accent }]}>
+                              {item.label} ({item.matchingWindowCount})
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </View>
+                  ) : isFilteringActive ? (
+                    <View style={styles.center}>
+                      <Ionicons name="filter-outline" size={36} color={palette.textMuted} />
+                      <Text style={[styles.emptyTitle, { color: palette.text }]}>没有匹配的会话</Text>
+                      <TouchableOpacity
+                        onPress={() => {
+                          setSearchQuery('');
+                          setFilterMode('all');
+                        }}
+                        style={[
+                          styles.secondaryBtn,
+                          { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                        ]}
+                      >
+                        <Text style={[styles.secondaryBtnText, { color: palette.text }]}>清除筛选</Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : null
+                ) : (
+                  <View style={styles.instanceSection}>
+                    <View style={styles.instanceHeaderRow}>
+                      <View style={styles.activeOsHeaderLeft}>
+                        <Text
+                          style={[styles.instanceHeader, { color: palette.textMuted }]}
+                          numberOfLines={1}
+                        >
+                          {targetOsWindow.label} · {activeTabs.length} TABS
+                        </Text>
+                      </View>
+                      <TouchableOpacity
+                        onPress={() => openLaunchDialog(targetOsWindow.inst)}
+                        style={[
+                          styles.launchTabBtn,
+                          { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
+                        ]}
+                        accessibilityLabel={`New window or tab in ${targetOsWindow.instanceName}`}
+                      >
+                        <Ionicons name="add" size={18} color={palette.accent} />
+                      </TouchableOpacity>
+                    </View>
+
+                    {displayMode === 'grid' ? (
+                      <View style={styles.gridContainer}>
+                        {activeWindows.map(({ tab, win }) =>
+                          renderGridWindowCard(targetOsWindow.inst, tab, win, false, true)
+                        )}
+                      </View>
+                    ) : (
+                      activeTabs.map((tab) => {
+                        if (tab.windows.length > 1) {
+                          const tabBusyKey = `${targetOsWindow.socket}-tab-${tab.id}`;
+                          const isTabBusy = busyWindowKey === tabBusyKey;
+                          return (
+                            <View
+                              key={`tab-${tab.id}`}
+                              style={[
+                                styles.kittyTabGroup,
+                                { backgroundColor: palette.bg, borderColor: palette.border },
+                              ]}
+                            >
+                              <View style={styles.kittyTabGroupHeader}>
+                                <View style={styles.kittyTabGroupTitleRow}>
+                                  <Ionicons name="browsers-outline" size={13} color={palette.accent} />
+                                  <Text
+                                    style={[styles.kittyTabGroupTitle, { color: palette.text }]}
+                                    numberOfLines={1}
+                                  >
+                                    {tab.title || `Tab #${tab.id}`}
+                                  </Text>
+                                  <Text style={[styles.kittyTabGroupMeta, { color: palette.textMuted }]}>
+                                    {tab.windows.length} panes
+                                  </Text>
+                                </View>
+                                <View style={styles.kittyTabGroupActions}>
+                                  {isTabBusy ? (
+                                    <ActivityIndicator size="small" color={palette.accent} />
+                                  ) : (
+                                    <>
+                                      <TouchableOpacity
+                                        onPress={() => handleFocusTab(targetOsWindow.socket, tab)}
+                                        style={[
+                                          styles.kittyTabMiniBtn,
+                                          { backgroundColor: palette.surface, borderColor: palette.border },
+                                        ]}
+                                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                                        accessibilityLabel="Focus Tab on Desktop"
+                                      >
+                                        <Ionicons
+                                          name="desktop-outline"
+                                          size={13}
+                                          color={palette.textMuted}
+                                        />
+                                      </TouchableOpacity>
+                                      <TouchableOpacity
+                                        onPress={() => handleCloseTab(targetOsWindow.socket, tab)}
+                                        style={[
+                                          styles.kittyTabMiniBtn,
+                                          { backgroundColor: palette.surface, borderColor: palette.border },
+                                        ]}
+                                        hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                                        accessibilityLabel="Close Tab"
+                                      >
+                                        <Ionicons
+                                          name="close-circle-outline"
+                                          size={14}
+                                          color={palette.danger}
+                                        />
+                                      </TouchableOpacity>
+                                    </>
+                                  )}
+                                </View>
+                              </View>
+                              <View style={styles.kittyTabGroupBody}>
+                                {tab.windows.map((win) =>
+                                  renderWindowCard(targetOsWindow.inst, tab, win, false, false)
+                                )}
+                              </View>
+                            </View>
+                          );
+                        }
+
+                        return tab.windows.map((win) =>
+                          renderWindowCard(targetOsWindow.inst, tab, win, false, true)
+                        );
+                      })
+                    )}
+                  </View>
+                )}
+              </ScrollView>
+            );
+          })}
+        </ScrollView>
       ) : (
-        <View style={styles.list} {...osWindowSwipeResponder.panHandlers}>
+        <View style={styles.list}>
         <ScrollView
           style={styles.list}
           contentContainerStyle={styles.listContent}
