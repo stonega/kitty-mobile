@@ -2485,8 +2485,10 @@ const styles = StyleSheet.create({
   },
   headerTitle: {
     color: '#e6edf3',
-    fontSize: 20,
+    fontSize: 16,
     fontWeight: '700',
+    fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' }),
+    letterSpacing: -0.3,
   },
   routeBadge: {
     paddingHorizontal: 6,
