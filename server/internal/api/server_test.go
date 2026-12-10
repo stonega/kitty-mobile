@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -407,6 +408,15 @@ func TestAuthMiddlewareAndCORS(t *testing.T) {
 		srv.ServeHTTP(rr, req)
 		if rr.Code != http.StatusUnauthorized {
 			t.Fatalf("window title without token: got %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("window image requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/window/image", strings.NewReader(`{}`))
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("window image without token: got %d, want 401", rr.Code)
 		}
 	})
 
@@ -1476,8 +1486,8 @@ func TestSessionsPreviewAndStatus(t *testing.T) {
 		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 			t.Fatalf("unmarshal: %v", err)
 		}
-		if resp.ServerVersion != "0.9.0" {
-			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.9.0")
+		if resp.ServerVersion != "0.10.0" {
+			t.Fatalf("default server_version = %q, want %q", resp.ServerVersion, "0.10.0")
 		}
 		wins := resp.Instances[0].OSWindows[0].Tabs[0].Windows
 		if len(wins) != 3 {
@@ -1955,6 +1965,195 @@ func TestGetTheme(t *testing.T) {
 		val, exists := body["colors"]
 		if !exists || val != nil {
 			t.Fatalf("expected {\"colors\": null}, got %s", rr.Body.String())
+		}
+	})
+}
+
+func TestSendWindowImage(t *testing.T) {
+	dir := testTempDir(t)
+	fk := startTestKitty(t, dir, "kitty-img")
+	outside := startTestKitty(t, dir, "other-img")
+
+	const tok = "img-secret"
+	srv := NewServer(Config{
+		Token:      tok,
+		SocketGlob: filepath.Join(dir, "kitty-*"),
+	})
+
+	postImage := func(withAuth bool, payload map[string]any) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/window/image", bytes.NewReader(b))
+		req.Header.Set("Content-Type", "application/json")
+		if withAuth {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		return rr
+	}
+
+	samplePNG := []byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d}
+	sampleJPG := []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 'J', 'F', 'I', 'F'}
+
+	t.Run("unauthorized returns 401", func(t *testing.T) {
+		rr := postImage(false, map[string]any{
+			"socket":      fk.socketPath,
+			"id":          7,
+			"data_base64": base64.StdEncoding.EncodeToString(samplePNG),
+		})
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("got status %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("valid base64 saves file on disk and sends path with trailing space", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.sentTexts = nil
+		fk.sentKeys = nil
+		fk.mu.Unlock()
+
+		rr := postImage(true, map[string]any{
+			"socket":      fk.socketPath,
+			"id":          7,
+			"data_base64": base64.StdEncoding.EncodeToString(samplePNG),
+			"mime_type":   "image/png",
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+
+		var resp struct {
+			OK    bool   `json:"ok"`
+			Path  string `json:"path"`
+			Bytes int    `json:"bytes"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(resp.Path) })
+
+		if !resp.OK || resp.Bytes != len(samplePNG) {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+		if !strings.HasSuffix(resp.Path, ".png") {
+			t.Fatalf("expected .png extension, got %q", resp.Path)
+		}
+		saved, err := os.ReadFile(resp.Path)
+		if err != nil {
+			t.Fatalf("read saved image %s: %v", resp.Path, err)
+		}
+		if !bytes.Equal(saved, samplePNG) {
+			t.Fatalf("saved image bytes mismatch: got %x, want %x", saved, samplePNG)
+		}
+
+		fk.mu.Lock()
+		sentTexts := append([]string(nil), fk.sentTexts...)
+		sentKeys := append([][]string(nil), fk.sentKeys...)
+		fk.mu.Unlock()
+
+		wantData := "base64:" + base64.StdEncoding.EncodeToString([]byte(resp.Path+" "))
+		if len(sentTexts) != 1 || sentTexts[0] != wantData {
+			t.Fatalf("sentTexts = %q, want [%q]", sentTexts, wantData)
+		}
+		if len(sentKeys) != 0 {
+			t.Fatalf("expected no submit enter key when submit=false, got %+v", sentKeys)
+		}
+	})
+
+	t.Run("data URI prefix with caption and submit", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.sentTexts = nil
+		fk.sentKeys = nil
+		fk.mu.Unlock()
+
+		dataURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(sampleJPG)
+		rr := postImage(true, map[string]any{
+			"socket":      fk.socketPath,
+			"id":          7,
+			"data_base64": dataURI,
+			"caption":     "  check this screenshot  ",
+			"submit":      true,
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+
+		var resp struct {
+			OK    bool   `json:"ok"`
+			Path  string `json:"path"`
+			Bytes int    `json:"bytes"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(resp.Path) })
+
+		if !resp.OK || resp.Bytes != len(sampleJPG) {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+		if !strings.HasSuffix(resp.Path, ".jpg") {
+			t.Fatalf("expected .jpg extension from data URI, got %q", resp.Path)
+		}
+		saved, err := os.ReadFile(resp.Path)
+		if err != nil {
+			t.Fatalf("read saved image %s: %v", resp.Path, err)
+		}
+		if !bytes.Equal(saved, sampleJPG) {
+			t.Fatalf("saved image bytes mismatch")
+		}
+
+		fk.mu.Lock()
+		sentTexts := append([]string(nil), fk.sentTexts...)
+		sentKeys := append([][]string(nil), fk.sentKeys...)
+		fk.mu.Unlock()
+
+		wantData := "base64:" + base64.StdEncoding.EncodeToString([]byte(resp.Path+" check this screenshot"))
+		if len(sentTexts) != 1 || sentTexts[0] != wantData {
+			t.Fatalf("sentTexts = %q, want [%q]", sentTexts, wantData)
+		}
+		if len(sentKeys) != 1 || len(sentKeys[0]) != 1 || sentKeys[0][0] != "enter" {
+			t.Fatalf("expected submit enter key, got %+v", sentKeys)
+		}
+	})
+
+	t.Run("invalid or empty base64 returns 400", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			b64  string
+		}{
+			{"empty", ""},
+			{"whitespace", "   "},
+			{"data-uri-empty", "data:image/png;base64,"},
+			{"malformed", "not-valid-base64!!!"},
+		} {
+			rr := postImage(true, map[string]any{
+				"socket":      fk.socketPath,
+				"id":          7,
+				"data_base64": tc.b64,
+			})
+			if rr.Code != http.StatusBadRequest {
+				t.Fatalf("%s: got status %d, want 400 (%s)", tc.name, rr.Code, rr.Body.String())
+			}
+		}
+	})
+
+	t.Run("disallowed socket or invalid id returns 400", func(t *testing.T) {
+		rr := postImage(true, map[string]any{
+			"socket":      outside.socketPath,
+			"id":          7,
+			"data_base64": base64.StdEncoding.EncodeToString(samplePNG),
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("disallowed socket: got %d, want 400", rr.Code)
+		}
+
+		rr = postImage(true, map[string]any{
+			"socket":      fk.socketPath,
+			"id":          0,
+			"data_base64": base64.StdEncoding.EncodeToString(samplePNG),
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid id: got %d, want 400", rr.Code)
 		}
 	})
 }

@@ -17,7 +17,13 @@ import {
 import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { Ionicons } from '@expo/vector-icons';
-import { buildWindowWsUrl, formatCwd, isLanUrl, resolveBestEndpoint } from '../lib/api';
+import {
+  buildWindowWsUrl,
+  formatCwd,
+  isLanUrl,
+  resolveBestEndpoint,
+  sendWindowImage,
+} from '../lib/api';
 import { useAppTheme } from '../lib/appTheme';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
@@ -138,6 +144,8 @@ export function TerminalScreen({
   const [agentFinishedBanner, setAgentFinishedBanner] = useState(false);
   const [dismissedApprovalKey, setDismissedApprovalKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [imageToast, setImageToast] = useState<{ text: string; isError: boolean } | null>(null);
+  const imageToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState('');
@@ -395,6 +403,52 @@ export function TerminalScreen({
       handleSendText(text, false);
     },
     [handleSendText]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (imageToastTimerRef.current) {
+        clearTimeout(imageToastTimerRef.current);
+      }
+    };
+  }, []);
+
+  const showImageToast = useCallback((text: string, isError: boolean) => {
+    if (imageToastTimerRef.current) {
+      clearTimeout(imageToastTimerRef.current);
+    }
+    setImageToast({ text, isError });
+    imageToastTimerRef.current = setTimeout(() => {
+      setImageToast(null);
+      imageToastTimerRef.current = null;
+    }, isError ? 3500 : 2200);
+  }, []);
+
+  const handleSendImage = useCallback(
+    async (dataBase64: string, mimeType: string, caption: string, submit: boolean) => {
+      setScrollbackMode(false);
+      setAgentFinishedBanner(false);
+      try {
+        const res = await sendWindowImage(
+          { ...configRef.current, url: activeUrlRef.current },
+          activeSelected.socket,
+          activeSelected.window.id,
+          { dataBase64, mimeType, caption, submit }
+        );
+        const kb = Math.max(1, Math.round(res.bytes / 1024));
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        showImageToast(`图片已发送 (${kb} KB)`, false);
+        if (submit && caption.trim().length > 0) {
+          recordCommandHistory(caption).catch(() => {});
+        }
+      } catch (err) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
+        const msg = err instanceof Error ? err.message : '图片发送失败';
+        showImageToast(msg, true);
+        throw err;
+      }
+    },
+    [activeSelected.socket, activeSelected.window.id, showImageToast]
   );
 
   const handleSendKey = useCallback(
@@ -1078,11 +1132,38 @@ export function TerminalScreen({
         </View>
       )}
 
+      {imageToast && (
+        <View
+          style={[
+            styles.imageToastBanner,
+            imageToast.isError
+              ? { backgroundColor: `${palette.danger}22`, borderTopColor: `${palette.danger}55` }
+              : { backgroundColor: `${palette.success}22`, borderTopColor: `${palette.success}55` },
+          ]}
+        >
+          <Ionicons
+            name={imageToast.isError ? 'alert-circle' : 'checkmark-circle'}
+            size={14}
+            color={imageToast.isError ? palette.danger : palette.success}
+          />
+          <Text
+            style={[
+              styles.imageToastText,
+              { color: imageToast.isError ? palette.danger : palette.success },
+            ]}
+            numberOfLines={2}
+          >
+            {imageToast.text}
+          </Text>
+        </View>
+      )}
+
       <ShortcutBar onSendKey={handleSendKey} onSendText={handleSendText} />
       <PromptInputBar
         onSend={handleSendText}
         onSendRawText={handleSendRawText}
         onSendRawKey={handleSendKey}
+        onSendImage={handleSendImage}
         disabled={!connected}
       />
 
@@ -1556,6 +1637,19 @@ const styles = StyleSheet.create({
     color: '#79c0ff',
     fontSize: 12,
     fontWeight: '600',
+  },
+  imageToastBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  imageToastText: {
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
   },
   modalOverlay: {
     flex: 1,

@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-10
+
+### Added
+
+#### Desktop Daemon (`kitty-bridge`)
+- **Image Upload & Kitty Path Injection (`POST /api/window/image`)**: Authenticated endpoint accepting up to 20MB JSON payloads (`{socket, id, data_base64, mime_type?, caption?, submit?}`), decoding standard base64 or `data:image/...;base64,` URIs, saving images with `0600` permissions into `<tmp>/kitty-mobile-uploads/` (with automatic 24-hour pruning), injecting the saved path (and optional caption) into the target Kitty window via `send-text` (with optional `submit`), and returning `{ok: true, path, bytes}`, plus server version bump to `0.10.0`.
+
+#### Mobile App (`mobile/`)
+- **Clipboard Image Thumbnail Preview & Gallery Image Send**: Paste or attach screenshots/images directly from the system clipboard (with live thumbnail preview) or device photo gallery in the terminal prompt composer, with optional caption text, uploading via `POST /api/window/image` so AI coding CLIs (Codex, agy CLI, Claude Code) receive the local desktop file path immediately.
+
 ## [0.9.0] - 2026-12-10
 
 ### Added

@@ -2,12 +2,18 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -26,6 +32,8 @@ const (
 	previewFetchTimeout     = 400 * time.Millisecond
 	previewFetchConcurrency = 6
 	maxPreviewRunes         = 140
+	maxImageUploadBytes     = 20 << 20 // 20 MiB
+	imageUploadMaxAge       = 24 * time.Hour
 )
 
 var ansiEscapeRe = regexp.MustCompile(
@@ -58,7 +66,7 @@ func NewServer(cfg Config) *Server {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
 	if cfg.Version == "" {
-		cfg.Version = "0.9.0"
+		cfg.Version = "0.10.0"
 	}
 	if cfg.PingInterval <= 0 {
 		cfg.PingInterval = defaultWSPingInterval
@@ -104,6 +112,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/window/export", s.withAuth(s.handleExportWindow))
 	s.mux.HandleFunc("GET /api/window/colors", s.withAuth(s.handleGetWindowColors))
 	s.mux.HandleFunc("POST /api/window/text", s.withAuth(s.handleSendText))
+	s.mux.HandleFunc("POST /api/window/image", s.withAuth(s.handleSendWindowImage))
 	s.mux.HandleFunc("POST /api/window/key", s.withAuth(s.handleSendKey))
 	s.mux.HandleFunc("POST /api/window/focus", s.withAuth(s.handleFocusWindow))
 	s.mux.HandleFunc("POST /api/window/title", s.withAuth(s.handleSetWindowTitle))
@@ -457,6 +466,140 @@ func (s *Server) handleSendText(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type sendWindowImageRequest struct {
+	Socket     string `json:"socket"`
+	ID         int    `json:"id"`
+	DataBase64 string `json:"data_base64"`
+	MimeType   string `json:"mime_type,omitempty"`
+	Caption    string `json:"caption,omitempty"`
+	Submit     bool   `json:"submit,omitempty"`
+}
+
+func (s *Server) handleSendWindowImage(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxImageUploadBytes)
+
+	var req sendWindowImageRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "request body too large"})
+			return
+		}
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
+		return
+	}
+	if err := s.validateSocketAndID(req.Socket, req.ID); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+
+	rawB64 := strings.TrimSpace(req.DataBase64)
+	dataURIMime := ""
+	if strings.HasPrefix(strings.ToLower(rawB64), "data:") {
+		if commaIdx := strings.IndexByte(rawB64, ','); commaIdx != -1 {
+			header := strings.TrimSpace(rawB64[len("data:"):commaIdx])
+			lowerHeader := strings.ToLower(header)
+			if strings.HasPrefix(lowerHeader, "image/") && strings.Contains(lowerHeader, ";base64") {
+				dataURIMime = strings.TrimSpace(strings.SplitN(header, ";", 2)[0])
+				rawB64 = strings.TrimSpace(rawB64[commaIdx+1:])
+			}
+		}
+	}
+	if rawB64 == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "data_base64 is required"})
+		return
+	}
+
+	imgBytes, err := base64.StdEncoding.DecodeString(rawB64)
+	if err != nil || len(imgBytes) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid base64 image data"})
+		return
+	}
+
+	ext := imageExtensionFromMIME(req.MimeType, dataURIMime)
+	uploadDir := filepath.Join(os.TempDir(), "kitty-mobile-uploads")
+	if err := os.MkdirAll(uploadDir, 0o700); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("create upload dir: %v", err)})
+		return
+	}
+
+	randBytes := make([]byte, 2)
+	var randHex4 string
+	if _, err := rand.Read(randBytes); err == nil {
+		randHex4 = hex.EncodeToString(randBytes)
+	} else {
+		randHex4 = fmt.Sprintf("%04x", time.Now().UnixNano()&0xffff)
+	}
+	timestamp := time.Now().UTC().Format("20060102-150405")
+	savedPath := filepath.Join(uploadDir, fmt.Sprintf("img-%s-%s%s", timestamp, randHex4, ext))
+	if err := os.WriteFile(savedPath, imgBytes, 0o600); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("save image: %v", err)})
+		return
+	}
+
+	go pruneOldUploadedImages(uploadDir, imageUploadMaxAge)
+
+	caption := strings.TrimSpace(req.Caption)
+	textToSend := savedPath + " "
+	if caption != "" {
+		textToSend = savedPath + " " + caption
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := sendTextWithOptionalSubmit(ctx, req.Socket, req.ID, textToSend, "auto", req.Submit); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"path":  savedPath,
+		"bytes": len(imgBytes),
+	})
+}
+
+func imageExtensionFromMIME(mimeType, dataURIMime string) string {
+	for _, candidate := range []string{mimeType, dataURIMime} {
+		m := strings.ToLower(strings.TrimSpace(candidate))
+		if semi := strings.IndexByte(m, ';'); semi != -1 {
+			m = strings.TrimSpace(m[:semi])
+		}
+		switch m {
+		case "image/png":
+			return ".png"
+		case "image/jpeg", "image/jpg":
+			return ".jpg"
+		case "image/webp":
+			return ".webp"
+		case "image/gif":
+			return ".gif"
+		}
+	}
+	return ".png"
+}
+
+func pruneOldUploadedImages(dir string, maxAge time.Duration) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	cutoff := time.Now().Add(-maxAge)
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 type sendKeyRequest struct {

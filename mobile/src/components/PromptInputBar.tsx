@@ -1,5 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ActivityIndicator,
+  AppState,
+  Image,
+  Platform,
   ScrollView,
   StyleSheet,
   Text,
@@ -8,7 +12,9 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
+import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../lib/appTheme';
 
@@ -24,10 +30,55 @@ const SLASH_COMMANDS = [
 
 const RAW_SENTINEL = ' ';
 
+interface PendingImage {
+  previewUri: string;
+  dataBase64: string;
+  mimeType: string;
+  fingerprint: string;
+  source: 'clipboard' | 'gallery';
+}
+
+function computeImageFingerprint(data: string): string {
+  const len = data.length;
+  const head = data.slice(0, 32);
+  const tail = len > 32 ? data.slice(-32) : data;
+  return `${len}:${head}:${tail}`;
+}
+
+function parseClipboardImageData(raw: string): {
+  previewUri: string;
+  dataBase64: string;
+  mimeType: string;
+} | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('data:')) {
+    const marker = ';base64,';
+    const idx = trimmed.indexOf(marker);
+    if (idx > 5) {
+      const mimeType = trimmed.slice(5, idx) || 'image/png';
+      const dataBase64 = trimmed.slice(idx + marker.length);
+      if (!dataBase64) return null;
+      return { previewUri: trimmed, mimeType, dataBase64 };
+    }
+  }
+  return {
+    previewUri: `data:image/png;base64,${trimmed}`,
+    mimeType: 'image/png',
+    dataBase64: trimmed,
+  };
+}
+
 interface PromptInputBarProps {
   onSend: (text: string, submit: boolean) => void;
   onSendRawText?: (text: string) => void;
   onSendRawKey?: (key: string) => void;
+  onSendImage?: (
+    dataBase64: string,
+    mimeType: string,
+    caption: string,
+    submit: boolean
+  ) => Promise<void>;
   disabled?: boolean;
 }
 
@@ -35,6 +86,7 @@ export function PromptInputBar({
   onSend,
   onSendRawText,
   onSendRawKey,
+  onSendImage,
   disabled = false,
 }: PromptInputBarProps) {
   const palette = useAppTheme();
@@ -43,8 +95,115 @@ export function PromptInputBar({
   const [slashOpen, setSlashOpen] = useState(false);
   const [rawMode, setRawMode] = useState(false);
   const [rawState, setRawState] = useState({ value: RAW_SENTINEL, rev: 0 });
+  const [pendingImage, setPendingImage] = useState<PendingImage | null>(null);
+  const [sendingImage, setSendingImage] = useState(false);
   const backspaceFromKeyPressRef = useRef(false);
   const lastKeyPressBackspaceAtRef = useRef(0);
+  const dismissedFingerprintRef = useRef<string | null>(null);
+  const checkingClipboardRef = useRef(false);
+  const pendingImageRef = useRef<PendingImage | null>(null);
+  pendingImageRef.current = pendingImage;
+
+  const checkClipboardImage = useCallback(async () => {
+    if (Platform.OS === 'web' || !onSendImage || checkingClipboardRef.current) return;
+    if (pendingImageRef.current?.source === 'gallery') return;
+    checkingClipboardRef.current = true;
+    try {
+      const hasImage = await Clipboard.hasImageAsync();
+      if (!hasImage) return;
+      const img = await Clipboard.getImageAsync({ format: 'png' });
+      if (!img?.data) return;
+      const parsed = parseClipboardImageData(img.data);
+      if (!parsed) return;
+      const fingerprint = computeImageFingerprint(parsed.dataBase64);
+      if (fingerprint === dismissedFingerprintRef.current) return;
+      if (pendingImageRef.current?.fingerprint === fingerprint) return;
+      setPendingImage({
+        previewUri: parsed.previewUri,
+        dataBase64: parsed.dataBase64,
+        mimeType: parsed.mimeType,
+        fingerprint,
+        source: 'clipboard',
+      });
+    } catch {
+      // Ignore clipboard permission or platform errors
+    } finally {
+      checkingClipboardRef.current = false;
+    }
+  }, [onSendImage]);
+
+  useEffect(() => {
+    void checkClipboardImage();
+  }, [checkClipboardImage]);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    let prevState = AppState.currentState;
+    const sub = AppState.addEventListener('change', (nextState) => {
+      if (prevState !== 'active' && nextState === 'active') {
+        void checkClipboardImage();
+      }
+      prevState = nextState;
+    });
+    return () => sub.remove();
+  }, [checkClipboardImage]);
+
+  const handleDismissPendingImage = () => {
+    if (sendingImage) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    if (pendingImage) {
+      dismissedFingerprintRef.current = pendingImage.fingerprint;
+    }
+    setPendingImage(null);
+  };
+
+  const handleSendPendingImage = async () => {
+    if (disabled || !onSendImage || !pendingImage || sendingImage) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
+    setSendingImage(true);
+    const img = pendingImage;
+    const caption = text;
+    try {
+      await onSendImage(img.dataBase64, img.mimeType, caption, autoSubmit);
+      dismissedFingerprintRef.current = img.fingerprint;
+      setPendingImage(null);
+      if (caption.length > 0) {
+        setText('');
+      }
+      setSlashOpen(false);
+    } catch {
+      // Keep thumbnail so user can retry or dismiss
+    } finally {
+      setSendingImage(false);
+    }
+  };
+
+  const handlePickImage = async () => {
+    if (disabled || !onSendImage || sendingImage) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    try {
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        base64: true,
+        quality: 0.85,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const asset = result.assets[0];
+      if (!asset?.base64) return;
+      const mimeType = asset.mimeType || 'image/jpeg';
+      const previewUri = asset.uri || `data:${mimeType};base64,${asset.base64}`;
+      const fingerprint = computeImageFingerprint(asset.base64);
+      setPendingImage({
+        previewUri,
+        dataBase64: asset.base64,
+        mimeType,
+        fingerprint,
+        source: 'gallery',
+      });
+    } catch {
+      // Ignore picker errors or cancellation
+    }
+  };
 
   const resetRawSentinel = () => {
     setRawState((prev) => ({ value: RAW_SENTINEL, rev: prev.rev + 1 }));
@@ -179,7 +338,55 @@ export function PromptInputBar({
   };
 
   return (
-    <View style={[styles.wrapper, { backgroundColor: palette.surface, borderTopColor: palette.border }]}>
+    <View style={styles.outerContainer}>
+      {pendingImage && !rawMode && !disabled && onSendImage && (
+        <View style={styles.floatingPreviewRow} pointerEvents="box-none">
+          <View
+            style={[
+              styles.previewCard,
+              { backgroundColor: palette.surface, borderColor: palette.border },
+            ]}
+          >
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => void handleSendPendingImage()}
+              disabled={sendingImage}
+              style={styles.previewImageTouch}
+              accessibilityLabel="Send pending image"
+            >
+              <Image
+                source={{ uri: pendingImage.previewUri }}
+                style={styles.previewImage}
+                resizeMode="cover"
+              />
+              <View style={[styles.previewSendBadge, { backgroundColor: palette.success }]}>
+                <Ionicons name="paper-plane" size={10} color="#ffffff" />
+                <Text style={styles.previewSendBadgeText}>发送</Text>
+              </View>
+              {sendingImage && (
+                <View style={styles.previewSendingOverlay}>
+                  <ActivityIndicator size="small" color="#ffffff" />
+                </View>
+              )}
+            </TouchableOpacity>
+            {!sendingImage && (
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={handleDismissPendingImage}
+                hitSlop={6}
+                style={[
+                  styles.previewDismissBtn,
+                  { backgroundColor: `${palette.surface}dd`, borderColor: palette.border },
+                ]}
+                accessibilityLabel="Dismiss image preview"
+              >
+                <Ionicons name="close" size={12} color={palette.text} />
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
+      <View style={[styles.wrapper, { backgroundColor: palette.surface, borderTopColor: palette.border }]}>
       {!rawMode && slashOpen && !disabled && (
         <View style={[styles.slashStrip, { backgroundColor: palette.bg, borderBottomColor: palette.border }]}>
           <ScrollView
@@ -349,6 +556,9 @@ export function PromptInputBar({
           <TextInput
             value={text}
             onChangeText={setText}
+            onFocus={() => {
+              void checkClipboardImage();
+            }}
             placeholder="输入 Prompt 或命令..."
             placeholderTextColor={palette.textMuted}
             multiline
@@ -366,6 +576,30 @@ export function PromptInputBar({
             editable={!disabled}
           />
 
+          {onSendImage && (
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => void handlePickImage()}
+              disabled={disabled || sendingImage}
+              style={[
+                styles.imagePickerBtn,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                pendingImage && {
+                  backgroundColor: `${palette.accent}22`,
+                  borderColor: palette.accent,
+                },
+                (disabled || sendingImage) && styles.btnDisabled,
+              ]}
+              accessibilityLabel="Pick image from gallery"
+            >
+              <Ionicons
+                name="image-outline"
+                size={18}
+                color={pendingImage ? palette.accent : palette.textMuted}
+              />
+            </TouchableOpacity>
+          )}
+
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleSend}
@@ -380,11 +614,86 @@ export function PromptInputBar({
           </TouchableOpacity>
         </View>
       )}
+      </View>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  outerContainer: {
+    backgroundColor: 'transparent',
+  },
+  floatingPreviewRow: {
+    alignItems: 'flex-end',
+    paddingRight: 10,
+    paddingTop: 6,
+    paddingBottom: 6,
+    backgroundColor: 'transparent',
+  },
+  previewCard: {
+    width: 74,
+    height: 74,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    overflow: 'hidden',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.35,
+    shadowRadius: 6,
+    elevation: 6,
+  },
+  previewImageTouch: {
+    width: '100%',
+    height: '100%',
+  },
+  previewImage: {
+    width: '100%',
+    height: '100%',
+  },
+  previewDismissBtn: {
+    position: 'absolute',
+    top: 3,
+    right: 3,
+    width: 20,
+    height: 20,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  previewSendBadge: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 3,
+    paddingVertical: 3,
+  },
+  previewSendBadgeText: {
+    color: '#ffffff',
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.3,
+  },
+  previewSendingOverlay: {
+    ...StyleSheet.absoluteFill,
+    backgroundColor: 'rgba(0, 0, 0, 0.55)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  imagePickerBtn: {
+    height: 38,
+    width: 34,
+    borderRadius: 10,
+    backgroundColor: '#21262d',
+    borderWidth: 1,
+    borderColor: '#30363d',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   wrapper: {
     backgroundColor: '#161b22',
     borderTopWidth: StyleSheet.hairlineWidth,

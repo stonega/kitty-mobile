@@ -398,6 +398,36 @@ export async function scrollWindow(
   }
 }
 
+export async function sendWindowImage(
+  cfg: ServerConfig,
+  socket: string,
+  id: number,
+  opts: { dataBase64: string; mimeType?: string; caption?: string; submit?: boolean }
+): Promise<{ ok: boolean; path: string; bytes: number }> {
+  const base = normalizeBaseUrl(cfg.url);
+  const payload: Record<string, unknown> = {
+    socket,
+    id,
+    data_base64: opts.dataBase64,
+  };
+  if (opts.mimeType !== undefined) payload.mime_type = opts.mimeType;
+  if (opts.caption !== undefined) payload.caption = opts.caption;
+  if (opts.submit !== undefined) payload.submit = opts.submit;
+
+  const res = await fetch(`${base}/api/window/image`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to send image'));
+  }
+  return res.json();
+}
+
 export interface PlainTextResponse {
   text: string;
   lines: number;
