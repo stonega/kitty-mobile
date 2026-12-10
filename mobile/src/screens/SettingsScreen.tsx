@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
+import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -46,6 +47,10 @@ interface SettingsScreenProps {
   kittyColors: TerminalThemeColors | null;
   onBack: () => void;
 }
+
+const DESKTOP_INSTALL_CMD =
+  'curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --with-cloudflared --configure-kitty';
+const DESKTOP_START_CMD = 'kitty-bridge -tunnel';
 
 function generateProfileId(): string {
   return `profile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -113,6 +118,8 @@ export function SettingsScreen({
   const [testing, setTesting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [editorOpen, setEditorOpen] = useState(profiles.length === 0);
+  const [setupGuideOpen, setSetupGuideOpen] = useState(profiles.length === 0);
+  const [copiedCmd, setCopiedCmd] = useState<'install' | 'start' | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
 
@@ -202,6 +209,7 @@ export function SettingsScreen({
     setLocalUrl('');
     setToken('');
     setStatusMsg(null);
+    setSetupGuideOpen(true);
     setEditorOpen(true);
   };
 
@@ -213,7 +221,17 @@ export function SettingsScreen({
     setLocalUrl(urls.localUrl);
     setToken(profile.token);
     setStatusMsg(null);
+    setSetupGuideOpen(false);
     setEditorOpen(true);
+  };
+
+  const handleCopyCommand = async (key: 'install' | 'start', text: string) => {
+    await Clipboard.setStringAsync(text);
+    Haptics.selectionAsync().catch(() => {});
+    setCopiedCmd(key);
+    setTimeout(() => {
+      setCopiedCmd((curr) => (curr === key ? null : curr));
+    }, 1800);
   };
 
   const handleSelectProfile = async (profile: ServerProfile) => {
@@ -890,6 +908,123 @@ export function SettingsScreen({
                   <Text style={[styles.qrBtnText, { color: palette.accent }]}>扫描 kitty-bridge 配对二维码</Text>
                 </TouchableOpacity>
 
+                <View
+                  style={[
+                    styles.setupGuideCard,
+                    { backgroundColor: palette.bg, borderColor: palette.border },
+                  ]}
+                >
+                  <TouchableOpacity
+                    activeOpacity={0.75}
+                    onPress={() => setSetupGuideOpen((v) => !v)}
+                    style={styles.setupGuideHeader}
+                  >
+                    <View style={styles.setupGuideHeaderLeft}>
+                      <Ionicons name="terminal-outline" size={15} color={palette.accent} />
+                      <Text style={[styles.setupGuideTitle, { color: palette.text }]}>
+                        电脑端配置说明
+                      </Text>
+                    </View>
+                    <Ionicons
+                      name={setupGuideOpen ? 'chevron-up' : 'chevron-down'}
+                      size={16}
+                      color={palette.textMuted}
+                    />
+                  </TouchableOpacity>
+
+                  {setupGuideOpen && (
+                    <View style={styles.setupGuideBody}>
+                      <View style={styles.setupStep}>
+                        <Text style={[styles.setupStepTitle, { color: palette.text }]}>
+                          1. 在电脑终端一键安装并开启 Kitty 远程控制
+                        </Text>
+                        <View
+                          style={[
+                            styles.codeBox,
+                            { backgroundColor: palette.surface, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text
+                            selectable
+                            style={[styles.codeText, { color: palette.text }]}
+                            numberOfLines={2}
+                          >
+                            {DESKTOP_INSTALL_CMD}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() => handleCopyCommand('install', DESKTOP_INSTALL_CMD)}
+                            style={[
+                              styles.copyMiniBtn,
+                              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                            ]}
+                          >
+                            <Ionicons
+                              name={copiedCmd === 'install' ? 'checkmark' : 'copy-outline'}
+                              size={13}
+                              color={copiedCmd === 'install' ? palette.success : palette.textMuted}
+                            />
+                            <Text
+                              style={[
+                                styles.copyMiniText,
+                                { color: copiedCmd === 'install' ? palette.success : palette.textMuted },
+                              ]}
+                            >
+                              {copiedCmd === 'install' ? '已复制' : '复制'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                        <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>
+                          安装完成后请重启电脑端 Kitty 使配置生效
+                        </Text>
+                      </View>
+
+                      <View style={styles.setupStep}>
+                        <Text style={[styles.setupStepTitle, { color: palette.text }]}>
+                          2. 启动桥接服务并生成配对二维码
+                        </Text>
+                        <View
+                          style={[
+                            styles.codeBox,
+                            { backgroundColor: palette.surface, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text selectable style={[styles.codeText, { color: palette.text }]}>
+                            {DESKTOP_START_CMD}
+                          </Text>
+                          <TouchableOpacity
+                            onPress={() => handleCopyCommand('start', DESKTOP_START_CMD)}
+                            style={[
+                              styles.copyMiniBtn,
+                              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                            ]}
+                          >
+                            <Ionicons
+                              name={copiedCmd === 'start' ? 'checkmark' : 'copy-outline'}
+                              size={13}
+                              color={copiedCmd === 'start' ? palette.success : palette.textMuted}
+                            />
+                            <Text
+                              style={[
+                                styles.copyMiniText,
+                                { color: copiedCmd === 'start' ? palette.success : palette.textMuted },
+                              ]}
+                            >
+                              {copiedCmd === 'start' ? '已复制' : '复制'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                        <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>
+                          仅在局域网内使用可直接运行 kitty-bridge
+                        </Text>
+                      </View>
+
+                      <Text style={[styles.setupStepTitle, { color: palette.text }]}>
+                        3. 点击上方扫码按钮扫描终端二维码，或手动填入地址与 Token
+                      </Text>
+                    </View>
+                  )}
+                </View>
+
                 <View style={styles.field}>
                   <Text style={[styles.label, { color: palette.text }]}>名称</Text>
                   <TextInput
@@ -1431,6 +1566,72 @@ const styles = StyleSheet.create({
   cancelScanText: {
     color: '#ffffff',
     fontSize: 15,
+    fontWeight: '600',
+  },
+  setupGuideCard: {
+    borderRadius: 10,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  setupGuideHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  setupGuideHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+  },
+  setupGuideTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  setupGuideBody: {
+    paddingHorizontal: 12,
+    paddingBottom: 12,
+    gap: 10,
+  },
+  setupStep: {
+    gap: 5,
+  },
+  setupStepTitle: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 17,
+  },
+  setupStepHint: {
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  codeBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  codeText: {
+    flex: 1,
+    fontSize: 11,
+    lineHeight: 16,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  copyMiniBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  copyMiniText: {
+    fontSize: 11,
     fontWeight: '600',
   },
 });
