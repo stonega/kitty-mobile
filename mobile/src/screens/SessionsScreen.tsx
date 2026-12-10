@@ -600,6 +600,7 @@ export function SessionsScreen({
   const osPagerRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const osTabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const osTabBarWidthRef = useRef<number>(0);
+  const pagerDragStartIdxRef = useRef<number>(0);
 
   const selectOsWindowByKey = useCallback(
     (key: string, animatePager = true) => {
@@ -1771,19 +1772,38 @@ export function SessionsScreen({
         <ScrollView
           ref={osPagerRef}
           horizontal
-          pagingEnabled
+          pagingEnabled={false}
           nestedScrollEnabled
           showsHorizontalScrollIndicator={false}
           decelerationRate="fast"
           scrollEventThrottle={16}
           style={styles.list}
-          onMomentumScrollEnd={(e) => {
-            const offsetX = e.nativeEvent.contentOffset.x;
-            const idx = Math.max(
+          onScrollBeginDrag={(e) => {
+            const startIdx = Math.max(
               0,
-              Math.min(osWindowItems.length - 1, Math.round(offsetX / pageWidth))
+              Math.min(
+                osWindowItems.length - 1,
+                Math.round(e.nativeEvent.contentOffset.x / pageWidth)
+              )
             );
-            const nextItem = osWindowItems[idx];
+            pagerDragStartIdxRef.current = startIdx;
+          }}
+          onScrollEndDrag={(e) => {
+            const startIdx = pagerDragStartIdxRef.current;
+            const offsetX = e.nativeEvent.contentOffset.x;
+            const dx = offsetX - startIdx * pageWidth;
+            const vx = e.nativeEvent.velocity?.x ?? 0;
+            const threshold = pageWidth * 0.16;
+
+            let targetIdx = startIdx;
+            if (dx > threshold || vx > 0.25) {
+              targetIdx = Math.min(osWindowItems.length - 1, startIdx + 1);
+            } else if (dx < -threshold || vx < -0.25) {
+              targetIdx = Math.max(0, startIdx - 1);
+            }
+
+            osPagerRef.current?.scrollTo({ x: targetIdx * pageWidth, animated: true });
+            const nextItem = osWindowItems[targetIdx];
             if (nextItem && nextItem.key !== activeOsWindow?.key) {
               if (Platform.OS !== 'web') {
                 Haptics.selectionAsync().catch(() => {});
