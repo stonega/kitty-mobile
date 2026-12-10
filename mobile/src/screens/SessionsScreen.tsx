@@ -1322,9 +1322,10 @@ export function SessionsScreen({
                 style={{
                   flexDirection: 'row',
                   alignItems: 'center',
+                  justifyContent: 'center',
+                  height: 20,
                   gap: 3,
                   paddingHorizontal: 7,
-                  paddingVertical: 4,
                   borderRadius: 6,
                   borderWidth: 1,
                   backgroundColor: autoRefresh ? `${palette.success}18` : palette.surfaceElevated,
@@ -2519,10 +2520,12 @@ const styles = StyleSheet.create({
     letterSpacing: -0.3,
   },
   routeBadge: {
+    height: 20,
     paddingHorizontal: 7,
-    paddingVertical: 3,
     borderRadius: 6,
     borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   routeBadgeLan: {
     backgroundColor: '#05966926',
