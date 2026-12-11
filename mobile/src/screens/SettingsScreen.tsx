@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   BackHandler,
   KeyboardAvoidingView,
   Modal,
@@ -25,6 +24,7 @@ import {
   resolveBestEndpoint,
 } from '../lib/api';
 import { deriveAppPalette, useAppTheme } from '../lib/appTheme';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import {
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
@@ -265,34 +265,40 @@ export function SettingsScreen({
     setStatusMsg({ ok: true, text: `已切换到「${profile.name}」` });
   };
 
+  const [deleteTarget, setDeleteTarget] = useState<ServerProfile | null>(null);
+  const [deletingProfile, setDeletingProfile] = useState(false);
+
   const handleDeleteProfile = (profile: ServerProfile) => {
-    Alert.alert('删除服务器', `确定要删除「${profile.name}」吗？`, [
-      { text: '取消', style: 'cancel' },
-      {
-        text: '删除',
-        style: 'destructive',
-        onPress: async () => {
-          const remaining = profiles.filter((p) => p.id !== profile.id);
-          const nextActiveId =
-            activeProfileId === profile.id ? remaining[0]?.id ?? null : activeProfileId;
-          await onSaveProfiles(remaining, nextActiveId);
-          if (editingId === profile.id) {
-            const fallback = remaining.find((p) => p.id === nextActiveId) ?? null;
-            if (fallback) {
-              const fallbackUrls = extractProfileUrls(fallback);
-              setEditingId(fallback.id);
-              setName(fallback.name);
-              setRemoteUrl(fallbackUrls.remoteUrl);
-              setLocalUrl(fallbackUrls.localUrl);
-              setToken(fallback.token);
-            } else {
-              startNewProfile();
-            }
-          }
-          setStatusMsg({ ok: true, text: `已删除「${profile.name}」` });
-        },
-      },
-    ]);
+    setDeleteTarget(profile);
+  };
+
+  const handleConfirmDeleteProfile = async () => {
+    if (!deleteTarget) return;
+    const profile = deleteTarget;
+    setDeletingProfile(true);
+    try {
+      const remaining = profiles.filter((p) => p.id !== profile.id);
+      const nextActiveId =
+        activeProfileId === profile.id ? remaining[0]?.id ?? null : activeProfileId;
+      await onSaveProfiles(remaining, nextActiveId);
+      if (editingId === profile.id) {
+        const fallback = remaining.find((p) => p.id === nextActiveId) ?? null;
+        if (fallback) {
+          const fallbackUrls = extractProfileUrls(fallback);
+          setEditingId(fallback.id);
+          setName(fallback.name);
+          setRemoteUrl(fallbackUrls.remoteUrl);
+          setLocalUrl(fallbackUrls.localUrl);
+          setToken(fallback.token);
+        } else {
+          startNewProfile();
+        }
+      }
+      setStatusMsg({ ok: true, text: `已删除「${profile.name}」` });
+    } finally {
+      setDeletingProfile(false);
+      setDeleteTarget(null);
+    }
   };
 
   const handleOpenScanner = async () => {
@@ -1487,6 +1493,22 @@ export function SettingsScreen({
           </View>
         </View>
       </Modal>
+
+      <ConfirmDialog
+        visible={deleteTarget !== null}
+        title="删除服务器"
+        message={deleteTarget ? `确定要删除「${deleteTarget.name}」吗？` : ''}
+        confirmText="删除"
+        icon="trash-outline"
+        destructive
+        busy={deletingProfile}
+        onCancel={() => {
+          if (!deletingProfile) setDeleteTarget(null);
+        }}
+        onConfirm={() => {
+          void handleConfirmDeleteProfile();
+        }}
+      />
     </View>
   );
 }

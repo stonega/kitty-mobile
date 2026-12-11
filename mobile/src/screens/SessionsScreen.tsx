@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   Animated,
   BackHandler,
   KeyboardAvoidingView,
@@ -34,6 +33,7 @@ import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
 import { useAppTheme } from '../lib/appTheme';
 import { notifyAgentCompleted } from '../lib/notifications';
 import { KittyLoader } from '../components/KittyLoader';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import type {
   HomeLayoutMode,
   KittyInstance,
@@ -911,30 +911,38 @@ export function SessionsScreen({
     }
   };
 
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmText: string;
+    icon: 'close-circle-outline' | 'trash-outline';
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+
   const handleCloseWindow = (socket: string, win: KittyWindow, fallbackTitle: string) => {
     if (!config || busyWindowKey) return;
     const displayTitle = win.title || fallbackTitle || `Window #${win.id}`;
-    Alert.alert('关闭窗口', `确定要在电脑上关闭「${displayTitle}」吗？`, [
-      { text: '取消', style: 'cancel' },
-      {
-        text: '关闭',
-        style: 'destructive',
-        onPress: async () => {
-          const key = `${socket}-${win.id}`;
-          setBusyWindowKey(key);
-          setError(null);
-          try {
-            await closeWindow(config, socket, win.id);
-            showNotice(`已关闭：${displayTitle}`);
-            await load(true);
-          } catch (err) {
-            setError(err instanceof Error ? err.message : '关闭窗口失败');
-          } finally {
-            setBusyWindowKey(null);
-          }
-        },
+    setConfirmState({
+      title: '关闭窗口',
+      message: `确定要在电脑上关闭「${displayTitle}」吗？`,
+      confirmText: '关闭',
+      icon: 'close-circle-outline',
+      onConfirm: async () => {
+        const key = `${socket}-${win.id}`;
+        setBusyWindowKey(key);
+        setError(null);
+        try {
+          await closeWindow(config, socket, win.id);
+          showNotice(`已关闭：${displayTitle}`);
+          await load(true);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : '关闭窗口失败');
+        } finally {
+          setBusyWindowKey(null);
+        }
       },
-    ]);
+    });
   };
 
   const handleFocusTab = async (socket: string, tab: KittyTab) => {
@@ -956,27 +964,26 @@ export function SessionsScreen({
   const handleCloseTab = (socket: string, tab: KittyTab) => {
     if (!config || busyWindowKey) return;
     const displayTitle = tab.title || `Tab #${tab.id}`;
-    Alert.alert('关闭标签页', `确定要在电脑上关闭标签页「${displayTitle}」及其所有分屏吗？`, [
-      { text: '取消', style: 'cancel' },
-      {
-        text: '关闭',
-        style: 'destructive',
-        onPress: async () => {
-          const key = `${socket}-tab-${tab.id}`;
-          setBusyWindowKey(key);
-          setError(null);
-          try {
-            await closeTab(config, socket, tab.id);
-            showNotice(`已关闭标签页：${displayTitle}`);
-            await load(true);
-          } catch (err) {
-            setError(err instanceof Error ? err.message : '关闭标签页失败');
-          } finally {
-            setBusyWindowKey(null);
-          }
-        },
+    setConfirmState({
+      title: '关闭标签页',
+      message: `确定要在电脑上关闭标签页「${displayTitle}」及其所有分屏吗？`,
+      confirmText: '关闭',
+      icon: 'close-circle-outline',
+      onConfirm: async () => {
+        const key = `${socket}-tab-${tab.id}`;
+        setBusyWindowKey(key);
+        setError(null);
+        try {
+          await closeTab(config, socket, tab.id);
+          showNotice(`已关闭标签页：${displayTitle}`);
+          await load(true);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : '关闭标签页失败');
+        } finally {
+          setBusyWindowKey(null);
+        }
       },
-    ]);
+    });
   };
 
   const handleToggleDisplayMode = useCallback(() => {
@@ -2885,6 +2892,29 @@ export function SessionsScreen({
           </View>
         </TouchableOpacity>
       </Modal>
+
+      <ConfirmDialog
+        visible={confirmState !== null}
+        title={confirmState?.title ?? ''}
+        message={confirmState?.message ?? ''}
+        confirmText={confirmState?.confirmText ?? '确定'}
+        icon={confirmState?.icon}
+        destructive
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          try {
+            await confirmState.onConfirm();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmState(null);
+          }
+        }}
+      />
     </KeyboardAvoidingView>
   );
 }
