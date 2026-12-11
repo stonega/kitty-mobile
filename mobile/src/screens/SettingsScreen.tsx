@@ -25,6 +25,13 @@ import {
   resolveBestEndpoint,
 } from '../lib/api';
 import { deriveAppPalette, useAppTheme } from '../lib/appTheme';
+import {
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  TERMINAL_FONT_SIZE_PRESETS,
+  TERMINAL_THEMES,
+  type TerminalThemeId,
+} from '../lib/promptStore';
 import type {
   HomeLayoutMode,
   ServerConfig,
@@ -44,6 +51,14 @@ interface SettingsScreenProps {
   onChangeDisplayMode: (mode: SessionDisplayMode) => void;
   appThemeSync: boolean;
   onToggleAppThemeSync: (enabled: boolean) => void;
+  terminalTheme: TerminalThemeId;
+  onChangeTerminalTheme: (theme: TerminalThemeId) => void;
+  terminalFontSize: number;
+  onChangeTerminalFontSize: (size: number) => void;
+  keepAwake: boolean;
+  onToggleKeepAwake: (enabled: boolean) => void;
+  notificationsEnabled: boolean;
+  onToggleNotifications: (enabled: boolean) => void;
   kittyColors: TerminalThemeColors | null;
   onBack: () => void;
 }
@@ -101,6 +116,14 @@ export function SettingsScreen({
   onChangeDisplayMode,
   appThemeSync,
   onToggleAppThemeSync,
+  terminalTheme,
+  onChangeTerminalTheme,
+  terminalFontSize,
+  onChangeTerminalFontSize,
+  keepAwake,
+  onToggleKeepAwake,
+  notificationsEnabled,
+  onToggleNotifications,
   kittyColors,
   onBack,
 }: SettingsScreenProps) {
@@ -621,6 +644,260 @@ export function SettingsScreen({
                   ? `${previewPalette.isDark ? 'Dark' : 'Light'} · ${previewPalette.bg} / ${previewPalette.accent}`
                   : '等待同步桌面 Kitty 配色'}
               </Text>
+            </View>
+          </View>
+
+          <View style={styles.prefGroup}>
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>终端显示主题</Text>
+            <View style={styles.themeGrid}>
+              {TERMINAL_THEMES.map((item) => {
+                const active = terminalTheme === item.id;
+                const dotColor =
+                  item.id === 'kitty-sync'
+                    ? kittyColors?.background || item.background
+                    : item.background;
+                return (
+                  <TouchableOpacity
+                    key={item.id}
+                    onPress={() => {
+                      if (Platform.OS !== 'web') {
+                        Haptics.selectionAsync().catch(() => {});
+                      }
+                      onChangeTerminalTheme(item.id);
+                    }}
+                    style={[
+                      styles.themeChip,
+                      { backgroundColor: palette.bg, borderColor: palette.border },
+                      active && {
+                        backgroundColor: `${palette.accent}22`,
+                        borderColor: palette.accent,
+                      },
+                    ]}
+                    accessibilityLabel={`Select terminal theme ${item.label}`}
+                  >
+                    <View
+                      style={[
+                        styles.themeDot,
+                        { backgroundColor: dotColor, borderColor: palette.border },
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.themeChipText,
+                        { color: active ? palette.accent : palette.textMuted },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {item.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+          </View>
+
+          <View style={styles.prefGroup}>
+            <View style={styles.prefLabelRow}>
+              <Text style={[styles.prefLabel, { color: palette.textMuted }]}>
+                终端默认字号 · {terminalFontSize} pt
+              </Text>
+              <Text style={[styles.prefLabelHint, { color: palette.textMuted }]}>
+                终端页支持双指缩放
+              </Text>
+            </View>
+            <View style={styles.fontSizeRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onChangeTerminalFontSize(Math.max(MIN_TERMINAL_FONT_SIZE, terminalFontSize - 1));
+                }}
+                disabled={terminalFontSize <= MIN_TERMINAL_FONT_SIZE}
+                style={[
+                  styles.fontStepBtn,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  terminalFontSize <= MIN_TERMINAL_FONT_SIZE && styles.btnDisabled,
+                ]}
+                accessibilityLabel="Decrease terminal font size"
+              >
+                <Text style={[styles.fontStepText, { color: palette.text }]}>A-</Text>
+              </TouchableOpacity>
+              {TERMINAL_FONT_SIZE_PRESETS.map((preset) => {
+                const active = terminalFontSize === preset;
+                return (
+                  <TouchableOpacity
+                    key={preset}
+                    onPress={() => {
+                      if (Platform.OS !== 'web') {
+                        Haptics.selectionAsync().catch(() => {});
+                      }
+                      onChangeTerminalFontSize(preset);
+                    }}
+                    style={[
+                      styles.fontPresetBtn,
+                      { backgroundColor: palette.bg, borderColor: palette.border },
+                      active && {
+                        backgroundColor: `${palette.accent}22`,
+                        borderColor: palette.accent,
+                      },
+                    ]}
+                    accessibilityLabel={`Set terminal font size to ${preset}`}
+                  >
+                    <Text
+                      style={[
+                        styles.fontPresetText,
+                        { color: active ? palette.accent : palette.textMuted },
+                      ]}
+                    >
+                      {preset}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onChangeTerminalFontSize(Math.min(MAX_TERMINAL_FONT_SIZE, terminalFontSize + 1));
+                }}
+                disabled={terminalFontSize >= MAX_TERMINAL_FONT_SIZE}
+                style={[
+                  styles.fontStepBtn,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  terminalFontSize >= MAX_TERMINAL_FONT_SIZE && styles.btnDisabled,
+                ]}
+                accessibilityLabel="Increase terminal font size"
+              >
+                <Text style={[styles.fontStepText, { color: palette.text }]}>A+</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={styles.prefGroup}>
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>终端屏幕常亮 (Keep Awake)</Text>
+            <View style={styles.segmentedRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onToggleKeepAwake(true);
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  keepAwake && { backgroundColor: `${palette.warning}22`, borderColor: palette.warning },
+                ]}
+              >
+                <Ionicons
+                  name="bulb"
+                  size={15}
+                  color={keepAwake ? palette.warning : palette.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    { color: keepAwake ? palette.warning : palette.textMuted },
+                  ]}
+                >
+                  开启
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onToggleKeepAwake(false);
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  !keepAwake && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+                ]}
+              >
+                <Ionicons
+                  name="bulb-outline"
+                  size={15}
+                  color={!keepAwake ? palette.accent : palette.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    { color: !keepAwake ? palette.accent : palette.textMuted },
+                  ]}
+                >
+                  关闭 (默认)
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+
+          <View style={styles.prefGroup}>
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>AI 任务完成 / 审批系统通知</Text>
+            <View style={styles.segmentedRow}>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onToggleNotifications(true);
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  notificationsEnabled && {
+                    backgroundColor: `${palette.accent}22`,
+                    borderColor: palette.accent,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="notifications-outline"
+                  size={15}
+                  color={notificationsEnabled ? palette.accent : palette.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    { color: notificationsEnabled ? palette.accent : palette.textMuted },
+                  ]}
+                >
+                  开启 (默认)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => {
+                  if (Platform.OS !== 'web') {
+                    Haptics.selectionAsync().catch(() => {});
+                  }
+                  onToggleNotifications(false);
+                }}
+                style={[
+                  styles.segmentedBtn,
+                  { backgroundColor: palette.bg, borderColor: palette.border },
+                  !notificationsEnabled && {
+                    backgroundColor: `${palette.accent}22`,
+                    borderColor: palette.accent,
+                  },
+                ]}
+              >
+                <Ionicons
+                  name="notifications-off-outline"
+                  size={15}
+                  color={!notificationsEnabled ? palette.accent : palette.textMuted}
+                />
+                <Text
+                  style={[
+                    styles.segmentedText,
+                    { color: !notificationsEnabled ? palette.accent : palette.textMuted },
+                  ]}
+                >
+                  关闭
+                </Text>
+              </TouchableOpacity>
             </View>
           </View>
 
@@ -1701,5 +1978,70 @@ const styles = StyleSheet.create({
   manualToggleText: {
     fontSize: 14,
     fontWeight: '600',
+  },
+  themeGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  themeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  themeDot: {
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    borderWidth: 1,
+  },
+  themeChipText: {
+    fontSize: 12,
+    fontWeight: '600',
+  },
+  prefLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  prefLabelHint: {
+    fontSize: 11,
+  },
+  fontSizeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  fontStepBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fontStepText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  fontPresetBtn: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fontPresetText: {
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  btnDisabled: {
+    opacity: 0.4,
   },
 });

@@ -22,7 +22,7 @@ const html = `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
 <style>
 ${safeCss}
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -200,7 +200,10 @@ html, body {
           }
         });
       } else if (msg.type === 'fontSize' && msg.size) {
-        term.options.fontSize = Math.max(7, Math.min(20, msg.size));
+        const clamped = Math.max(7, Math.min(18, Math.round(msg.size)));
+        if (term.options.fontSize !== clamped) {
+          term.options.fontSize = clamped;
+        }
       } else if (msg.type === 'theme' && msg.name && THEMES[msg.name]) {
         const nextTheme = THEMES[msg.name];
         term.options.theme = nextTheme;
@@ -222,6 +225,49 @@ html, body {
       // ignore malformed messages
     }
   }
+
+  // Two-finger pinch-to-zoom for crisp xterm.js font size scaling
+  let pinchStartDist = 0;
+  let pinchStartSize = 10;
+  let pinchLastEmitted = 10;
+
+  function touchDistance(touches) {
+    const dx = touches[0].clientX - touches[1].clientX;
+    const dy = touches[0].clientY - touches[1].clientY;
+    return Math.hypot(dx, dy);
+  }
+
+  document.addEventListener('touchstart', function(e) {
+    if (e.touches && e.touches.length === 2) {
+      pinchStartDist = touchDistance(e.touches);
+      pinchStartSize = term.options.fontSize || 10;
+      pinchLastEmitted = pinchStartSize;
+    }
+  }, { passive: true });
+
+  document.addEventListener('touchmove', function(e) {
+    if (e.touches && e.touches.length === 2 && pinchStartDist > 0) {
+      e.preventDefault();
+      const dist = touchDistance(e.touches);
+      const ratio = dist / pinchStartDist;
+      const next = Math.max(7, Math.min(18, Math.round(pinchStartSize * ratio)));
+      if (next !== pinchLastEmitted) {
+        pinchLastEmitted = next;
+        term.options.fontSize = next;
+        if (window.ReactNativeWebView) {
+          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'fontSizeChange', size: next }));
+        }
+      }
+    }
+  }, { passive: false });
+
+  function endPinch(e) {
+    if (!e.touches || e.touches.length < 2) {
+      pinchStartDist = 0;
+    }
+  }
+  document.addEventListener('touchend', endPinch, { passive: true });
+  document.addEventListener('touchcancel', endPinch, { passive: true });
 
   document.addEventListener('message', function(e) { handleMessage(e.data); });
   window.addEventListener('message', function(e) { handleMessage(e.data); });

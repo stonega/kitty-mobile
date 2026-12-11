@@ -68,6 +68,7 @@ const KEY_COMMAND_HISTORY = 'kitty_mobile_command_history';
 const KEY_TERMINAL_THEME = 'kitty_mobile_terminal_theme';
 const KEY_TERMINAL_FONT_SIZE = 'kitty_mobile_terminal_font_size';
 const KEY_KEEP_AWAKE = 'kitty_mobile_keep_awake';
+const KEY_NOTIFICATIONS_ENABLED = 'kitty_mobile_notifications_enabled';
 const MAX_HISTORY_ENTRIES = 40;
 
 export const DEFAULT_TERMINAL_FONT_SIZE = 10;
@@ -256,4 +257,14 @@ export async function loadKeepAwake(): Promise<boolean> {
 
 export async function saveKeepAwake(enabled: boolean): Promise<void> {
   await setItem(KEY_KEEP_AWAKE, enabled ? '1' : '0');
+}
+
+export async function loadNotificationsEnabled(): Promise<boolean> {
+  const raw = await getItem(KEY_NOTIFICATIONS_ENABLED);
+  if (raw === null) return true;
+  return raw === '1' || raw === 'true';
+}
+
+export async function saveNotificationsEnabled(enabled: boolean): Promise<void> {
+  await setItem(KEY_NOTIFICATIONS_ENABLED, enabled ? '1' : '0');
 }

@@ -5,6 +5,25 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetchServerTheme, resolveBestEndpoint } from './src/lib/api';
 import { AppThemeContext, DEFAULT_PALETTE, deriveAppPalette } from './src/lib/appTheme';
 import {
+  DEFAULT_TERMINAL_FONT_SIZE,
+  loadKeepAwake,
+  loadNotificationsEnabled,
+  loadTerminalFontSize,
+  loadTerminalTheme,
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  saveKeepAwake,
+  saveNotificationsEnabled,
+  saveTerminalFontSize,
+  saveTerminalTheme,
+  type TerminalThemeId,
+} from './src/lib/promptStore';
+import {
+  ensureNotificationPermission,
+  initNotifications,
+  subscribeNotificationTap,
+} from './src/lib/notifications';
+import {
   loadAppThemeSync,
   loadCachedKittyColors,
   loadHomeLayout,
@@ -40,6 +59,10 @@ export default function App() {
   const [homeLayout, setHomeLayout] = useState<HomeLayoutMode>('tabs');
   const [displayMode, setDisplayMode] = useState<SessionDisplayMode>('list');
   const [appThemeSync, setAppThemeSync] = useState<boolean>(true);
+  const [terminalTheme, setTerminalTheme] = useState<TerminalThemeId>('kitty-sync');
+  const [terminalFontSize, setTerminalFontSize] = useState<number>(DEFAULT_TERMINAL_FONT_SIZE);
+  const [keepAwake, setKeepAwake] = useState<boolean>(false);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(true);
   const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
@@ -95,12 +118,24 @@ export default function App() {
   }, [route]);
 
   useEffect(() => {
+    initNotifications();
+    return subscribeNotificationTap((win) => {
+      setSelected(win);
+      setRoute('terminal');
+    });
+  }, []);
+
+  useEffect(() => {
     let cancelled = false;
     Promise.all([
       loadServerProfiles(),
       loadHomeLayout(),
       loadSessionDisplayMode(),
       loadAppThemeSync(),
+      loadTerminalTheme(),
+      loadTerminalFontSize(),
+      loadKeepAwake(),
+      loadNotificationsEnabled(),
       loadCachedKittyColors(),
     ])
       .then(
@@ -109,6 +144,10 @@ export default function App() {
           savedLayout,
           savedDisplay,
           savedThemeSync,
+          savedTerminalTheme,
+          savedFontSize,
+          savedKeepAwake,
+          savedNotifications,
           cachedColors,
         ]) => {
           if (cancelled) return;
@@ -117,6 +156,13 @@ export default function App() {
           setHomeLayout(savedLayout);
           setDisplayMode(savedDisplay);
           setAppThemeSync(savedThemeSync);
+          setTerminalTheme(savedTerminalTheme);
+          setTerminalFontSize(savedFontSize);
+          setKeepAwake(savedKeepAwake);
+          setNotificationsEnabled(savedNotifications);
+          if (savedNotifications) {
+            void ensureNotificationPermission(true);
+          }
           if (cachedColors) {
             lastColorsJsonRef.current = JSON.stringify(cachedColors);
             setKittyColors(cachedColors);
@@ -191,6 +237,34 @@ export default function App() {
     void saveAppThemeSync(enabled).catch(() => {});
   }, []);
 
+  const handleChangeTerminalTheme = useCallback((next: TerminalThemeId) => {
+    setTerminalTheme(next);
+    void saveTerminalTheme(next).catch(() => {});
+  }, []);
+
+  const handleChangeTerminalFontSize = useCallback((next: number) => {
+    const clamped = Math.max(
+      MIN_TERMINAL_FONT_SIZE,
+      Math.min(MAX_TERMINAL_FONT_SIZE, Math.round(next))
+    );
+    setTerminalFontSize(clamped);
+    void saveTerminalFontSize(clamped).catch(() => {});
+  }, []);
+
+  const handleToggleKeepAwake = useCallback((enabled: boolean) => {
+    setKeepAwake(enabled);
+    void saveKeepAwake(enabled).catch(() => {});
+  }, []);
+
+  const handleToggleNotifications = useCallback((enabled: boolean) => {
+    setNotificationsEnabled(enabled);
+    void saveNotificationsEnabled(enabled).catch(() => {});
+    if (enabled) {
+      initNotifications();
+      void ensureNotificationPermission(true);
+    }
+  }, []);
+
   const handleKittyColorsUpdate = useCallback((colors: TerminalThemeColors) => {
     const serialized = JSON.stringify(colors);
     if (serialized === lastColorsJsonRef.current) return;
@@ -238,6 +312,14 @@ export default function App() {
               onChangeDisplayMode={handleChangeDisplayMode}
               appThemeSync={appThemeSync}
               onToggleAppThemeSync={handleToggleAppThemeSync}
+              terminalTheme={terminalTheme}
+              onChangeTerminalTheme={handleChangeTerminalTheme}
+              terminalFontSize={terminalFontSize}
+              onChangeTerminalFontSize={handleChangeTerminalFontSize}
+              keepAwake={keepAwake}
+              onToggleKeepAwake={handleToggleKeepAwake}
+              notificationsEnabled={notificationsEnabled}
+              onToggleNotifications={handleToggleNotifications}
               kittyColors={kittyColors}
               onBack={() => setRoute('sessions')}
             />
@@ -249,6 +331,11 @@ export default function App() {
               activeRoute={activeRoute}
               onRouteResolved={handleRouteResolved}
               selected={selected}
+              terminalTheme={terminalTheme}
+              fontSize={terminalFontSize}
+              onChangeFontSize={handleChangeTerminalFontSize}
+              keepAwake={keepAwake}
+              notificationsEnabled={notificationsEnabled}
               onKittyColorsUpdate={handleKittyColorsUpdate}
               onBack={() => setRoute('sessions')}
               onSelectWindow={(win) => setSelected(win)}
@@ -267,6 +354,7 @@ export default function App() {
               homeLayout={homeLayout}
               displayMode={displayMode}
               onChangeDisplayMode={handleChangeDisplayMode}
+              notificationsEnabled={notificationsEnabled}
               onSelectWindow={(win) => {
                 setSelected(win);
                 setRoute('terminal');

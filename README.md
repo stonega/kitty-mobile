@@ -32,7 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--install-dir DIR` | `INSTALL_DIR` | `$HOME/.local/bin` | Binary installation directory |
-| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.11.0`) |
+| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.12.0`) |
 | `--repo OWNER/REPO` | `KITTY_MOBILE_REPO` | `stonega/kitty-mobile` | GitHub repository for releases/source |
 | `--from-source` | — | off | Force building from Go source |
 | `--source-dir DIR` | `KITTY_MOBILE_SOURCE_DIR` | — | Local repository path for source build |
@@ -129,7 +129,7 @@ kitty-bridge -uninstall-service
 | `-socket-glob` | `KITTY_SOCKET_GLOB` | `/tmp/kitty-*` | Glob pattern of allowed Kitty Unix sockets |
 | `-public-url` | `KITTY_BRIDGE_PUBLIC_URL` | auto-detected tunnel or LAN URL | Public HTTPS URL embedded in the pairing QR code |
 | `-qr` | — | `true` | Print pairing QR code on startup (`url`, `local_url`, and `token`) |
-| `-version` | — | — | Print `kitty-bridge` version (e.g. `v0.11.0`) and exit |
+| `-version` | — | — | Print `kitty-bridge` version (e.g. `v0.12.0`) and exit |
 | `-print-token` | — | — | Print the current persisted auth token and exit |
 | `-rotate-token` | — | — | Generate and persist a new auth token, print it, and exit |
 | `-install-service` | — | — | Install and enable the autostart background service (`systemd --user` on Linux, `launchd` on macOS) and exit |

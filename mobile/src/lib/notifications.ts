@@ -1,0 +1,145 @@
+import { Platform } from 'react-native';
+import * as Notifications from 'expo-notifications';
+import type { SelectedWindow } from '../types/kitty';
+
+const CHANNEL_ID = 'kitty-alerts';
+
+let initialized = false;
+let permissionGrantedCache: boolean | null = null;
+const lastNotifiedAt = new Map<string, number>();
+
+export function initNotifications(): void {
+  if (Platform.OS === 'web' || initialized) return;
+  initialized = true;
+  try {
+    Notifications.setNotificationHandler({
+      handleNotification: async () => ({
+        shouldShowBanner: true,
+        shouldShowList: true,
+        shouldPlaySound: true,
+        shouldSetBadge: false,
+        priority: Notifications.AndroidNotificationPriority.HIGH,
+      }),
+    });
+
+    if (Platform.OS === 'android') {
+      void Notifications.setNotificationChannelAsync(CHANNEL_ID, {
+        name: 'AI 任务完成与审批提醒',
+        importance: Notifications.AndroidImportance.HIGH,
+        vibrationPattern: [0, 180, 100, 180],
+        lightColor: '#58a6ff',
+        enableVibrate: true,
+        showBadge: false,
+      }).catch(() => {});
+    }
+  } catch {
+    // Ignore in environments without native notification module
+  }
+}
+
+export async function ensureNotificationPermission(promptIfNeeded = true): Promise<boolean> {
+  if (Platform.OS === 'web') return false;
+  try {
+    const existing = await Notifications.getPermissionsAsync();
+    if (existing.granted) {
+      permissionGrantedCache = true;
+      return true;
+    }
+    if (!promptIfNeeded || existing.canAskAgain === false) {
+      permissionGrantedCache = false;
+      return false;
+    }
+    const requested = await Notifications.requestPermissionsAsync();
+    permissionGrantedCache = requested.granted;
+    return requested.granted;
+  } catch {
+    return false;
+  }
+}
+
+async function scheduleLocalAlert(
+  dedupeKey: string,
+  cooldownMs: number,
+  title: string,
+  body: string,
+  selected: SelectedWindow
+): Promise<void> {
+  if (Platform.OS === 'web') return;
+  const now = Date.now();
+  const prev = lastNotifiedAt.get(dedupeKey) ?? 0;
+  if (now - prev < cooldownMs) return;
+
+  initNotifications();
+  const granted =
+    permissionGrantedCache === true ? true : await ensureNotificationPermission(false);
+  if (!granted) return;
+
+  lastNotifiedAt.set(dedupeKey, now);
+  try {
+    await Notifications.scheduleNotificationAsync({
+      content: {
+        title,
+        body,
+        sound: 'default',
+        data: { selected },
+        ...(Platform.OS === 'android' ? { channelId: CHANNEL_ID } : {}),
+      },
+      trigger: null,
+    });
+  } catch {
+    // Ignore scheduling errors
+  }
+}
+
+export async function notifyAgentCompleted(
+  sessionTitle: string,
+  selected: SelectedWindow
+): Promise<void> {
+  const key = `done:${selected.socket}:${selected.window.id}`;
+  await scheduleLocalAlert(
+    key,
+    6000,
+    'AI 任务已完成',
+    `${sessionTitle} 已返回空闲状态，点击查看结果`,
+    selected
+  );
+}
+
+export async function notifyApprovalNeeded(
+  sessionTitle: string,
+  snippet: string,
+  selected: SelectedWindow
+): Promise<void> {
+  const key = `approval:${selected.socket}:${selected.window.id}`;
+  const cleanSnippet = snippet.replace(/\s+/g, ' ').trim();
+  const preview =
+    cleanSnippet.length > 90 ? `${cleanSnippet.slice(0, 90)}…` : cleanSnippet;
+  await scheduleLocalAlert(
+    key,
+    12000,
+    `需要确认 · ${sessionTitle}`,
+    preview || '终端正在等待你的审批确认',
+    selected
+  );
+}
+
+export function subscribeNotificationTap(
+  onOpenWindow: (selected: SelectedWindow) => void
+): () => void {
+  if (Platform.OS === 'web') return () => {};
+  try {
+    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
+      const data = response.notification.request.content.data as
+        | { selected?: SelectedWindow }
+        | undefined;
+      if (data?.selected?.socket && data?.selected?.window) {
+        onOpenWindow(data.selected);
+      }
+    });
+    return () => {
+      sub.remove();
+    };
+  } catch {
+    return () => {};
+  }
+}

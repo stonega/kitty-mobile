@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-11
+
+### Added
+
+#### Mobile App (`mobile/`)
+- **Pinch-to-Zoom Terminal Font Size**: Added two-finger pinch-to-zoom directly inside the `xterm.js` WebView to smoothly scale crisp native terminal font size (`7–18 pt`) with a live floating `pt` indicator and automatic persistence.
+- **Local System Notifications for AI Completion & Approvals**: Integrated `expo-notifications` (with high-priority Android notification channel `kitty-alerts`, runtime permission handling, and per-session cooldown) to send local notifications when a background AI CLI session completes (`running` → `idle`) or waits for an approval prompt, with tap-to-open navigation directly into the target Kitty terminal session and a Settings toggle.
+- **Unified Terminal Preferences in Settings**: Added Terminal Display Theme picker (with color swatches), Default Terminal Font Size controls (`A-` / presets / `A+`), Keep Screen Awake toggle, and AI Notifications toggle into Settings.
+
+#### Desktop Daemon (`kitty-bridge`)
+- Bumped server version to `0.12.0`.
+
+### Changed
+
+#### Mobile App (`mobile/`)
+- **Cleaner Terminal Header**: Removed the theme switcher, font size (`A-` / badge / `A+`), and Keep Awake buttons from the Terminal screen header/toolbar now that they are unified in Settings and pinch-to-zoom is supported.
+
 ## [0.11.0] - 2026-12-10
 
 ### Added

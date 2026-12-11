@@ -32,6 +32,7 @@ import {
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
 import { useAppTheme } from '../lib/appTheme';
+import { notifyAgentCompleted } from '../lib/notifications';
 import { KittyLoader } from '../components/KittyLoader';
 import type {
   HomeLayoutMode,
@@ -57,6 +58,7 @@ interface SessionsScreenProps {
   homeLayout: HomeLayoutMode;
   displayMode: SessionDisplayMode;
   onChangeDisplayMode: (mode: SessionDisplayMode) => void;
+  notificationsEnabled?: boolean;
   onSelectWindow: (selected: SelectedWindow) => void;
   onOpenSettings: () => void;
 }
@@ -123,6 +125,7 @@ export function SessionsScreen({
   homeLayout,
   displayMode,
   onChangeDisplayMode,
+  notificationsEnabled = true,
   onSelectWindow,
   onOpenSettings,
 }: SessionsScreenProps) {
@@ -248,19 +251,25 @@ export function SessionsScreen({
     }, 2200);
   }, []);
 
-  const triggerCompletionAlert = useCallback((title: string, selected: SelectedWindow) => {
-    if (Platform.OS !== 'web') {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-    }
-    setCompletionAlert({ title, selected });
-    if (completionTimerRef.current) {
-      clearTimeout(completionTimerRef.current);
-    }
-    completionTimerRef.current = setTimeout(() => {
-      setCompletionAlert(null);
-      completionTimerRef.current = null;
-    }, 8000);
-  }, []);
+  const triggerCompletionAlert = useCallback(
+    (title: string, selected: SelectedWindow) => {
+      if (Platform.OS !== 'web') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+      if (notificationsEnabled) {
+        void notifyAgentCompleted(title, selected);
+      }
+      setCompletionAlert({ title, selected });
+      if (completionTimerRef.current) {
+        clearTimeout(completionTimerRef.current);
+      }
+      completionTimerRef.current = setTimeout(() => {
+        setCompletionAlert(null);
+        completionTimerRef.current = null;
+      }, 8000);
+    },
+    [notificationsEnabled]
+  );
 
   const togglePin = useCallback((socket: string, windowId: number) => {
     const key = getWindowKey(socket, windowId);

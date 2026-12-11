@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ActivityIndicator,
   Animated,
+  AppState,
   BackHandler,
   KeyboardAvoidingView,
   Modal,
@@ -28,19 +29,9 @@ import {
   sendWindowImage,
 } from '../lib/api';
 import { useAppTheme } from '../lib/appTheme';
+import { notifyAgentCompleted, notifyApprovalNeeded } from '../lib/notifications';
 import {
-  DEFAULT_TERMINAL_FONT_SIZE,
-  loadKeepAwake,
-  loadTerminalFontSize,
-  loadTerminalTheme,
-  MAX_TERMINAL_FONT_SIZE,
-  MIN_TERMINAL_FONT_SIZE,
   recordCommandHistory,
-  saveKeepAwake,
-  saveTerminalFontSize,
-  saveTerminalTheme,
-  TERMINAL_FONT_SIZE_PRESETS,
-  TERMINAL_THEMES,
   type TerminalThemeId,
 } from '../lib/promptStore';
 import { TerminalView } from '../components/TerminalView';
@@ -90,6 +81,11 @@ interface TerminalScreenProps {
   activeRoute?: RouteType | null;
   onRouteResolved?: (url: string, route: RouteType) => void;
   selected: SelectedWindow;
+  terminalTheme: TerminalThemeId;
+  fontSize: number;
+  onChangeFontSize: (size: number) => void;
+  keepAwake: boolean;
+  notificationsEnabled: boolean;
   onKittyColorsUpdate?: (colors: TerminalThemeColors) => void;
   onBack: () => void;
   onSelectWindow?: (next: SelectedWindow) => void;
@@ -100,6 +96,11 @@ export function TerminalScreen({
   activeRoute,
   onRouteResolved,
   selected,
+  terminalTheme: theme,
+  fontSize,
+  onChangeFontSize,
+  keepAwake,
+  notificationsEnabled,
   onKittyColorsUpdate,
   onBack,
   onSelectWindow,
@@ -135,10 +136,16 @@ export function TerminalScreen({
   const [title, setTitle] = useState(selected.window.title || selected.tabTitle);
   const [cwd, setCwd] = useState(selected.window.cwd || '');
   const [status, setStatus] = useState<'running' | 'idle'>('idle');
-  const [fontSize, setFontSize] = useState(DEFAULT_TERMINAL_FONT_SIZE);
-  const [theme, setTheme] = useState<TerminalThemeId>('kitty-sync');
   const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
-  const [keepAwake, setKeepAwake] = useState(false);
+  const [zoomToastSize, setZoomToastSize] = useState<number | null>(null);
+  const zoomToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  notificationsEnabledRef.current = notificationsEnabled;
+  const activeSelectedRef = useRef(activeSelected);
+  activeSelectedRef.current = activeSelected;
+  const titleRef = useRef(title);
+  titleRef.current = title;
+  const lastNotifiedApprovalRef = useRef<string | null>(null);
   const [scrollControlsOpen, setScrollControlsOpen] = useState(false);
   const [scrollbackMode, setScrollbackMode] = useState(false);
   const [readerMode, setReaderMode] = useState(false);
@@ -167,15 +174,11 @@ export function TerminalScreen({
   }, [activeRoute]);
 
   useEffect(() => {
-    loadTerminalTheme()
-      .then((saved) => setTheme(saved))
-      .catch(() => {});
-    loadTerminalFontSize()
-      .then((saved) => setFontSize(saved))
-      .catch(() => {});
-    loadKeepAwake()
-      .then((saved) => setKeepAwake(saved))
-      .catch(() => {});
+    return () => {
+      if (zoomToastTimerRef.current) {
+        clearTimeout(zoomToastTimerRef.current);
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -323,6 +326,11 @@ export function TerminalScreen({
               if (connectedRef.current && prevStatus === 'running' && msg.status === 'idle') {
                 Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
                 setAgentFinishedBanner(true);
+                if (notificationsEnabledRef.current && AppState.currentState !== 'active') {
+                  const sessionTitle =
+                    msg.title || titleRef.current || activeSelectedRef.current.tabTitle;
+                  void notifyAgentCompleted(sessionTitle, activeSelectedRef.current);
+                }
               } else if (msg.status === 'running') {
                 setAgentFinishedBanner(false);
               }
@@ -473,15 +481,6 @@ export function TerminalScreen({
     }
   };
 
-  const handleToggleKeepAwake = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setKeepAwake((current) => {
-      const next = !current;
-      saveKeepAwake(next).catch(() => {});
-      return next;
-    });
-  }, []);
-
   const handleToggleScrollControls = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setScrollControlsOpen((current) => !current);
@@ -533,41 +532,45 @@ export function TerminalScreen({
     }
   }, [activeSelected.socket, activeSelected.window.id, config.token, config.url]);
 
-  const handleCycleTheme = useCallback(() => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setTheme((current) => {
-      const idx = TERMINAL_THEMES.findIndex((t) => t.id === current);
-      const next = TERMINAL_THEMES[(idx + 1) % TERMINAL_THEMES.length].id;
-      saveTerminalTheme(next).catch(() => {});
-      return next;
-    });
-  }, []);
-
-  const updateFontSize = useCallback((updater: (current: number) => number) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setFontSize((current) => {
-      const next = Math.max(
-        MIN_TERMINAL_FONT_SIZE,
-        Math.min(MAX_TERMINAL_FONT_SIZE, updater(current))
-      );
-      if (next !== current) {
-        saveTerminalFontSize(next).catch(() => {});
+  const handlePinchFontSize = useCallback(
+    (nextSize: number) => {
+      Haptics.selectionAsync().catch(() => {});
+      onChangeFontSize(nextSize);
+      setZoomToastSize(nextSize);
+      if (zoomToastTimerRef.current) {
+        clearTimeout(zoomToastTimerRef.current);
       }
-      return next;
-    });
-  }, []);
-
-  const handleCycleFontSizePreset = useCallback(() => {
-    updateFontSize((current) => {
-      const nextPreset = TERMINAL_FONT_SIZE_PRESETS.find((preset) => preset > current);
-      return nextPreset ?? TERMINAL_FONT_SIZE_PRESETS[0];
-    });
-  }, [updateFontSize]);
+      zoomToastTimerRef.current = setTimeout(() => {
+        setZoomToastSize(null);
+        zoomToastTimerRef.current = null;
+      }, 1200);
+    },
+    [onChangeFontSize]
+  );
 
   const approvalPromptKey = useMemo(() => {
     if (!connected || scrollbackMode) return null;
     return detectApprovalPromptKey(ansi);
   }, [ansi, connected, scrollbackMode]);
+
+  useEffect(() => {
+    if (!approvalPromptKey) {
+      lastNotifiedApprovalRef.current = null;
+      return;
+    }
+    if (
+      notificationsEnabled &&
+      AppState.currentState !== 'active' &&
+      lastNotifiedApprovalRef.current !== approvalPromptKey
+    ) {
+      lastNotifiedApprovalRef.current = approvalPromptKey;
+      void notifyApprovalNeeded(
+        title || activeSelected.tabTitle,
+        approvalPromptKey,
+        activeSelected
+      );
+    }
+  }, [activeSelected, approvalPromptKey, notificationsEnabled, title]);
 
   const showApprovalStrip =
     approvalPromptKey !== null && approvalPromptKey !== dismissedApprovalKey;
@@ -897,37 +900,6 @@ export function TerminalScreen({
             >
               <Ionicons name="layers-outline" size={15} color={palette.text} />
             </TouchableOpacity>
-            <TouchableOpacity
-              onPress={handleCycleTheme}
-              style={[styles.ctrlBtn, { backgroundColor: palette.surfaceElevated }]}
-              accessibilityLabel={`Switch terminal theme (${theme})`}
-            >
-              <Ionicons name="color-palette-outline" size={15} color={palette.text} />
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => updateFontSize((s) => s - 1)}
-              style={[styles.ctrlBtn, { backgroundColor: palette.surfaceElevated }]}
-              accessibilityLabel="Decrease font size"
-            >
-              <Text style={[styles.ctrlText, { color: palette.text }]}>A-</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={handleCycleFontSizePreset}
-              style={[
-                styles.fontSizeBadge,
-                { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}66` },
-              ]}
-              accessibilityLabel={`Cycle font size preset, current ${fontSize}`}
-            >
-              <Text style={[styles.fontSizeBadgeText, { color: palette.accent }]}>{fontSize}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => updateFontSize((s) => s + 1)}
-              style={[styles.ctrlBtn, { backgroundColor: palette.surfaceElevated }]}
-              accessibilityLabel="Increase font size"
-            >
-              <Text style={[styles.ctrlText, { color: palette.text }]}>A+</Text>
-            </TouchableOpacity>
           </View>
         </View>
 
@@ -1016,23 +988,6 @@ export function TerminalScreen({
               color={scrollControlsOpen ? palette.accent : palette.text}
             />
           </TouchableOpacity>
-
-          <TouchableOpacity
-            activeOpacity={0.75}
-            onPress={handleToggleKeepAwake}
-            style={[
-              styles.toolIconBtn,
-              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-              keepAwake && { backgroundColor: `${palette.warning}22`, borderColor: `${palette.warning}66` },
-            ]}
-            accessibilityLabel={keepAwake ? 'Disable keep screen awake' : 'Keep screen awake'}
-          >
-            <Ionicons
-              name={keepAwake ? 'bulb' : 'bulb-outline'}
-              size={14}
-              color={keepAwake ? palette.warning : palette.text}
-            />
-          </TouchableOpacity>
         </ScrollView>
       </View>
 
@@ -1115,10 +1070,32 @@ export function TerminalScreen({
               cols={cols}
               rows={rows}
               fontSize={fontSize}
+              onFontSizeChange={handlePinchFontSize}
               scrollToBottom={scrollbackMode}
               theme={theme}
               customTheme={theme === 'kitty-sync' ? kittyColors : null}
             />
+            {zoomToastSize !== null && (
+              <View
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  top: 12,
+                  right: 12,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                  borderRadius: 999,
+                  backgroundColor: palette.surface,
+                  borderWidth: 1,
+                  borderColor: palette.accent,
+                  elevation: 6,
+                }}
+              >
+                <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>
+                  {zoomToastSize} pt
+                </Text>
+              </View>
+            )}
             {!ansi && (
               <View
                 pointerEvents="none"
