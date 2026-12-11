@@ -1720,12 +1720,7 @@ export function SessionsScreen({
       </Modal>
 
       {config && homeLayout === 'tabs' && osWindowItems.length > 0 && (
-        <View
-          style={[
-            styles.osTabBarWrapper,
-            { backgroundColor: palette.surface, borderBottomColor: palette.border },
-          ]}
-        >
+        <View style={styles.osTabBarWrapper}>
           <ScrollView
             ref={osTabBarScrollRef}
             horizontal
@@ -1756,7 +1751,7 @@ export function SessionsScreen({
                   activeOpacity={0.75}
                   style={[
                     styles.osTabPill,
-                    { backgroundColor: palette.bg, borderColor: palette.border },
+                    { backgroundColor: palette.surface, borderColor: palette.border },
                     isActive && {
                       backgroundColor: palette.accent,
                       borderColor: palette.accent,
@@ -3070,9 +3065,7 @@ const styles = StyleSheet.create({
   osTabBarWrapper: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#161b22',
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#30363d',
+    backgroundColor: 'transparent',
     paddingVertical: 8,
     paddingRight: 12,
   },
