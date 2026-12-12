@@ -138,6 +138,72 @@ html, body {
       brightMagenta: '#6c71c4',
       brightCyan: '#93a1a1',
       brightWhite: '#fdf6e3'
+    },
+    'github-light': {
+      background: '#ffffff',
+      foreground: '#1f2328',
+      cursor: '#0969da',
+      selectionBackground: '#b6e3ff',
+      black: '#24292f',
+      red: '#cf222e',
+      green: '#116329',
+      yellow: '#9a6700',
+      blue: '#0969da',
+      magenta: '#8250df',
+      cyan: '#1b7c83',
+      white: '#6e7781',
+      brightBlack: '#57606a',
+      brightRed: '#a40e26',
+      brightGreen: '#1a7f37',
+      brightYellow: '#7d4e00',
+      brightBlue: '#218bff',
+      brightMagenta: '#a475f9',
+      brightCyan: '#3192aa',
+      brightWhite: '#8c959f'
+    },
+    'catppuccin-latte': {
+      background: '#eff1f5',
+      foreground: '#4c4f69',
+      cursor: '#dc8a78',
+      selectionBackground: '#acb0be',
+      black: '#5c5f77',
+      red: '#d20f39',
+      green: '#40a02b',
+      yellow: '#df8e1d',
+      blue: '#1e66f5',
+      magenta: '#ea76cb',
+      cyan: '#179299',
+      white: '#acb0be',
+      brightBlack: '#6c6f85',
+      brightRed: '#d20f39',
+      brightGreen: '#40a02b',
+      brightYellow: '#df8e1d',
+      brightBlue: '#1e66f5',
+      brightMagenta: '#ea76cb',
+      brightCyan: '#179299',
+      brightWhite: '#bcc0cc'
+    },
+    'solarized-light': {
+      background: '#fdf6e3',
+      foreground: '#586e75',
+      cursor: '#586e75',
+      selectionBackground: '#eee8d5',
+      black: '#073642',
+      red: '#dc322f',
+      green: '#859900',
+      yellow: '#b58900',
+      blue: '#268bd2',
+      magenta: '#d33682',
+      cyan: '#2aa198',
+      white: '#eee8d5',
+      brightBlack: '#002b36',
+      brightRed: '#cb4b16',
+      brightGreen: '#586e75',
+      brightYellow: '#657b83',
+      brightBlue: '#839496',
+      brightMagenta: '#6c71c4',
+      brightCyan: '#93a1a1',
+      brightWhite: '#fdf6e3'
     }
   };
 
@@ -159,6 +225,15 @@ html, body {
   let lastCols = 0;
   let lastRows = 0;
   let lastScroll = false;
+
+  // Kitty omits the color-space field in RGB SGR. Without it xterm.js
+  // interprets the red channel as a color-space ID and displays G:B:0.
+  function normalizeKittyColors(ansi) {
+    if (!ansi.includes(':2:')) return ansi;
+    return ansi.replace(/\\x1b\\[[0-9:;]*m/g, function(sgr) {
+      return sgr.replace(/([\\[;](?:38|48|58):2:)(\\d+:\\d+:\\d+)(?=[;m])/g, '$1:$2');
+    });
+  }
 
   function handleMessage(raw) {
     try {
@@ -188,7 +263,7 @@ html, body {
 
         // Atomic DEC 2026 synchronized update: never call term.reset() before write,
         // so xterm.js paints the updated frame in one tear-free pass without flashing black.
-        const body = scrollToBottom ? ansi : ansi.replace(/\\r?\\n$/, '');
+        const body = normalizeKittyColors(scrollToBottom ? ansi : ansi.replace(/\\r?\\n$/, ''));
         const frame = scrollToBottom
           ? '\\x1b[?2026h\\x1b[0m\\x1b[3J\\x1b[2J\\x1b[H' + body + '\\x1b[?2026l'
           : '\\x1b[?2026h\\x1b[0m\\x1b[H\\x1b[2J' + body + '\\x1b[?2026l';

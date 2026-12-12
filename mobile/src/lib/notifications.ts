@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import { translate } from './i18n';
 import type { SelectedWindow } from '../types/kitty';
 
 const CHANNEL_ID = 'kitty-alerts';
@@ -24,7 +25,7 @@ export function initNotifications(): void {
 
     if (Platform.OS === 'android') {
       void Notifications.setNotificationChannelAsync(CHANNEL_ID, {
-        name: 'AI 任务完成与审批提醒',
+        name: translate('notif.channelName'),
         importance: Notifications.AndroidImportance.HIGH,
         vibrationPattern: [0, 180, 100, 180],
         lightColor: '#58a6ff',
@@ -99,8 +100,8 @@ export async function notifyAgentCompleted(
   await scheduleLocalAlert(
     key,
     6000,
-    'AI 任务已完成',
-    `${sessionTitle} 已返回空闲状态，点击查看结果`,
+    translate('notif.completedTitle'),
+    translate('notif.completedBody', { title: sessionTitle }),
     selected
   );
 }
@@ -117,8 +118,8 @@ export async function notifyApprovalNeeded(
   await scheduleLocalAlert(
     key,
     12000,
-    `需要确认 · ${sessionTitle}`,
-    preview || '终端正在等待你的审批确认',
+    translate('notif.approvalTitle', { title: sessionTitle }),
+    preview || translate('notif.approvalFallback'),
     selected
   );
 }

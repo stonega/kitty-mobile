@@ -2,4 +2,5 @@ server/bin/
 mobile/node_modules/
 mobile/.expo/
 mobile/dist/
+/promo/
 .DS_Store

@@ -30,10 +30,14 @@ import {
   setWindowTitle,
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
-import { useAppTheme } from '../lib/appTheme';
+import { MONO_FONT, useAppTheme } from '../lib/appTheme';
+import { useI18n } from '../lib/i18n';
 import { notifyAgentCompleted } from '../lib/notifications';
 import { KittyLoader } from '../components/KittyLoader';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { StatusLed } from '../components/StatusLed';
+import { PortMatrixStrip, type PortMatrixItem } from '../components/PortMatrixStrip';
+import { RackAlertBanner } from '../components/RackAlertBanner';
 import type {
   HomeLayoutMode,
   KittyInstance,
@@ -58,6 +62,8 @@ interface SessionsScreenProps {
   homeLayout: HomeLayoutMode;
   displayMode: SessionDisplayMode;
   onChangeDisplayMode: (mode: SessionDisplayMode) => void;
+  selectedOsWindowKey?: string | null;
+  onSelectOsWindowKey?: (key: string | null) => void;
   notificationsEnabled?: boolean;
   onSelectWindow: (selected: SelectedWindow) => void;
   onOpenSettings: () => void;
@@ -125,11 +131,14 @@ export function SessionsScreen({
   homeLayout,
   displayMode,
   onChangeDisplayMode,
+  selectedOsWindowKey: controlledOsWindowKey,
+  onSelectOsWindowKey,
   notificationsEnabled = true,
   onSelectWindow,
   onOpenSettings,
 }: SessionsScreenProps) {
   const palette = useAppTheme();
+  const { t } = useI18n();
   const [instances, setInstances] = useState<KittyInstance[]>([]);
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -157,8 +166,20 @@ export function SessionsScreen({
   const [filterMode, setFilterMode] = useState<FilterMode>('all');
   const [filterMenuOpen, setFilterMenuOpen] = useState(false);
 
-  // Selected OS Window tab key for `tabs` home layout
-  const [selectedOsWindowKey, setSelectedOsWindowKey] = useState<string | null>(null);
+  // Selected OS Window tab key for `tabs` home layout (supports controlled state across screen mounts)
+  const [internalOsWindowKey, setInternalOsWindowKey] = useState<string | null>(null);
+  const selectedOsWindowKey =
+    controlledOsWindowKey !== undefined ? controlledOsWindowKey : internalOsWindowKey;
+  const setSelectedOsWindowKey = useCallback(
+    (key: string | null) => {
+      if (onSelectOsWindowKey) {
+        onSelectOsWindowKey(key);
+      } else {
+        setInternalOsWindowKey(key);
+      }
+    },
+    [onSelectOsWindowKey]
+  );
 
   // Profile quick-switcher modal
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -382,7 +403,6 @@ export function SessionsScreen({
     setSelectMode(false);
     setSelectedKeys([]);
     setBroadcastText('');
-    setSelectedOsWindowKey(null);
     load(false);
   }, [load]);
 
@@ -600,16 +620,19 @@ export function SessionsScreen({
       const found = osWindowItems.find((item) => item.key === selectedOsWindowKey);
       if (found) return found;
     }
-    return osWindowItems.find((item) => item.osWindow.is_focused) ?? osWindowItems[0];
+    return osWindowItems[0];
   }, [osWindowItems, selectedOsWindowKey]);
 
-  const { width: windowWidth } = useWindowDimensions();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const compactToolbar = windowWidth < 380 * fontScale;
   const pageWidth = Math.max(1, windowWidth);
   const osTabBarScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const osPagerRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const osTabLayoutsRef = useRef<Record<string, { x: number; width: number }>>({});
   const osTabBarWidthRef = useRef<number>(0);
   const pagerDragStartIdxRef = useRef<number>(0);
+  const syncedPagerTargetRef = useRef<string | null>(null);
+  const pagerContentWidthRef = useRef<number>(0);
 
   // Custom zero-native-spinner Kitty pull-to-refresh
   const pullHeight = useRef(new Animated.Value(0)).current;
@@ -700,10 +723,28 @@ export function SessionsScreen({
       setSelectedOsWindowKey(key);
       const idx = osWindowItems.findIndex((item) => item.key === key);
       if (idx >= 0 && osPagerRef.current) {
+        syncedPagerTargetRef.current = `${key}@${pageWidth}@${idx}`;
         osPagerRef.current.scrollTo({ x: idx * pageWidth, animated: animatePager });
       }
     },
     [osWindowItems, pageWidth]
+  );
+
+  const syncPagerToActiveOsWindow = useCallback(
+    (force = false) => {
+      if (homeLayout !== 'tabs' || filterMode === 'pinned' || !activeOsWindow?.key) return;
+      const idx = osWindowItems.findIndex((item) => item.key === activeOsWindow.key);
+      if (idx < 0 || !osPagerRef.current) return;
+      const targetSig = `${activeOsWindow.key}@${pageWidth}@${idx}`;
+      if (!force && syncedPagerTargetRef.current === targetSig) return;
+      const requiredWidth = (idx + 1) * pageWidth;
+      if (pagerContentWidthRef.current > 0 && pagerContentWidthRef.current < requiredWidth - 2) {
+        return;
+      }
+      syncedPagerTargetRef.current = targetSig;
+      osPagerRef.current.scrollTo({ x: idx * pageWidth, animated: false });
+    },
+    [homeLayout, filterMode, activeOsWindow?.key, osWindowItems, pageWidth]
   );
 
   useEffect(() => {
@@ -717,12 +758,21 @@ export function SessionsScreen({
   }, [homeLayout, activeOsWindow?.key]);
 
   useEffect(() => {
-    if (homeLayout !== 'tabs' || filterMode === 'pinned' || !activeOsWindow?.key) return;
-    const idx = osWindowItems.findIndex((item) => item.key === activeOsWindow.key);
-    if (idx >= 0 && osPagerRef.current) {
-      osPagerRef.current.scrollTo({ x: idx * pageWidth, animated: false });
+    const pagerVisible =
+      homeLayout === 'tabs' &&
+      filterMode !== 'pinned' &&
+      osWindowItems.length > 0 &&
+      instances.length > 0;
+    if (!pagerVisible) {
+      syncedPagerTargetRef.current = null;
+      pagerContentWidthRef.current = 0;
+      return;
     }
-  }, [pageWidth, homeLayout, filterMode]);
+    const raf = requestAnimationFrame(() => {
+      syncPagerToActiveOsWindow(false);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [homeLayout, filterMode, osWindowItems.length, instances.length, syncPagerToActiveOsWindow]);
 
   const isFilteringActive = searchQuery.trim().length > 0 || filterMode !== 'all';
 
@@ -995,6 +1045,41 @@ export function SessionsScreen({
 
   const canQuickSwitch = profiles.length > 1;
 
+  const { portMatrixItems, runningPortCount, aiPortCount } = useMemo(() => {
+    const items: PortMatrixItem[] = [];
+    let runningCount = 0;
+    let aiCount = 0;
+    for (const inst of instances) {
+      for (const osWin of inst.os_windows) {
+        for (const tab of osWin.tabs) {
+          for (const win of tab.windows) {
+            const badge = getWindowBadge(win);
+            const winKey = getWindowKey(inst.socket, win.id);
+            if (badge.isRunning) runningCount += 1;
+            if (badge.isAI) aiCount += 1;
+            items.push({
+              key: winKey,
+              portLabel: String(win.id).padStart(2, '0'),
+              instanceName: instances.length > 1 ? inst.name : undefined,
+              title: win.title || tab.title || `Window #${win.id}`,
+              isRunning: badge.isRunning,
+              isAI: badge.isAI,
+              isPinned: pinnedSet.has(winKey),
+              onPress: () =>
+                onSelectWindow({
+                  socket: inst.socket,
+                  instanceName: inst.name,
+                  tabTitle: tab.title,
+                  window: win,
+                }),
+            });
+          }
+        }
+      }
+    }
+    return { portMatrixItems: items, runningPortCount: runningCount, aiPortCount: aiCount };
+  }, [instances, onSelectWindow, pinnedSet]);
+
   const renderWindowCard = (
     inst: KittyInstance,
     tab: KittyTab,
@@ -1010,15 +1095,7 @@ export function SessionsScreen({
     const isSelected = selectedSet.has(winKey);
     const cleanTabTitle = tab.title?.trim() || '';
     const cleanWinTitle = win.title?.trim() || '';
-    const rawTab =
-      inst.os_windows.flatMap((o) => o.tabs).find((t) => t.id === tab.id) ?? tab;
-    const totalPanes = rawTab.windows.length;
-    const paneIndex =
-      totalPanes > 1 ? Math.max(1, rawTab.windows.findIndex((w) => w.id === win.id) + 1) : 0;
-    const displayTabBadge =
-      (showTabBadge || totalPanes > 1) &&
-      cleanTabTitle.length > 0 &&
-      (totalPanes > 1 || cleanTabTitle !== cleanWinTitle);
+    const displayTabBadge = showTabBadge && cleanTabTitle && cleanTabTitle !== cleanWinTitle;
 
     return (
       <TouchableOpacity
@@ -1038,7 +1115,10 @@ export function SessionsScreen({
         }}
         style={[
           styles.card,
-          { backgroundColor: palette.surface, borderColor: palette.border },
+          {
+            backgroundColor: palette.surface,
+            borderColor: palette.border,
+          },
           isPinned && { borderColor: `${palette.warning}66` },
           selectMode && isSelected && { borderColor: palette.accent, backgroundColor: `${palette.accent}18` },
         ]}
@@ -1052,10 +1132,13 @@ export function SessionsScreen({
                 color={isSelected ? palette.accent : palette.textMuted}
               />
             )}
+            <Text style={[styles.portTag, { color: palette.textMuted }]}>
+              P{String(win.id).padStart(2, '0')}
+            </Text>
             <View
               style={[
                 styles.procBadge,
-                { backgroundColor: palette.surfaceElevated },
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.hairline },
                 badge.isAI && {
                   backgroundColor: `${palette.accent}22`,
                   borderWidth: 1,
@@ -1063,17 +1146,19 @@ export function SessionsScreen({
                 },
               ]}
             >
-              <View
-                style={[
-                  styles.statusDot,
+              <StatusLed
+                tone={
                   badge.isRunning
-                    ? { backgroundColor: palette.success }
+                    ? 'success'
                     : win.needs_attention
-                      ? { backgroundColor: palette.warning }
-                      : { backgroundColor: palette.textMuted },
-                ]}
+                      ? 'warning'
+                      : 'idle'
+                }
+                pulse={badge.isRunning}
+                size={6}
               />
               <Text
+                numberOfLines={1}
                 style={[
                   styles.procBadgeText,
                   { color: badge.isAI ? palette.accent : palette.text },
@@ -1082,25 +1167,7 @@ export function SessionsScreen({
                 {badge.label}
               </Text>
             </View>
-            {displayTabBadge && (
-              <View
-                style={[
-                  styles.tabTitlePill,
-                  { backgroundColor: palette.bg, borderColor: palette.border },
-                ]}
-              >
-                <Ionicons name="browsers-outline" size={11} color={palette.textMuted} />
-                <Text style={[styles.tabTitlePillText, { color: palette.textMuted }]} numberOfLines={1}>
-                  {cleanTabTitle}
-                </Text>
-              </View>
-            )}
             {win.is_focused && <Text style={[styles.focusedTag, { color: palette.success }]}>ACTIVE</Text>}
-            {showInstanceTag && (
-              <Text style={[styles.instanceTag, { color: palette.textMuted }]} numberOfLines={1}>
-                {inst.name}
-              </Text>
-            )}
           </View>
           <View style={styles.cardTopRight}>
             <Text style={[styles.dims, { color: palette.textMuted }]}>
@@ -1121,6 +1188,14 @@ export function SessionsScreen({
           </View>
         </View>
 
+        {(showInstanceTag || displayTabBadge) && (
+          <View style={styles.sessionContext}>
+            <Ionicons name={showInstanceTag ? 'server-outline' : 'browsers-outline'} size={12} color={palette.textMuted} />
+            <Text style={[styles.sessionContextText, { color: palette.textMuted }]} numberOfLines={1}>
+              {[showInstanceTag && inst.name, displayTabBadge && cleanTabTitle].filter(Boolean).join(' · ')}
+            </Text>
+          </View>
+        )}
         <Text style={[styles.cardTitle, { color: palette.text }]} numberOfLines={2}>
           {win.title || tab.title || `Window #${win.id}`}
         </Text>
@@ -1129,7 +1204,11 @@ export function SessionsScreen({
           <View
             style={[
               styles.previewBox,
-              { backgroundColor: palette.bg, borderColor: palette.border },
+              {
+                backgroundColor: palette.recessed,
+                borderColor: palette.hairline,
+                borderTopColor: palette.bezelDark,
+              },
             ]}
           >
             <Text style={[styles.previewPrefix, { color: palette.accent }]}>›</Text>
@@ -1144,7 +1223,7 @@ export function SessionsScreen({
         )}
 
         <View style={styles.cardBottomRow}>
-          <Text style={[styles.cardCwd, { color: palette.textMuted }]} numberOfLines={1}>
+          <Text style={[styles.cardCwd, { color: palette.textMuted }]} numberOfLines={1} ellipsizeMode="middle">
             {win.cwd ? formatCwd(win.cwd) : ''}
           </Text>
 
@@ -1159,10 +1238,10 @@ export function SessionsScreen({
                     styles.cardActionBtn,
                     { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
                   ]}
-                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  hitSlop={3}
                   accessibilityLabel="Focus on Desktop"
                 >
-                  <Ionicons name="desktop-outline" size={15} color={palette.textMuted} />
+                  <Ionicons name="desktop-outline" size={17} color={palette.textMuted} />
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={() => openRenameDialog(inst.socket, win, tab.title)}
@@ -1170,10 +1249,10 @@ export function SessionsScreen({
                     styles.cardActionBtn,
                     { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
                   ]}
-                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  hitSlop={3}
                   accessibilityLabel="Rename Window"
                 >
-                  <Ionicons name="create-outline" size={15} color={palette.textMuted} />
+                  <Ionicons name="create-outline" size={17} color={palette.textMuted} />
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={() => handleCloseWindow(inst.socket, win, tab.title)}
@@ -1181,10 +1260,10 @@ export function SessionsScreen({
                     styles.cardActionBtn,
                     { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
                   ]}
-                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                  hitSlop={3}
                   accessibilityLabel="Close Window"
                 >
-                  <Ionicons name="close-circle-outline" size={16} color={palette.danger} />
+                  <Ionicons name="close-circle-outline" size={18} color={palette.danger} />
                 </TouchableOpacity>
               </>
             )}
@@ -1252,7 +1331,7 @@ export function SessionsScreen({
             <View
               style={[
                 styles.gridProcBadge,
-                { backgroundColor: palette.surfaceElevated },
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.hairline },
                 badge.isAI && {
                   backgroundColor: `${palette.accent}22`,
                   borderWidth: 1,
@@ -1260,15 +1339,9 @@ export function SessionsScreen({
                 },
               ]}
             >
-              <View
-                style={[
-                  styles.statusDot,
-                  badge.isRunning
-                    ? { backgroundColor: palette.success }
-                    : win.needs_attention
-                      ? { backgroundColor: palette.warning }
-                      : { backgroundColor: palette.textMuted },
-                ]}
+              <StatusLed
+                tone={badge.isRunning ? 'success' : win.needs_attention ? 'warning' : 'idle'}
+                size={6}
               />
               <Text
                 style={[
@@ -1280,33 +1353,6 @@ export function SessionsScreen({
                 {badge.label}
               </Text>
             </View>
-            {totalPanes > 1 && paneIndex > 0 && (
-              <View
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  gap: 2,
-                  paddingHorizontal: 5,
-                  paddingVertical: 2,
-                  borderRadius: 5,
-                  borderWidth: 1,
-                  backgroundColor: `${palette.accent}1a`,
-                  borderColor: `${palette.accent}55`,
-                }}
-              >
-                <Ionicons name="browsers-outline" size={10} color={palette.accent} />
-                <Text
-                  style={{
-                    fontSize: 10,
-                    fontWeight: '700',
-                    color: palette.accent,
-                    fontVariant: ['tabular-nums'],
-                  }}
-                >
-                  {paneIndex}/{totalPanes}
-                </Text>
-              </View>
-            )}
           </View>
           <TouchableOpacity
             onPress={() => togglePin(inst.socket, win.id)}
@@ -1322,10 +1368,13 @@ export function SessionsScreen({
           </TouchableOpacity>
         </View>
 
-        {displayTabBadge && (
-          <Text style={[styles.gridTabSubtitle, { color: palette.accent }]} numberOfLines={1}>
-            {cleanTabTitle}
-          </Text>
+        {(displayTabBadge || totalPanes > 1) && (
+          <View style={styles.sessionContext}>
+            <Ionicons name="browsers-outline" size={12} color={palette.accent} />
+            <Text style={[styles.sessionContextText, { color: palette.accent }]} numberOfLines={1}>
+              {totalPanes > 1 ? `${paneIndex}/${totalPanes} ` : ''}{cleanTabTitle}
+            </Text>
+          </View>
         )}
 
         <Text style={[styles.gridCardTitle, { color: palette.text }]} numberOfLines={2}>
@@ -1336,7 +1385,7 @@ export function SessionsScreen({
           <View
             style={[
               styles.gridPreviewBox,
-              { backgroundColor: palette.bg, borderColor: palette.border },
+              { backgroundColor: palette.recessed, borderColor: palette.hairline, borderTopColor: palette.bezelDark },
             ]}
           >
             <Text
@@ -1352,7 +1401,10 @@ export function SessionsScreen({
         )}
 
         <View style={styles.gridCardFooter}>
-          <Text style={[styles.gridCardCwd, { color: palette.textMuted }]} numberOfLines={1}>
+          <Text style={[styles.portTag, { color: win.is_focused ? palette.success : palette.textMuted }]}>
+            P{String(win.id).padStart(2, '0')}
+          </Text>
+          <Text style={[styles.gridCardCwd, { color: palette.textMuted }]} numberOfLines={1} ellipsizeMode="middle">
             {showInstanceTag && !win.cwd
               ? inst.name
               : win.cwd
@@ -1384,16 +1436,23 @@ export function SessionsScreen({
               .trim()
               .replace(/^https?:\/\//i, '')
               .replace(/\/+$/, '');
-            const displayTitle = activeHost || '未配置服务器';
+            const displayTitle = activeHost || t('sessions.noServer');
             return canQuickSwitch ? (
               <TouchableOpacity
                 onPress={() => setSwitcherOpen(true)}
+                accessibilityLabel={`${t('sessions.switchServer')} · ${displayTitle}`}
                 activeOpacity={0.75}
                 style={styles.headerTitleRow}
               >
+                <StatusLed
+                  tone={!config ? 'idle' : error ? 'danger' : refreshing ? 'accent' : 'success'}
+                  pulse={refreshing}
+                  size={6}
+                />
                 <Text
                   style={[styles.headerTitle, { color: palette.text, flexShrink: 1 }]}
                   numberOfLines={1}
+                  ellipsizeMode="middle"
                 >
                   {displayTitle}
                 </Text>
@@ -1401,9 +1460,15 @@ export function SessionsScreen({
               </TouchableOpacity>
             ) : (
               <View style={styles.headerTitleRow}>
+                <StatusLed
+                  tone={!config ? 'idle' : error ? 'danger' : refreshing ? 'accent' : 'success'}
+                  pulse={refreshing}
+                  size={6}
+                />
                 <Text
                   style={[styles.headerTitle, { color: palette.text, flexShrink: 1 }]}
                   numberOfLines={1}
+                  ellipsizeMode="middle"
                 >
                   {displayTitle}
                 </Text>
@@ -1411,161 +1476,192 @@ export function SessionsScreen({
             );
           })()}
           {config && (
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 4 }}>
-              {activeRoute && (
-                <View
-                  style={[
-                    styles.routeBadge,
-                    activeRoute === 'lan'
-                      ? { backgroundColor: `${palette.success}26`, borderColor: `${palette.success}55` }
-                      : { backgroundColor: `${palette.accent}26`, borderColor: `${palette.accent}55` },
-                  ]}
-                >
-                  <Text
+            <View style={styles.connectionRow}>
+              {activeRoute && (() => {
+                const isLan = activeRoute === 'lan';
+                const linkColor = isLan ? palette.success : palette.accent;
+                const latencyMs =
+                  typeof activeLatencyMs === 'number' ? Math.round(activeLatencyMs) : null;
+                const latencyColor =
+                  latencyMs === null
+                    ? palette.textMuted
+                    : latencyMs < 60
+                      ? palette.success
+                      : latencyMs < 180
+                        ? palette.warning
+                        : palette.danger;
+                return (
+                  <View
                     style={[
-                      styles.routeBadgeText,
-                      activeRoute === 'lan'
-                        ? { color: palette.success }
-                        : { color: palette.accent },
+                      styles.routeBadge,
+                      {
+                        backgroundColor: palette.recessed,
+                        borderColor: `${linkColor}66`,
+                        borderTopColor: palette.bezelDark,
+                        borderBottomColor: palette.bezelLight,
+                      },
                     ]}
                   >
-                    {activeRoute === 'lan' ? 'LAN' : 'REMOTE'}
-                    {typeof activeLatencyMs === 'number' ? ` ${Math.round(activeLatencyMs)}ms` : ''}
-                  </Text>
-                </View>
-              )}
+                    <View
+                      style={[
+                        styles.routeLinkLed,
+                        {
+                          backgroundColor: linkColor,
+                          shadowColor: linkColor,
+                        },
+                      ]}
+                    />
+                    <Text style={[styles.routeBadgeText, { color: linkColor }]}>
+                      {isLan ? 'LAN' : 'REM'}
+                    </Text>
+                    {latencyMs !== null && (
+                      <>
+                        <View
+                          style={[
+                            styles.pollMeterDivider,
+                            { backgroundColor: palette.hairline },
+                          ]}
+                        />
+                        <Text style={[styles.routeLatencyText, { color: latencyColor }]}>
+                          {latencyMs}MS
+                        </Text>
+                      </>
+                    )}
+                  </View>
+                );
+              })()}
               <TouchableOpacity
                 activeOpacity={0.75}
                 onPress={() => {
                   if (Platform.OS !== 'web') {
-                    Haptics.selectionAsync().catch(() => {});
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                   }
                   setAutoRefresh((prev) => !prev);
                 }}
-                style={{
-                  flexDirection: 'row',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  height: 20,
-                  gap: 3,
-                  paddingHorizontal: 7,
-                  borderRadius: 6,
-                  borderWidth: 1,
-                  backgroundColor: autoRefresh ? `${palette.success}18` : palette.surfaceElevated,
-                  borderColor: autoRefresh ? `${palette.success}55` : palette.border,
-                }}
+                style={[
+                  styles.pollMeterBtn,
+                  {
+                    backgroundColor: palette.recessed,
+                    borderColor: autoRefresh ? `${palette.success}66` : palette.border,
+                    borderTopColor: palette.bezelDark,
+                    borderBottomColor: palette.bezelLight,
+                  },
+                ]}
                 accessibilityLabel={
                   autoRefresh ? 'Pause 5s auto-refresh' : 'Enable 5s auto-refresh'
                 }
               >
-                {[1, 2, 3, 4, 5].map((idx) => {
-                  const lit = autoRefresh && refreshTick >= idx;
-                  return (
-                    <View
-                      key={idx}
-                      style={{
-                        width: 4,
-                        height: 8,
-                        borderRadius: 2,
-                        backgroundColor: lit
+                <Text
+                  style={[
+                    styles.pollMeterLabel,
+                    { color: autoRefresh ? palette.success : palette.textMuted },
+                  ]}
+                >
+                  {autoRefresh ? '5S' : 'HOLD'}
+                </Text>
+                <View
+                  style={[
+                    styles.pollMeterDivider,
+                    { backgroundColor: palette.hairline },
+                  ]}
+                />
+                <View style={styles.pollMeterBars}>
+                  {[1, 2, 3, 4, 5].map((idx) => {
+                    const lit = autoRefresh && refreshTick >= idx;
+                    const isPeak = idx === 5 && (lit || refreshing);
+                    const barColor = !autoRefresh
+                      ? palette.ledOff
+                      : isPeak
+                        ? palette.accent
+                        : lit
                           ? palette.success
-                          : autoRefresh
-                            ? `${palette.success}30`
-                            : `${palette.textMuted}40`,
-                      }}
-                    />
-                  );
-                })}
+                          : palette.ledOff;
+                    return (
+                      <View
+                        key={idx}
+                        style={[
+                          styles.pollMeterSeg,
+                          { backgroundColor: barColor },
+                          lit && {
+                            shadowColor: barColor,
+                            shadowOpacity: 0.85,
+                            shadowRadius: 3,
+                            shadowOffset: { width: 0, height: 0 },
+                          },
+                        ]}
+                      />
+                    );
+                  })}
+                </View>
               </TouchableOpacity>
             </View>
           )}
         </View>
         <View style={styles.headerActions}>
           {config && (
-            <>
-              <TouchableOpacity
-                onPress={handleToggleDisplayMode}
-                style={[
-                  styles.iconBtn,
-                  { backgroundColor: palette.surfaceElevated },
-                  displayMode === 'grid' && {
-                    backgroundColor: `${palette.accent}28`,
-                    borderWidth: 1,
-                    borderColor: `${palette.accent}88`,
-                  },
-                ]}
-                accessibilityLabel={
-                  displayMode === 'list' ? 'Switch to grid view' : 'Switch to list view'
-                }
-              >
-                <Ionicons
-                  name={displayMode === 'list' ? 'grid-outline' : 'list-outline'}
-                  size={18}
-                  color={displayMode === 'grid' ? palette.accent : palette.text}
-                />
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={toggleSelectMode}
-                style={[
-                  styles.iconBtn,
-                  { backgroundColor: palette.surfaceElevated },
-                  selectMode && {
-                    backgroundColor: `${palette.accent}33`,
-                    borderWidth: 1,
-                    borderColor: palette.accent,
-                  },
-                ]}
-                accessibilityLabel={
-                  selectMode ? 'Exit multi-select mode' : 'Enter multi-select mode'
-                }
-              >
-                <Ionicons
-                  name={selectMode ? 'checkmark-done' : 'checkbox-outline'}
-                  size={18}
-                  color={selectMode ? palette.accent : palette.text}
-                />
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => load(true)}
-                style={[styles.iconBtn, { backgroundColor: palette.surfaceElevated }]}
-              >
+            <TouchableOpacity
+              onPress={() => load(true)}
+              accessibilityLabel="Refresh sessions"
+              disabled={refreshing}
+              style={[
+                styles.iconBtn,
+                {
+                  backgroundColor: palette.surfaceElevated,
+                  borderColor: palette.border,
+                },
+              ]}
+            >
+              {refreshing ? (
+                <ActivityIndicator size="small" color={palette.accent} />
+              ) : (
                 <Ionicons name="refresh" size={19} color={palette.text} />
-              </TouchableOpacity>
-            </>
+              )}
+            </TouchableOpacity>
           )}
           <TouchableOpacity
             onPress={onOpenSettings}
-            style={[styles.iconBtn, { backgroundColor: palette.surfaceElevated }]}
+            accessibilityLabel={t('sessions.openSettings')}
+            style={[
+              styles.iconBtn,
+              {
+                backgroundColor: palette.surfaceElevated,
+                borderColor: palette.border,
+              },
+            ]}
           >
             <Ionicons name="settings-outline" size={19} color={palette.text} />
           </TouchableOpacity>
         </View>
       </View>
 
-      {config && instances.length > 0 && (
+      {config && (instances.length > 0 || selectMode) && (
         <View
           style={[
             styles.toolbar,
             {
               backgroundColor: palette.bg,
               borderBottomColor: palette.border,
-              flexDirection: 'row',
-              alignItems: 'center',
-              gap: 8,
             },
           ]}
         >
           <View
             style={[
               styles.searchBox,
-              { flex: 1, backgroundColor: palette.surface, borderColor: palette.border },
+              {
+                flex: 1,
+                backgroundColor: palette.recessed,
+                borderColor: palette.border,
+                borderTopColor: palette.bezelDark,
+                borderBottomColor: palette.bezelLight,
+              },
             ]}
           >
             <Ionicons name="search" size={16} color={palette.textMuted} />
             <TextInput
               value={searchQuery}
               onChangeText={setSearchQuery}
-              placeholder="搜索标题、目录或进程..."
+              accessibilityLabel={t('sessions.searchPlaceholder')}
+              placeholder={t(compactToolbar || filterMode !== 'all' ? 'sessions.searchShort' : 'sessions.searchPlaceholder')}
               placeholderTextColor={palette.textMuted}
               autoCapitalize="none"
               autoCorrect={false}
@@ -1592,42 +1688,94 @@ export function SessionsScreen({
                   ? 'AI'
                   : filterMode === 'running'
                     ? 'Running'
-                    : '筛选';
+                    : t('sessions.filter');
             return (
               <TouchableOpacity
                 activeOpacity={0.75}
                 onPress={() => setFilterMenuOpen(true)}
                 style={{
-                  height: 38,
-                  paddingHorizontal: 11,
-                  borderRadius: 10,
+                  minHeight: 40,
+                  minWidth: 40,
+                  justifyContent: 'center',
+                  paddingHorizontal: compactToolbar ? 6 : 10,
+                  borderRadius: 4,
                   borderWidth: 1,
                   flexDirection: 'row',
                   alignItems: 'center',
                   gap: 5,
-                  backgroundColor: isFiltered ? `${activeTint}22` : palette.surface,
+                  backgroundColor: isFiltered ? `${activeTint}22` : palette.surfaceElevated,
                   borderColor: isFiltered ? activeTint : palette.border,
                 }}
-                accessibilityLabel="Filter sessions"
+                accessibilityLabel={t('sessions.filterTitle')}
               >
                 <Ionicons
                   name={isFiltered ? 'funnel' : 'funnel-outline'}
-                  size={15}
+                  size={17}
                   color={isFiltered ? activeTint : palette.textMuted}
                 />
-                <Text
-                  style={{
-                    fontSize: 12,
-                    fontWeight: '600',
-                    color: isFiltered ? activeTint : palette.textMuted,
-                  }}
-                >
-                  {filterLabel}
-                </Text>
+                {(!compactToolbar || isFiltered) && (
+                  <Text style={[styles.filterText, { color: isFiltered ? activeTint : palette.textMuted }]}>
+                    {filterLabel}
+                  </Text>
+                )}
               </TouchableOpacity>
             );
           })()}
+          <TouchableOpacity
+            onPress={handleToggleDisplayMode}
+            style={[
+              styles.iconBtn,
+              {
+                backgroundColor: palette.surfaceElevated,
+                borderColor: palette.border,
+              },
+              displayMode === 'grid' && {
+                backgroundColor: `${palette.accent}24`,
+                borderColor: `${palette.accent}88`,
+              },
+            ]}
+            accessibilityLabel={
+              displayMode === 'list' ? 'Switch to grid view' : 'Switch to list view'
+            }
+          >
+            <Ionicons
+              name={displayMode === 'list' ? 'grid-outline' : 'list-outline'}
+              size={18}
+              color={displayMode === 'grid' ? palette.accent : palette.text}
+            />
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={toggleSelectMode}
+            style={[
+              styles.iconBtn,
+              {
+                backgroundColor: palette.surfaceElevated,
+                borderColor: palette.border,
+              },
+              selectMode && {
+                backgroundColor: `${palette.accent}28`,
+                borderColor: palette.accent,
+              },
+            ]}
+            accessibilityLabel={
+              selectMode ? 'Exit multi-select mode' : 'Enter multi-select mode'
+            }
+          >
+            <Ionicons
+              name={selectMode ? 'checkmark-done' : 'checkbox-outline'}
+              size={18}
+              color={selectMode ? palette.accent : palette.text}
+            />
+          </TouchableOpacity>
         </View>
+      )}
+
+      {config && instances.length > 0 && !selectMode && (
+        <PortMatrixStrip
+          items={portMatrixItems}
+          runningCount={runningPortCount}
+          aiCount={aiPortCount}
+        />
       )}
 
       <Modal
@@ -1751,7 +1899,10 @@ export function SessionsScreen({
                   activeOpacity={0.75}
                   style={[
                     styles.osTabPill,
-                    { backgroundColor: palette.surface, borderColor: palette.border },
+                    {
+                      backgroundColor: palette.surface,
+                      borderColor: palette.border,
+                    },
                     isActive && {
                       backgroundColor: palette.accent,
                       borderColor: palette.accent,
@@ -1804,7 +1955,10 @@ export function SessionsScreen({
               onPress={() => openLaunchDialog(activeOsWindow.inst)}
               style={[
                 styles.osTabAddBtn,
-                { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
+                {
+                  backgroundColor: `${palette.accent}1f`,
+                  borderColor: `${palette.accent}66`,
+                },
               ]}
               accessibilityLabel={`New window or tab in ${activeOsWindow.label}`}
             >
@@ -1815,60 +1969,36 @@ export function SessionsScreen({
       )}
 
       {completionAlert && (
-        <View
-          style={[
-            styles.completionBanner,
-            { backgroundColor: `${palette.success}28`, borderColor: palette.success },
-          ]}
-        >
-          <TouchableOpacity
-            style={styles.completionContent}
-            activeOpacity={0.75}
-            onPress={() => {
-              const target = completionAlert.selected;
-              setCompletionAlert(null);
-              if (completionTimerRef.current) {
-                clearTimeout(completionTimerRef.current);
-                completionTimerRef.current = null;
-              }
-              onSelectWindow(target);
-            }}
-          >
-            <Ionicons name="checkmark-done-circle" size={18} color={palette.success} />
-            <Text style={[styles.completionText, { color: palette.success }]} numberOfLines={2}>
-              "{completionAlert.title}" 已完成 — 点击查看
-            </Text>
-            <Ionicons name="chevron-forward" size={16} color={palette.success} />
-          </TouchableOpacity>
-          <TouchableOpacity
-            onPress={() => {
-              setCompletionAlert(null);
-              if (completionTimerRef.current) {
-                clearTimeout(completionTimerRef.current);
-                completionTimerRef.current = null;
-              }
-            }}
-            style={styles.completionDismissBtn}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            accessibilityLabel="Dismiss completion alert"
-          >
-            <Ionicons name="close" size={16} color={palette.textMuted} />
-          </TouchableOpacity>
-        </View>
+        <RackAlertBanner
+          tone="success"
+          code="DONE"
+          pulse
+          message={`"${completionAlert.title}" 已完成 — 点击查看`}
+          onPress={() => {
+            const target = completionAlert.selected;
+            setCompletionAlert(null);
+            if (completionTimerRef.current) {
+              clearTimeout(completionTimerRef.current);
+              completionTimerRef.current = null;
+            }
+            onSelectWindow(target);
+          }}
+          onDismiss={() => {
+            setCompletionAlert(null);
+            if (completionTimerRef.current) {
+              clearTimeout(completionTimerRef.current);
+              completionTimerRef.current = null;
+            }
+          }}
+        />
       )}
 
       {notice && (
-        <View
-          style={[
-            styles.noticeBanner,
-            { backgroundColor: `${palette.success}22`, borderColor: palette.success },
-          ]}
-        >
-          <Ionicons name="checkmark-circle" size={16} color={palette.success} />
-          <Text style={[styles.noticeText, { color: palette.success }]} numberOfLines={1}>
-            {notice}
-          </Text>
-        </View>
+        <RackAlertBanner
+          tone="accent"
+          code="INFO"
+          message={notice}
+        />
       )}
 
       <Animated.View
@@ -1902,15 +2032,16 @@ export function SessionsScreen({
       {!config ? (
         <View style={styles.center}>
           <Ionicons name="terminal-outline" size={48} color={palette.accent} />
-          <Text style={[styles.emptyTitle, { color: palette.text }]}>连接到电脑上的 Kitty</Text>
+          <Text style={[styles.emptyTitle, { color: palette.text }]}>{t('sessions.connectTitle')}</Text>
           <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
-            在电脑运行 kitty-bridge，然后扫码或手动填入公网地址与 Token。
+            {t('sessions.connectDesc')}
           </Text>
           <TouchableOpacity
             onPress={onOpenSettings}
             style={[styles.primaryBtn, { backgroundColor: palette.accent }]}
           >
-            <Text style={[styles.primaryBtnText, { color: palette.accentText }]}>去配置连接</Text>
+            <Ionicons name="add-circle-outline" size={18} color={palette.accentText} />
+            <Text style={[styles.primaryBtnText, { color: palette.accentText }]}>{t('sessions.connectBtn')}</Text>
           </TouchableOpacity>
         </View>
       ) : loading && instances.length === 0 ? (
@@ -1927,6 +2058,10 @@ export function SessionsScreen({
           decelerationRate="fast"
           scrollEventThrottle={16}
           style={styles.list}
+          onContentSizeChange={(contentWidth) => {
+            pagerContentWidthRef.current = contentWidth;
+            syncPagerToActiveOsWindow(false);
+          }}
           onScrollBeginDrag={(e) => {
             const startIdx = Math.max(
               0,
@@ -1953,6 +2088,9 @@ export function SessionsScreen({
 
             osPagerRef.current?.scrollTo({ x: targetIdx * pageWidth, animated: true });
             const nextItem = osWindowItems[targetIdx];
+            if (nextItem) {
+              syncedPagerTargetRef.current = `${nextItem.key}@${pageWidth}@${targetIdx}`;
+            }
             if (nextItem && nextItem.key !== activeOsWindow?.key) {
               if (Platform.OS !== 'web') {
                 Haptics.selectionAsync().catch(() => {});
@@ -1972,8 +2110,8 @@ export function SessionsScreen({
             return (
               <ScrollView
                 key={targetOsWindow.key}
-                style={{ width: pageWidth, flex: 1 }}
-                contentContainerStyle={styles.listContent}
+                style={{ width: pageWidth }}
+                contentContainerStyle={[styles.listContent, styles.pagerContent]}
                 keyboardShouldPersistTaps="handled"
                 nestedScrollEnabled
                 scrollEventThrottle={16}
@@ -1986,35 +2124,35 @@ export function SessionsScreen({
                 onTouchCancel={handlePullTouchEnd}
               >
                 {error && instances.length > 0 && (
-                  <View
-                    style={[
-                      styles.errorBanner,
-                      { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
-                    ]}
-                  >
-                    <Ionicons name="alert-circle" size={18} color={palette.danger} />
-                    <Text style={[styles.errorText, { color: palette.danger }]}>{error}</Text>
-                    <View style={styles.errorBannerActions}>
-                      <TouchableOpacity
-                        onPress={() => load(true)}
-                        style={[
-                          styles.errorActionBtn,
-                          { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                        ]}
-                      >
-                        <Text style={[styles.errorActionText, { color: palette.text }]}>重试</Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={onOpenSettings}
-                        style={[
-                          styles.errorActionBtn,
-                          { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                        ]}
-                      >
-                        <Text style={[styles.errorActionText, { color: palette.text }]}>设置</Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
+                  <RackAlertBanner
+                    tone="danger"
+                    code="ERR"
+                    pulse
+                    message={error}
+                    style={{ marginHorizontal: 0, marginTop: 0 }}
+                    rightSlot={
+                      <View style={styles.errorBannerActions}>
+                        <TouchableOpacity
+                          onPress={() => load(true)}
+                          style={[
+                            styles.errorActionBtn,
+                            { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text style={[styles.errorActionText, { color: palette.text }]}>RETRY</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          onPress={onOpenSettings}
+                          style={[
+                            styles.errorActionBtn,
+                            { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                          ]}
+                        >
+                          <Text style={[styles.errorActionText, { color: palette.text }]}>CFG</Text>
+                        </TouchableOpacity>
+                      </View>
+                    }
+                  />
                 )}
 
                 {activeTabs.length === 0 ? (
@@ -2062,27 +2200,6 @@ export function SessionsScreen({
                   ) : null
                 ) : (
                   <View style={styles.instanceSection}>
-                    <View style={styles.instanceHeaderRow}>
-                      <View style={styles.activeOsHeaderLeft}>
-                        <Text
-                          style={[styles.instanceHeader, { color: palette.textMuted }]}
-                          numberOfLines={1}
-                        >
-                          {targetOsWindow.label} · {activeTabs.length} TABS
-                        </Text>
-                      </View>
-                      <TouchableOpacity
-                        onPress={() => openLaunchDialog(targetOsWindow.inst)}
-                        style={[
-                          styles.launchTabBtn,
-                          { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
-                        ]}
-                        accessibilityLabel={`New window or tab in ${targetOsWindow.instanceName}`}
-                      >
-                        <Ionicons name="add" size={18} color={palette.accent} />
-                      </TouchableOpacity>
-                    </View>
-
                     {displayMode === 'grid' ? (
                       <View style={styles.gridContainer}>
                         {activeWindows.map(({ tab, win }) =>
@@ -2190,35 +2307,35 @@ export function SessionsScreen({
           onTouchCancel={handlePullTouchEnd}
         >
           {error && instances.length > 0 && (
-            <View
-              style={[
-                styles.errorBanner,
-                { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
-              ]}
-            >
-              <Ionicons name="alert-circle" size={18} color={palette.danger} />
-              <Text style={[styles.errorText, { color: palette.danger }]}>{error}</Text>
-              <View style={styles.errorBannerActions}>
-                <TouchableOpacity
-                  onPress={() => load(true)}
-                  style={[
-                    styles.errorActionBtn,
-                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                  ]}
-                >
-                  <Text style={[styles.errorActionText, { color: palette.text }]}>重试</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={onOpenSettings}
-                  style={[
-                    styles.errorActionBtn,
-                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                  ]}
-                >
-                  <Text style={[styles.errorActionText, { color: palette.text }]}>设置</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
+            <RackAlertBanner
+              tone="danger"
+              code="ERR"
+              pulse
+              message={error}
+              style={{ marginHorizontal: 0, marginTop: 0 }}
+              rightSlot={
+                <View style={styles.errorBannerActions}>
+                  <TouchableOpacity
+                    onPress={() => load(true)}
+                    style={[
+                      styles.errorActionBtn,
+                      { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                    ]}
+                  >
+                    <Text style={[styles.errorActionText, { color: palette.text }]}>RETRY</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={onOpenSettings}
+                    style={[
+                      styles.errorActionBtn,
+                      { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                    ]}
+                  >
+                    <Text style={[styles.errorActionText, { color: palette.text }]}>CFG</Text>
+                  </TouchableOpacity>
+                </View>
+              }
+            />
           )}
 
           {error && instances.length === 0 && (
@@ -2923,8 +3040,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: '#30363d',
     backgroundColor: '#161b22',
@@ -2942,16 +3059,31 @@ const styles = StyleSheet.create({
     color: '#e6edf3',
     fontSize: 16,
     fontWeight: '700',
-    fontFamily: Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' }),
-    letterSpacing: -0.3,
+    fontFamily: MONO_FONT,
+  },
+  connectionRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 5,
+    marginTop: 5,
   },
   routeBadge: {
-    height: 20,
-    paddingHorizontal: 7,
-    borderRadius: 6,
-    borderWidth: 1,
+    flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    minHeight: 22,
+    paddingHorizontal: 5,
+    borderRadius: 3,
+    borderWidth: 1,
+    gap: 5,
+  },
+  routeLinkLed: {
+    width: 4,
+    height: 8,
+    borderRadius: 1,
+    shadowOpacity: 0.85,
+    shadowRadius: 3,
+    shadowOffset: { width: 0, height: 0 },
   },
   routeBadgeLan: {
     backgroundColor: '#05966926',
@@ -2962,15 +3094,51 @@ const styles = StyleSheet.create({
     borderColor: '#58a6ff55',
   },
   routeBadgeText: {
+    fontFamily: MONO_FONT,
     fontSize: 10,
     fontWeight: '700',
-    letterSpacing: 0.4,
+    fontVariant: ['tabular-nums'],
+  },
+  routeLatencyText: {
+    fontFamily: MONO_FONT,
+    fontSize: 10,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   routeBadgeTextLan: {
     color: '#34d399',
   },
   routeBadgeTextRemote: {
     color: '#58a6ff',
+  },
+  pollMeterBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 22,
+    paddingHorizontal: 5,
+    borderRadius: 3,
+    borderWidth: 1,
+    gap: 5,
+  },
+  pollMeterLabel: {
+    fontFamily: MONO_FONT,
+    fontSize: 10,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  pollMeterDivider: {
+    width: 1,
+    height: 10,
+  },
+  pollMeterBars: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 2.5,
+  },
+  pollMeterSeg: {
+    width: 3,
+    height: 9,
+    borderRadius: 1,
   },
   headerSubtitle: {
     color: '#8b949e',
@@ -3045,9 +3213,11 @@ const styles = StyleSheet.create({
     color: '#34d399',
   },
   iconBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 10,
+    width: 40,
+    height: 40,
+    borderRadius: 4,
+    borderWidth: 1,
+    borderColor: '#30363d',
     backgroundColor: '#21262d',
     alignItems: 'center',
     justifyContent: 'center',
@@ -3066,8 +3236,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: 'transparent',
-    paddingVertical: 8,
-    paddingRight: 12,
+    paddingVertical: 10,
+    paddingRight: 14,
   },
   osTabBarContent: {
     paddingLeft: 14,
@@ -3076,12 +3246,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   osTabPill: {
+    minHeight: 36,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    paddingHorizontal: 11,
-    paddingVertical: 7,
-    borderRadius: 10,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 4,
     backgroundColor: '#0d1117',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -3099,7 +3270,8 @@ const styles = StyleSheet.create({
   },
   osTabLabel: {
     color: '#8b949e',
-    fontSize: 13,
+    fontFamily: MONO_FONT,
+    fontSize: 12,
     fontWeight: '600',
     flexShrink: 1,
   },
@@ -3108,9 +3280,9 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   osTabCountBadge: {
-    paddingHorizontal: 6,
+    paddingHorizontal: 5,
     paddingVertical: 1,
-    borderRadius: 999,
+    borderRadius: 2.5,
     backgroundColor: '#21262d',
   },
   osTabCountBadgeActive: {
@@ -3118,7 +3290,8 @@ const styles = StyleSheet.create({
   },
   osTabCountText: {
     color: '#8b949e',
-    fontSize: 11,
+    fontFamily: MONO_FONT,
+    fontSize: 10,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
   },
@@ -3126,9 +3299,9 @@ const styles = StyleSheet.create({
     color: '#79c0ff',
   },
   osTabAddBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 9,
+    width: 36,
+    height: 36,
+    borderRadius: 4,
     backgroundColor: '#1f6feb22',
     borderWidth: 1,
     borderColor: '#388bfd55',
@@ -3137,27 +3310,32 @@ const styles = StyleSheet.create({
     marginLeft: 4,
   },
   toolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
     paddingHorizontal: 14,
     paddingTop: 10,
-    paddingBottom: 8,
-    gap: 8,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#30363d',
+    paddingBottom: 6,
+    gap: 6,
     backgroundColor: '#0d1117',
+  },
+  filterText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
+    minHeight: 40,
     gap: 8,
     paddingHorizontal: 10,
-    paddingVertical: 8,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: '#161b22',
     borderWidth: 1,
     borderColor: '#30363d',
   },
   searchInput: {
     flex: 1,
+    minWidth: 0,
     color: '#e6edf3',
     fontSize: 14,
     padding: 0,
@@ -3271,10 +3449,14 @@ const styles = StyleSheet.create({
     lineHeight: 20,
   },
   primaryBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
     marginTop: 8,
     paddingHorizontal: 20,
     paddingVertical: 12,
-    borderRadius: 10,
+    borderRadius: 5,
     backgroundColor: '#059669',
   },
   primaryBtnText: {
@@ -3286,8 +3468,12 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   listContent: {
+    flexGrow: 1,
     padding: 14,
     gap: 16,
+  },
+  pagerContent: {
+    paddingTop: 0,
   },
   errorBanner: {
     flexDirection: 'row',
@@ -3310,17 +3496,19 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   errorActionBtn: {
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 3,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
   },
   errorActionText: {
     color: '#e6edf3',
-    fontSize: 12,
-    fontWeight: '600',
+    fontFamily: MONO_FONT,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 0.5,
   },
   errorStateDesc: {
     color: '#ff7b72',
@@ -3330,6 +3518,8 @@ const styles = StyleSheet.create({
   },
   errorStateActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
     alignItems: 'center',
     gap: 10,
     marginTop: 8,
@@ -3341,7 +3531,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 16,
     paddingVertical: 12,
-    borderRadius: 10,
+    borderRadius: 5,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -3392,11 +3582,18 @@ const styles = StyleSheet.create({
   },
   card: {
     backgroundColor: '#161b22',
-    borderRadius: 12,
-    padding: 14,
+    borderRadius: 5,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     borderWidth: 1,
     borderColor: '#30363d',
     gap: 6,
+  },
+  portTag: {
+    fontFamily: MONO_FONT,
+    fontSize: 11,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
   },
   cardPinned: {
     borderColor: '#e3b34155',
@@ -3423,25 +3620,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  instanceTag: {
-    color: '#8b949e',
-    fontSize: 11,
-    maxWidth: 110,
-  },
   badges: {
     flex: 1,
     flexDirection: 'row',
-    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 6,
   },
   procBadge: {
+    flexShrink: 1,
+    minWidth: 0,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
+    gap: 5,
+    paddingHorizontal: 6,
+    paddingVertical: 2.5,
+    borderRadius: 3,
+    borderWidth: 1,
     backgroundColor: '#21262d',
   },
   procBadgeAI: {
@@ -3464,6 +3658,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#6e7681',
   },
   procBadgeText: {
+    flexShrink: 1,
     color: '#c9d1d9',
     fontSize: 12,
     fontWeight: '600',
@@ -3472,21 +3667,22 @@ const styles = StyleSheet.create({
     color: '#79c0ff',
   },
   focusedTag: {
+    fontFamily: MONO_FONT,
     color: '#34d399',
     fontSize: 10,
     fontWeight: '700',
-    letterSpacing: 0.5,
   },
   dims: {
+    fontFamily: MONO_FONT,
     color: '#6e7681',
     fontSize: 11,
     fontVariant: ['tabular-nums'],
   },
   cardTitle: {
     color: '#e6edf3',
-    fontSize: 15,
+    fontSize: 16,
     fontWeight: '600',
-    lineHeight: 20,
+    lineHeight: 22,
   },
   previewBox: {
     flexDirection: 'row',
@@ -3494,7 +3690,7 @@ const styles = StyleSheet.create({
     gap: 6,
     paddingHorizontal: 8,
     paddingVertical: 5,
-    borderRadius: 6,
+    borderRadius: 3,
     backgroundColor: '#0d1117',
     borderWidth: 1,
     borderColor: '#21262d',
@@ -3509,7 +3705,8 @@ const styles = StyleSheet.create({
     flex: 1,
     color: '#9da7b3',
     fontSize: 12,
-    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    lineHeight: 17,
+    fontFamily: MONO_FONT,
   },
   cardBottomRow: {
     flexDirection: 'row',
@@ -3519,6 +3716,7 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   cardCwd: {
+    fontFamily: MONO_FONT,
     color: '#8b949e',
     fontSize: 12,
     flex: 1,
@@ -3529,31 +3727,22 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   cardActionBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 7,
+    width: 34,
+    height: 34,
+    borderRadius: 4,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tabTitlePill: {
+  sessionContext: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 7,
-    paddingVertical: 2,
-    borderRadius: 6,
-    backgroundColor: '#0d1117',
-    borderWidth: 1,
-    borderColor: '#30363d',
-    maxWidth: 130,
   },
-  tabTitlePillText: {
-    color: '#8b949e',
-    fontSize: 11,
-    fontWeight: '600',
+  sessionContextText: {
+    fontSize: 12,
     flexShrink: 1,
   },
   activeOsHeaderLeft: {
@@ -3561,11 +3750,6 @@ const styles = StyleSheet.create({
     paddingRight: 8,
   },
   kittyTabGroup: {
-    borderRadius: 12,
-    backgroundColor: '#0f141b',
-    borderWidth: 1,
-    borderColor: '#21262d',
-    padding: 8,
     gap: 8,
   },
   kittyTabGroupHeader: {
@@ -3598,9 +3782,9 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   kittyTabMiniBtn: {
-    width: 24,
-    height: 24,
-    borderRadius: 6,
+    width: 32,
+    height: 32,
+    borderRadius: 4,
     backgroundColor: '#161b22',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -3639,8 +3823,8 @@ const styles = StyleSheet.create({
   gridCard: {
     width: '48.5%',
     backgroundColor: '#161b22',
-    borderRadius: 12,
-    padding: 11,
+    borderRadius: 5,
+    padding: 10,
     borderWidth: 1,
     borderColor: '#30363d',
     gap: 6,
@@ -3665,7 +3849,8 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 5,
+    borderRadius: 3,
+    borderWidth: 1,
     backgroundColor: '#21262d',
     flexShrink: 1,
   },
@@ -3682,22 +3867,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  gridTabSubtitle: {
-    color: '#79c0ff',
-    fontSize: 10,
-    fontWeight: '600',
-    marginTop: -2,
-  },
   gridCardTitle: {
     color: '#e6edf3',
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '600',
-    lineHeight: 18,
+    lineHeight: 20,
   },
   gridPreviewBox: {
     paddingHorizontal: 6,
     paddingVertical: 4,
-    borderRadius: 6,
+    borderRadius: 3,
     backgroundColor: '#0d1117',
     borderWidth: 1,
     borderColor: '#21262d',

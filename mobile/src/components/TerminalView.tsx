@@ -11,9 +11,12 @@ const TypedWebView = WebView as unknown as React.ComponentType<
 const THEME_BACKGROUNDS: Record<string, string> = {
   'kitty-sync': '#0d1117',
   'github-dark': '#0d1117',
+  'github-light': '#ffffff',
   'catppuccin-mocha': '#1e1e2e',
+  'catppuccin-latte': '#eff1f5',
   'tokyo-night': '#1a1b26',
   'solarized-dark': '#002b36',
+  'solarized-light': '#fdf6e3',
 };
 
 interface TerminalViewProps {

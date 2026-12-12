@@ -28,7 +28,9 @@ import {
   resolveBestEndpoint,
   sendWindowImage,
 } from '../lib/api';
-import { useAppTheme } from '../lib/appTheme';
+import { MONO_FONT, useAppTheme } from '../lib/appTheme';
+import { StatusLed } from '../components/StatusLed';
+import { RackAlertBanner } from '../components/RackAlertBanner';
 import { notifyAgentCompleted, notifyApprovalNeeded } from '../lib/notifications';
 import {
   recordCommandHistory,
@@ -106,7 +108,8 @@ export function TerminalScreen({
   onSelectWindow,
 }: TerminalScreenProps) {
   const palette = useAppTheme();
-  const { width, height } = useWindowDimensions();
+  const { width, height, fontScale } = useWindowDimensions();
+  const compactTools = width < 436 * fontScale;
   const isLandscape = width > height;
 
   const [activeSelected, setActiveSelected] = useState<SelectedWindow>(selected);
@@ -809,6 +812,12 @@ export function TerminalScreen({
   };
 
   const statusLabel = !connected ? 'OFFLINE' : status === 'running' ? 'LIVE' : 'IDLE';
+  const toolActions = {
+    Templates: () => setTemplatesOpen(true),
+    History: () => setHistoryOpen(true),
+    Reader: () => setReaderMode((v) => !v),
+    Scrollback: toggleScrollback,
+  };
   const rootBackgroundColor =
     theme === 'kitty-sync' && kittyColors?.background
       ? kittyColors.background
@@ -833,6 +842,7 @@ export function TerminalScreen({
         <View style={styles.headerTopRow}>
           <TouchableOpacity
             onPress={onBack}
+            accessibilityLabel="Back to sessions"
             style={[styles.backBtn, isLandscape && styles.backBtnLandscape]}
           >
             <Ionicons name="chevron-back" size={22} color={palette.text} />
@@ -845,48 +855,76 @@ export function TerminalScreen({
             accessibilityLabel="Rename window"
           >
             <View style={styles.titleRow}>
+              <View
+                style={[
+                  styles.portBadge,
+                  {
+                    backgroundColor: palette.recessed,
+                    borderColor: `${palette.accent}66`,
+                    borderTopColor: palette.bezelDark,
+                    borderBottomColor: palette.bezelLight,
+                  },
+                ]}
+              >
+                <Text style={[styles.portCode, { color: palette.accent }]}>
+                  P{String(activeSelected.window.id).padStart(2, '0')}
+                </Text>
+              </View>
               <Text style={[styles.title, { color: palette.text }]} numberOfLines={1}>
                 {title || `Window #${activeSelected.window.id}`}
               </Text>
-              <View
-                style={[
-                  styles.statusPill,
-                  !connected
-                    ? { backgroundColor: `${palette.danger}22`, borderColor: `${palette.danger}55` }
-                    : status === 'running'
-                      ? { backgroundColor: `${palette.success}26`, borderColor: `${palette.success}55` }
-                      : { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                ]}
-              >
-                <View
-                  style={[
-                    styles.dot,
-                    !connected
-                      ? { backgroundColor: palette.danger }
-                      : status === 'running'
-                        ? { backgroundColor: palette.success }
-                        : { backgroundColor: palette.textMuted },
-                  ]}
-                />
-                <Text
-                  style={[
-                    styles.statusPillText,
-                    !connected
-                      ? { color: palette.danger }
-                      : status === 'running'
-                        ? { color: palette.success }
-                        : { color: palette.textMuted },
-                  ]}
-                >
-                  {statusLabel}
-                </Text>
-              </View>
               <Ionicons name="pencil-outline" size={12} color={palette.textMuted} />
+              <View style={styles.statusSpacer} />
+              {(() => {
+                const statusColor = !connected
+                  ? palette.danger
+                  : status === 'running'
+                    ? palette.success
+                    : palette.textMuted;
+                const statusBorder = !connected
+                  ? `${palette.danger}66`
+                  : status === 'running'
+                    ? `${palette.success}66`
+                    : palette.border;
+                return (
+                  <View
+                    style={[
+                      styles.statusPill,
+                      {
+                        backgroundColor: palette.recessed,
+                        borderColor: statusBorder,
+                        borderTopColor: palette.bezelDark,
+                        borderBottomColor: palette.bezelLight,
+                      },
+                    ]}
+                  >
+                    <StatusLed
+                      tone={!connected ? 'danger' : status === 'running' ? 'success' : 'idle'}
+                      pulse={connected && status === 'running'}
+                      shape="bar"
+                      size={4}
+                      style={styles.statusLedBar}
+                    />
+                    <View
+                      style={[
+                        styles.statusDivider,
+                        { backgroundColor: palette.hairline },
+                      ]}
+                    />
+                    <Text style={[styles.statusPillText, { color: statusColor }]}>
+                      {statusLabel}
+                    </Text>
+                  </View>
+                );
+              })()}
             </View>
             {!isLandscape && (
               <View style={styles.subtitleRow}>
-                <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1}>
-                  {formatCwd(cwd)} · {cols}×{rows}
+                <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1} ellipsizeMode="middle">
+                  {formatCwd(cwd)}
+                </Text>
+                <Text style={[styles.dimensions, { color: palette.textMuted }]}>
+                  {cols}×{rows}
                 </Text>
               </View>
             )}
@@ -895,10 +933,14 @@ export function TerminalScreen({
           <View style={styles.controls}>
             <TouchableOpacity
               onPress={() => setSwitcherOpen(true)}
-              style={[styles.ctrlBtn, { backgroundColor: palette.surfaceElevated }]}
+              style={[
+                styles.ctrlBtn,
+                isLandscape && styles.toolBtnLandscape,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              ]}
               accessibilityLabel="Switch session"
             >
-              <Ionicons name="layers-outline" size={15} color={palette.text} />
+              <Ionicons name="layers-outline" size={18} color={palette.text} />
             </TouchableOpacity>
           </View>
         </View>
@@ -908,73 +950,42 @@ export function TerminalScreen({
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.headerToolsRow}
         >
-          <TouchableOpacity
-            activeOpacity={0.75}
-            onPress={() => setTemplatesOpen(true)}
-            style={[
-              styles.toolBtn,
-              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-            ]}
-          >
-            <Ionicons name="flash-outline" size={14} color={palette.text} />
-            <Text style={[styles.toolBtnText, { color: palette.text }]}>Templates</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            activeOpacity={0.75}
-            onPress={() => setHistoryOpen(true)}
-            style={[
-              styles.toolBtn,
-              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-            ]}
-          >
-            <Ionicons name="list-outline" size={14} color={palette.text} />
-            <Text style={[styles.toolBtnText, { color: palette.text }]}>History</Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            activeOpacity={0.75}
-            onPress={() => setReaderMode((v) => !v)}
-            style={[
-              styles.toolBtn,
-              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-              readerMode && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-            ]}
-          >
-            <Ionicons
-              name="document-text-outline"
-              size={14}
-              color={readerMode ? palette.accent : palette.text}
-            />
-            <Text style={[styles.toolBtnText, { color: readerMode ? palette.accent : palette.text }]}>
-              Reader
-            </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            activeOpacity={0.75}
-            onPress={toggleScrollback}
-            style={[
-              styles.toolBtn,
-              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-              scrollbackMode && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-            ]}
-          >
-            <Ionicons
-              name="time-outline"
-              size={14}
-              color={scrollbackMode ? palette.accent : palette.text}
-            />
-            <Text style={[styles.toolBtnText, { color: scrollbackMode ? palette.accent : palette.text }]}>
-              Scrollback
-            </Text>
-          </TouchableOpacity>
+          {([
+            { label: 'Templates', icon: 'flash-outline', active: false },
+            { label: 'History', icon: 'list-outline', active: false },
+            { label: 'Reader', icon: 'document-text-outline', active: readerMode },
+            { label: 'Scrollback', icon: 'time-outline', active: scrollbackMode },
+          ] as const).map(({ label, icon, active }) => {
+            const color = active ? palette.accent : palette.text;
+            return (
+              <TouchableOpacity
+                key={label}
+                activeOpacity={0.75}
+                onPress={toolActions[label]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: active }}
+                style={[
+                  styles.toolBtn,
+                  compactTools && styles.toolBtnCompact,
+                  isLandscape && styles.toolBtnLandscape,
+                  {
+                    backgroundColor: active ? `${palette.accent}22` : palette.surfaceElevated,
+                    borderColor: active ? palette.accent : palette.border,
+                  },
+                ]}
+              >
+                {!compactTools && <Ionicons name={icon} size={14} color={color} />}
+                <Text style={[styles.toolBtnText, { color }]}>{label}</Text>
+              </TouchableOpacity>
+            );
+          })}
 
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleScrollControls}
             style={[
               styles.toolIconBtn,
+              isLandscape && styles.toolBtnLandscape,
               { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
               scrollControlsOpen && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
             ]}
@@ -984,7 +995,7 @@ export function TerminalScreen({
           >
             <Ionicons
               name="swap-vertical-outline"
-              size={14}
+              size={16}
               color={scrollControlsOpen ? palette.accent : palette.text}
             />
           </TouchableOpacity>
@@ -992,67 +1003,37 @@ export function TerminalScreen({
       </View>
 
       {(!connected || errorMsg) && (
-        <View
-          style={[
-            styles.errorBar,
-            { backgroundColor: `${palette.danger}22`, borderBottomColor: `${palette.danger}55` },
-          ]}
-        >
-          <Text style={[styles.errorText, { color: palette.danger }]} numberOfLines={2}>
-            {errorMsg || (reconnecting ? '正在重新连接...' : '连接已断开')}
-          </Text>
-          {!connected && (
-            <TouchableOpacity
-              onPress={handleManualReconnect}
-              disabled={reconnecting}
-              style={[
-                styles.reconnectBtn,
-                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                reconnecting && styles.reconnectBtnDisabled,
-              ]}
-            >
-              <Ionicons name="refresh" size={13} color={palette.text} />
-              <Text style={[styles.reconnectBtnText, { color: palette.text }]}>
-                {reconnecting ? '重连中' : '重连'}
-              </Text>
-            </TouchableOpacity>
-          )}
-        </View>
+        <RackAlertBanner
+          variant="bar"
+          tone="danger"
+          code="LINK"
+          pulse
+          message={errorMsg || (reconnecting ? '正在重新连接...' : '连接已断开')}
+          actionLabel={!connected ? (reconnecting ? 'RETRYING' : 'RETRY') : undefined}
+          onAction={!connected ? handleManualReconnect : undefined}
+          actionDisabled={reconnecting}
+        />
       )}
 
       {agentFinishedBanner && (
-        <View
-          style={[
-            styles.idleAlertBanner,
-            { backgroundColor: `${palette.success}26`, borderBottomColor: `${palette.success}55` },
-          ]}
-        >
-          <View style={styles.idleAlertLeft}>
-            <Ionicons name="checkmark-circle" size={16} color={palette.success} />
-            <Text style={[styles.idleAlertText, { color: palette.success }]}>
-              Agent finished — waiting for input
-            </Text>
-          </View>
-          <TouchableOpacity
-            onPress={() => setAgentFinishedBanner(false)}
-            hitSlop={8}
-            style={styles.idleAlertDismiss}
-            accessibilityLabel="Dismiss notification"
-          >
-            <Ionicons name="close" size={15} color={palette.textMuted} />
-          </TouchableOpacity>
-        </View>
+        <RackAlertBanner
+          variant="bar"
+          tone="success"
+          code="DONE"
+          pulse
+          message="Agent finished — waiting for input"
+          onDismiss={() => setAgentFinishedBanner(false)}
+        />
       )}
 
       {scrollbackMode && (
-        <TouchableOpacity
+        <RackAlertBanner
+          variant="bar"
+          tone="accent"
+          code="LOG"
+          message="正在查看历史滚屏（点击切回实时画面）"
           onPress={toggleScrollback}
-          style={[styles.scrollbackBanner, { backgroundColor: `${palette.accent}33` }]}
-        >
-          <Text style={[styles.scrollbackText, { color: palette.accent }]}>
-            正在查看历史滚屏（点击切回实时画面）
-          </Text>
-        </TouchableOpacity>
+        />
       )}
 
       <Animated.View style={{ flex: 1, transform: [{ translateX: swipeTranslateX }] }}>
@@ -1082,17 +1063,40 @@ export function TerminalScreen({
                   position: 'absolute',
                   top: 12,
                   right: 12,
-                  paddingHorizontal: 10,
-                  paddingVertical: 5,
-                  borderRadius: 999,
-                  backgroundColor: palette.surface,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 3,
+                  backgroundColor: palette.recessed,
                   borderWidth: 1,
-                  borderColor: palette.accent,
+                  borderColor: `${palette.accent}88`,
                   elevation: 6,
                 }}
               >
-                <Text style={{ color: palette.accent, fontSize: 12, fontWeight: '700' }}>
-                  {zoomToastSize} pt
+                <Text
+                  style={{
+                    color: palette.textMuted,
+                    fontFamily: MONO_FONT,
+                    fontSize: 9,
+                    fontWeight: '700',
+                    letterSpacing: 0.8,
+                  }}
+                >
+                  FONT
+                </Text>
+                <View style={{ width: 1, height: 9, backgroundColor: palette.hairline }} />
+                <Text
+                  style={{
+                    color: palette.accent,
+                    fontFamily: MONO_FONT,
+                    fontSize: 11,
+                    fontWeight: '700',
+                    fontVariant: ['tabular-nums'],
+                  }}
+                >
+                  {zoomToastSize}PT
                 </Text>
               </View>
             )}
@@ -1311,29 +1315,12 @@ export function TerminalScreen({
       )}
 
       {imageToast && (
-        <View
-          style={[
-            styles.imageToastBanner,
-            imageToast.isError
-              ? { backgroundColor: `${palette.danger}22`, borderTopColor: `${palette.danger}55` }
-              : { backgroundColor: `${palette.success}22`, borderTopColor: `${palette.success}55` },
-          ]}
-        >
-          <Ionicons
-            name={imageToast.isError ? 'alert-circle' : 'checkmark-circle'}
-            size={14}
-            color={imageToast.isError ? palette.danger : palette.success}
-          />
-          <Text
-            style={[
-              styles.imageToastText,
-              { color: imageToast.isError ? palette.danger : palette.success },
-            ]}
-            numberOfLines={2}
-          >
-            {imageToast.text}
-          </Text>
-        </View>
+        <RackAlertBanner
+          variant="bar"
+          tone={imageToast.isError ? 'danger' : 'success'}
+          code="IMG"
+          message={imageToast.text}
+        />
       )}
 
       <ShortcutBar onSendKey={handleSendKey} onSendText={handleSendText} />
@@ -1480,17 +1467,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
-    height: 28,
-    borderRadius: 6,
+    minHeight: 34,
+    borderRadius: 4,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
-    paddingHorizontal: 8,
+    paddingHorizontal: 6,
+  },
+  toolBtnCompact: {
+    paddingHorizontal: 2,
+  },
+  toolBtnLandscape: {
+    minHeight: 28,
   },
   toolIconBtn: {
-    width: 30,
-    height: 28,
-    borderRadius: 6,
+    width: 34,
+    minHeight: 34,
+    borderRadius: 4,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -1507,15 +1500,16 @@ const styles = StyleSheet.create({
   },
   toolBtnText: {
     color: '#c9d1d9',
+    fontFamily: MONO_FONT,
     fontSize: 11,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   toolBtnTextActive: {
     color: '#79c0ff',
   },
   backBtn: {
-    width: 34,
-    height: 34,
+    width: 36,
+    height: 36,
     borderRadius: 8,
     alignItems: 'center',
     justifyContent: 'center',
@@ -1529,21 +1523,46 @@ const styles = StyleSheet.create({
   titleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
+    gap: 5,
+  },
+  statusSpacer: {
+    flex: 1,
   },
   dot: {
     width: 6,
     height: 6,
     borderRadius: 3,
   },
+  portBadge: {
+    minHeight: 20,
+    paddingHorizontal: 5,
+    borderRadius: 3,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  portCode: {
+    fontFamily: MONO_FONT,
+    fontSize: 10,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
   statusPill: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    minHeight: 20,
+    gap: 5,
     paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 999,
+    borderRadius: 3,
     borderWidth: 1,
+  },
+  statusLedBar: {
+    width: 3,
+    height: 8,
+  },
+  statusDivider: {
+    width: 1,
+    height: 9,
   },
   pillLive: {
     backgroundColor: '#05966926',
@@ -1558,9 +1577,9 @@ const styles = StyleSheet.create({
     borderColor: '#f8514955',
   },
   statusPillText: {
-    fontSize: 9,
+    fontFamily: MONO_FONT,
+    fontSize: 10,
     fontWeight: '700',
-    letterSpacing: 0.5,
   },
   pillTextLive: {
     color: '#34d399',
@@ -1582,7 +1601,7 @@ const styles = StyleSheet.create({
   },
   title: {
     color: '#e6edf3',
-    fontSize: 14,
+    fontSize: 15,
     fontWeight: '600',
     flexShrink: 1,
   },
@@ -1590,12 +1609,12 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    marginTop: 2,
+    marginTop: 4,
   },
   routeBadge: {
-    paddingHorizontal: 5,
+    paddingHorizontal: 4,
     paddingVertical: 1,
-    borderRadius: 999,
+    borderRadius: 2,
     borderWidth: 1,
   },
   routeBadgeLan: {
@@ -1607,9 +1626,10 @@ const styles = StyleSheet.create({
     borderColor: '#58a6ff55',
   },
   routeBadgeText: {
-    fontSize: 9,
+    fontFamily: MONO_FONT,
+    fontSize: 8,
     fontWeight: '700',
-    letterSpacing: 0.4,
+    letterSpacing: 0.6,
   },
   routeBadgeTextLan: {
     color: '#34d399',
@@ -1619,18 +1639,22 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     color: '#8b949e',
+    fontSize: 12,
+    flex: 1,
+  },
+  dimensions: {
     fontSize: 11,
-    flexShrink: 1,
+    fontFamily: MONO_FONT,
   },
   controls: {
     flexDirection: 'row',
     gap: 4,
   },
   ctrlBtn: {
-    height: 30,
-    minWidth: 28,
-    paddingHorizontal: 5,
-    borderRadius: 6,
+    minHeight: 36,
+    minWidth: 36,
+    borderRadius: 4,
+    borderWidth: 1,
     backgroundColor: '#21262d',
     alignItems: 'center',
     justifyContent: 'center',

@@ -3,7 +3,14 @@ import { BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetchServerTheme, resolveBestEndpoint } from './src/lib/api';
-import { AppThemeContext, DEFAULT_PALETTE, deriveAppPalette } from './src/lib/appTheme';
+import { AppThemeContext, getPresetPalette } from './src/lib/appTheme';
+import {
+  formatTranslation,
+  I18nContext,
+  resolveLanguage,
+  setGlobalResolvedLanguage,
+  type TranslationKey,
+} from './src/lib/i18n';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
   loadKeepAwake,
@@ -24,12 +31,14 @@ import {
   subscribeNotificationTap,
 } from './src/lib/notifications';
 import {
-  loadAppThemeSync,
+  loadAppLanguage,
+  loadAppThemePreset,
   loadCachedKittyColors,
   loadHomeLayout,
   loadServerProfiles,
   loadSessionDisplayMode,
-  saveAppThemeSync,
+  saveAppLanguage,
+  saveAppThemePreset,
   saveCachedKittyColors,
   saveHomeLayout,
   saveServerProfiles,
@@ -39,6 +48,8 @@ import { SessionsScreen } from './src/screens/SessionsScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
 import type {
+  AppLanguage,
+  AppThemePreset,
   HomeLayoutMode,
   RouteType,
   SelectedWindow,
@@ -58,7 +69,8 @@ export default function App() {
   const [activeLatencyMs, setActiveLatencyMs] = useState<number | null>(null);
   const [homeLayout, setHomeLayout] = useState<HomeLayoutMode>('tabs');
   const [displayMode, setDisplayMode] = useState<SessionDisplayMode>('list');
-  const [appThemeSync, setAppThemeSync] = useState<boolean>(true);
+  const [appThemePreset, setAppThemePreset] = useState<AppThemePreset>('rack-cyan');
+  const [appLanguage, setAppLanguage] = useState<AppLanguage>('auto');
   const [terminalTheme, setTerminalTheme] = useState<TerminalThemeId>('kitty-sync');
   const [terminalFontSize, setTerminalFontSize] = useState<number>(DEFAULT_TERMINAL_FONT_SIZE);
   const [keepAwake, setKeepAwake] = useState<boolean>(false);
@@ -67,6 +79,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
+  const [selectedOsWindowKey, setSelectedOsWindowKey] = useState<string | null>(null);
   const lastBackPressRef = useRef<number>(0);
   const resolveSeqRef = useRef(0);
   const lastColorsJsonRef = useRef<string>('');
@@ -99,6 +112,18 @@ export default function App() {
     []
   );
 
+  const resolvedLanguage = useMemo(() => resolveLanguage(appLanguage), [appLanguage]);
+
+  useEffect(() => {
+    setGlobalResolvedLanguage(resolvedLanguage);
+  }, [resolvedLanguage]);
+
+  const t = useCallback(
+    (key: TranslationKey, params?: Record<string, string | number>) =>
+      formatTranslation(resolvedLanguage, key, params),
+    [resolvedLanguage]
+  );
+
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -111,11 +136,11 @@ export default function App() {
         return false;
       }
       lastBackPressRef.current = now;
-      ToastAndroid.show('再按一次退出 Kitty Mobile', ToastAndroid.SHORT);
+      ToastAndroid.show(t('common.exitToast'), ToastAndroid.SHORT);
       return true;
     });
     return () => sub.remove();
-  }, [route]);
+  }, [route, t]);
 
   useEffect(() => {
     initNotifications();
@@ -131,7 +156,8 @@ export default function App() {
       loadServerProfiles(),
       loadHomeLayout(),
       loadSessionDisplayMode(),
-      loadAppThemeSync(),
+      loadAppThemePreset(),
+      loadAppLanguage(),
       loadTerminalTheme(),
       loadTerminalFontSize(),
       loadKeepAwake(),
@@ -143,7 +169,8 @@ export default function App() {
           { profiles: savedProfiles, activeId },
           savedLayout,
           savedDisplay,
-          savedThemeSync,
+          savedThemePreset,
+          savedLanguage,
           savedTerminalTheme,
           savedFontSize,
           savedKeepAwake,
@@ -155,7 +182,9 @@ export default function App() {
           setActiveProfileId(activeId);
           setHomeLayout(savedLayout);
           setDisplayMode(savedDisplay);
-          setAppThemeSync(savedThemeSync);
+          setAppThemePreset(savedThemePreset);
+          setAppLanguage(savedLanguage);
+          setGlobalResolvedLanguage(resolveLanguage(savedLanguage));
           setTerminalTheme(savedTerminalTheme);
           setTerminalFontSize(savedFontSize);
           setKeepAwake(savedKeepAwake);
@@ -205,10 +234,13 @@ export default function App() {
       const nextActive =
         nextProfiles.find((p) => p.id === resolvedActiveId) ?? nextProfiles[0] ?? null;
       setProfiles(nextProfiles);
+      if (resolvedActiveId !== activeProfileId) {
+        setSelectedOsWindowKey(null);
+      }
       setActiveProfileId(resolvedActiveId);
       await resolveForProfile(nextActive);
     },
-    [resolveForProfile]
+    [activeProfileId, resolveForProfile]
   );
 
   const handleSwitchProfile = useCallback(
@@ -216,10 +248,13 @@ export default function App() {
       const target = profiles.find((p) => p.id === profileId);
       if (!target) return;
       await saveServerProfiles(profiles, profileId);
+      if (profileId !== activeProfileId) {
+        setSelectedOsWindowKey(null);
+      }
       setActiveProfileId(profileId);
       await resolveForProfile(target);
     },
-    [profiles, resolveForProfile]
+    [activeProfileId, profiles, resolveForProfile]
   );
 
   const handleChangeHomeLayout = useCallback((mode: HomeLayoutMode) => {
@@ -232,9 +267,15 @@ export default function App() {
     void saveSessionDisplayMode(mode).catch(() => {});
   }, []);
 
-  const handleToggleAppThemeSync = useCallback((enabled: boolean) => {
-    setAppThemeSync(enabled);
-    void saveAppThemeSync(enabled).catch(() => {});
+  const handleChangeAppThemePreset = useCallback((preset: AppThemePreset) => {
+    setAppThemePreset(preset);
+    void saveAppThemePreset(preset).catch(() => {});
+  }, []);
+
+  const handleChangeAppLanguage = useCallback((lang: AppLanguage) => {
+    setAppLanguage(lang);
+    setGlobalResolvedLanguage(resolveLanguage(lang));
+    void saveAppLanguage(lang).catch(() => {});
   }, []);
 
   const handleChangeTerminalTheme = useCallback((next: TerminalThemeId) => {
@@ -287,9 +328,16 @@ export default function App() {
     };
   }, [config, handleKittyColorsUpdate]);
 
-  const palette = useMemo(
-    () => (appThemeSync ? deriveAppPalette(kittyColors) : DEFAULT_PALETTE),
-    [appThemeSync, kittyColors]
+  const palette = useMemo(() => getPresetPalette(appThemePreset), [appThemePreset]);
+
+  const i18nValue = useMemo(
+    () => ({
+      language: appLanguage,
+      resolvedLanguage,
+      setLanguage: handleChangeAppLanguage,
+      t,
+    }),
+    [appLanguage, resolvedLanguage, handleChangeAppLanguage, t]
   );
 
   if (!loaded) {
@@ -297,6 +345,7 @@ export default function App() {
   }
 
   return (
+    <I18nContext.Provider value={i18nValue}>
     <AppThemeContext.Provider value={palette}>
       <SafeAreaProvider>
         <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>
@@ -310,8 +359,8 @@ export default function App() {
               onChangeHomeLayout={handleChangeHomeLayout}
               displayMode={displayMode}
               onChangeDisplayMode={handleChangeDisplayMode}
-              appThemeSync={appThemeSync}
-              onToggleAppThemeSync={handleToggleAppThemeSync}
+              appThemePreset={appThemePreset}
+              onChangeAppThemePreset={handleChangeAppThemePreset}
               terminalTheme={terminalTheme}
               onChangeTerminalTheme={handleChangeTerminalTheme}
               terminalFontSize={terminalFontSize}
@@ -354,6 +403,8 @@ export default function App() {
               homeLayout={homeLayout}
               displayMode={displayMode}
               onChangeDisplayMode={handleChangeDisplayMode}
+              selectedOsWindowKey={selectedOsWindowKey}
+              onSelectOsWindowKey={setSelectedOsWindowKey}
               notificationsEnabled={notificationsEnabled}
               onSelectWindow={(win) => {
                 setSelected(win);
@@ -365,6 +416,7 @@ export default function App() {
         </SafeAreaView>
       </SafeAreaProvider>
     </AppThemeContext.Provider>
+    </I18nContext.Provider>
   );
 }
 

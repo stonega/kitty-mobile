@@ -7,6 +7,7 @@ import {
   Platform,
   ScrollView,
   StyleSheet,
+  Switch,
   Text,
   TextInput,
   TouchableOpacity,
@@ -23,8 +24,15 @@ import {
   isLanUrl,
   resolveBestEndpoint,
 } from '../lib/api';
-import { deriveAppPalette, useAppTheme } from '../lib/appTheme';
+import {
+  APP_THEME_PRESETS,
+  MONO_FONT,
+  useAppTheme,
+} from '../lib/appTheme';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { useI18n } from '../lib/i18n';
+import { StatusLed } from '../components/StatusLed';
+import { SegmentedMeter } from '../components/PortMatrixStrip';
 import {
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
@@ -33,6 +41,7 @@ import {
   type TerminalThemeId,
 } from '../lib/promptStore';
 import type {
+  AppThemePreset,
   HomeLayoutMode,
   ServerConfig,
   ServerMetrics,
@@ -49,8 +58,8 @@ interface SettingsScreenProps {
   onChangeHomeLayout: (mode: HomeLayoutMode) => void;
   displayMode: SessionDisplayMode;
   onChangeDisplayMode: (mode: SessionDisplayMode) => void;
-  appThemeSync: boolean;
-  onToggleAppThemeSync: (enabled: boolean) => void;
+  appThemePreset: AppThemePreset;
+  onChangeAppThemePreset: (preset: AppThemePreset) => void;
   terminalTheme: TerminalThemeId;
   onChangeTerminalTheme: (theme: TerminalThemeId) => void;
   terminalFontSize: number;
@@ -114,8 +123,8 @@ export function SettingsScreen({
   onChangeHomeLayout,
   displayMode,
   onChangeDisplayMode,
-  appThemeSync,
-  onToggleAppThemeSync,
+  appThemePreset,
+  onChangeAppThemePreset,
   terminalTheme,
   onChangeTerminalTheme,
   terminalFontSize,
@@ -128,7 +137,7 @@ export function SettingsScreen({
   onBack,
 }: SettingsScreenProps) {
   const palette = useAppTheme();
-  const previewPalette = React.useMemo(() => deriveAppPalette(kittyColors), [kittyColors]);
+  const { t } = useI18n();
   const initialActive =
     profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
   const initialUrls = extractProfileUrls(initialActive);
@@ -443,7 +452,7 @@ export function SettingsScreen({
         <TouchableOpacity onPress={onBack} style={styles.backBtn}>
           <Ionicons name="chevron-back" size={22} color={palette.text} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: palette.text }]}>服务器连接</Text>
+        <Text style={[styles.headerTitle, { color: palette.text }]}>{t('settings.title')}</Text>
         <View style={{ width: 34 }} />
       </View>
 
@@ -458,13 +467,13 @@ export function SettingsScreen({
             ]}
           >
             <Ionicons name="add-circle-outline" size={20} color={palette.accent} />
-            <Text style={[styles.qrBtnText, { color: palette.accent }]}>添加服务器连接</Text>
+            <Text style={[styles.qrBtnText, { color: palette.accent }]}>{t('settings.addConnection')}</Text>
           </TouchableOpacity>
         ) : (
           <View style={styles.profilesSection}>
             <View style={styles.sectionHeaderRow}>
               <Text style={[styles.sectionTitle, { color: palette.textMuted }]}>
-                已保存的服务器 ({profiles.length})
+                {t('settings.savedServers', { count: profiles.length })}
               </Text>
               <TouchableOpacity
                 onPress={startNewProfile}
@@ -474,14 +483,14 @@ export function SettingsScreen({
                 ]}
               >
                 <Ionicons name="add" size={16} color={palette.accent} />
-                <Text style={[styles.addProfileBtnText, { color: palette.accent }]}>新增</Text>
+                <Text style={[styles.addProfileBtnText, { color: palette.accent }]}>{t('common.add')}</Text>
               </TouchableOpacity>
             </View>
 
             <View style={styles.profilesList}>
               {profiles.map((profile) => {
                 const isActive = profile.id === activeProfileId;
-                const isEditing = profile.id === editingId;
+                const isEditing = editorOpen && profile.id === editingId;
                 return (
                   <View
                     key={profile.id}
@@ -497,10 +506,9 @@ export function SettingsScreen({
                       onPress={() => handleSelectProfile(profile)}
                       activeOpacity={0.75}
                     >
-                      <Ionicons
-                        name={isActive ? 'checkmark-circle' : 'ellipse-outline'}
-                        size={20}
-                        color={isActive ? palette.success : palette.textMuted}
+                      <StatusLed
+                        tone={isActive ? 'success' : 'idle'}
+                        size={8}
                       />
                       <View style={styles.profileInfo}>
                         <View style={styles.profileNameRow}>
@@ -508,14 +516,19 @@ export function SettingsScreen({
                             {profile.name}
                           </Text>
                           {isActive && (
-                            <Text
+                            <View
                               style={[
-                                styles.activePill,
-                                { color: palette.success, backgroundColor: `${palette.success}22` },
+                                styles.activePillBox,
+                                {
+                                  backgroundColor: palette.recessed,
+                                  borderColor: `${palette.success}66`,
+                                },
                               ]}
                             >
-                              当前
-                            </Text>
+                              <Text style={[styles.activePill, { color: palette.success }]}>
+                                ACTIVE
+                              </Text>
+                            </View>
                           )}
                         </View>
                         <Text style={[styles.profileUrl, { color: palette.textMuted }]} numberOfLines={1}>
@@ -523,7 +536,7 @@ export function SettingsScreen({
                         </Text>
                         {Boolean(profile.localUrl && profile.localUrl !== (profile.remoteUrl || profile.url)) && (
                           <Text style={[styles.profileLocalUrl, { color: palette.success }]} numberOfLines={1}>
-                            LAN: {profile.localUrl}
+                            LAN · {profile.localUrl}
                           </Text>
                         )}
                       </View>
@@ -532,21 +545,33 @@ export function SettingsScreen({
                     <View style={styles.profileActions}>
                       <TouchableOpacity
                         onPress={() => startEditProfile(profile)}
-                        style={[styles.profileActionBtn, { backgroundColor: palette.surfaceElevated }]}
+                        style={[
+                          styles.profileActionBtn,
+                          {
+                            backgroundColor: palette.surfaceElevated,
+                            borderColor: isEditing ? palette.accent : palette.border,
+                          },
+                        ]}
                         accessibilityLabel={`Edit ${profile.name}`}
                       >
                         <Ionicons
                           name="create-outline"
-                          size={18}
+                          size={16}
                           color={isEditing ? palette.accent : palette.textMuted}
                         />
                       </TouchableOpacity>
                       <TouchableOpacity
                         onPress={() => handleDeleteProfile(profile)}
-                        style={[styles.profileActionBtn, { backgroundColor: palette.surfaceElevated }]}
+                        style={[
+                          styles.profileActionBtn,
+                          {
+                            backgroundColor: palette.surfaceElevated,
+                            borderColor: palette.border,
+                          },
+                        ]}
                         accessibilityLabel={`Delete ${profile.name}`}
                       >
-                        <Ionicons name="trash-outline" size={18} color={palette.danger} />
+                        <Ionicons name="trash-outline" size={16} color={palette.danger} />
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -556,105 +581,89 @@ export function SettingsScreen({
           </View>
         )}
 
-        <View
-          style={[
-            styles.layoutCard,
-            { backgroundColor: palette.surface, borderColor: palette.border },
-          ]}
-        >
-          <View style={styles.diagTitleRow}>
+        <View style={[styles.preferences, { borderTopColor: palette.border }]}>
+          <View style={styles.appearanceTitle}>
             <Ionicons name="layers-outline" size={16} color={palette.accent} />
-            <Text style={[styles.diagTitle, { color: palette.text }]}>外观与首页布局</Text>
-            <Text style={[styles.diagSubtitle, { color: palette.textMuted }]}>· Home Layout</Text>
+            <Text style={[styles.diagTitle, { color: palette.text }]}>{t('settings.appearanceTitle')}</Text>
           </View>
 
           <View style={styles.prefGroup}>
-            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>App 主题色跟随 Kitty</Text>
-            <View style={styles.segmentedRow}>
-              <TouchableOpacity
-                onPress={() => {
-                  if (Platform.OS !== 'web') {
-                    Haptics.selectionAsync().catch(() => {});
-                  }
-                  onToggleAppThemeSync(true);
-                }}
-                style={[
-                  styles.segmentedBtn,
-                  { backgroundColor: palette.bg, borderColor: palette.border },
-                  appThemeSync && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-                ]}
-              >
-                <Ionicons
-                  name="color-palette-outline"
-                  size={15}
-                  color={appThemeSync ? palette.accent : palette.textMuted}
-                />
-                <Text
-                  style={[
-                    styles.segmentedText,
-                    { color: appThemeSync ? palette.accent : palette.textMuted },
-                  ]}
-                >
-                  开启 (默认)
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => {
-                  if (Platform.OS !== 'web') {
-                    Haptics.selectionAsync().catch(() => {});
-                  }
-                  onToggleAppThemeSync(false);
-                }}
-                style={[
-                  styles.segmentedBtn,
-                  { backgroundColor: palette.bg, borderColor: palette.border },
-                  !appThemeSync && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-                ]}
-              >
-                <Ionicons
-                  name="moon-outline"
-                  size={15}
-                  color={!appThemeSync ? palette.accent : palette.textMuted}
-                />
-                <Text
-                  style={[
-                    styles.segmentedText,
-                    { color: !appThemeSync ? palette.accent : palette.textMuted },
-                  ]}
-                >
-                  关闭
-                </Text>
-              </TouchableOpacity>
-            </View>
-            <View style={styles.swatchRow}>
-              <View style={styles.swatchDots}>
-                {[
-                  { key: 'bg', color: previewPalette.bg },
-                  { key: 'surface', color: previewPalette.surface },
-                  { key: 'accent', color: previewPalette.accent },
-                  { key: 'success', color: previewPalette.success },
-                  { key: 'warning', color: previewPalette.warning },
-                  { key: 'danger', color: previewPalette.danger },
-                ].map((s) => (
-                  <View
-                    key={s.key}
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>
+              {t('settings.rackThemeLabel')}
+            </Text>
+            <View style={styles.rackThemeGrid}>
+              {APP_THEME_PRESETS.map((preset) => {
+                const isSelected = appThemePreset === preset.id;
+                return (
+                  <TouchableOpacity
+                    key={preset.id}
+                    accessibilityRole="radio"
+                    aria-checked={isSelected}
+                    accessibilityLabel={t(preset.labelKey)}
+                    activeOpacity={0.78}
+                    onPress={() => {
+                      if (Platform.OS !== 'web') {
+                        Haptics.selectionAsync().catch(() => {});
+                      }
+                      onChangeAppThemePreset(preset.id);
+                    }}
                     style={[
-                      styles.swatchDot,
-                      { backgroundColor: s.color, borderColor: palette.border },
+                      styles.rackThemeCard,
+                      {
+                        backgroundColor: preset.palette.surface,
+                        borderColor: isSelected ? preset.palette.accent : preset.palette.border,
+                      },
                     ]}
-                  />
-                ))}
-              </View>
-              <Text style={[styles.swatchHint, { color: palette.textMuted }]} numberOfLines={1}>
-                {kittyColors
-                  ? `${previewPalette.isDark ? 'Dark' : 'Light'} · ${previewPalette.bg} / ${previewPalette.accent}`
-                  : '等待同步桌面 Kitty 配色'}
-              </Text>
+                  >
+                    <View style={styles.rackThemeTop}>
+                      <Text
+                        style={[
+                          styles.rackThemeCode,
+                          { color: isSelected ? preset.palette.accent : preset.palette.textMuted },
+                        ]}
+                      >
+                        {preset.code}
+                      </Text>
+                      {isSelected ? (
+                        <Ionicons name="checkmark-circle" size={16} color={preset.palette.accent} />
+                      ) : (
+                        <View style={[styles.rackIndicator, { backgroundColor: preset.palette.ledOff }]} />
+                      )}
+                    </View>
+                    <Text style={[styles.rackThemeName, { color: preset.palette.text }]}>
+                      {t(preset.labelKey)}
+                    </Text>
+                    <Text
+                      style={[styles.rackThemeDesc, { color: preset.palette.textMuted }]}
+                    >
+                      {t(preset.descKey)}
+                    </Text>
+                    <View style={styles.rackSwatchStrip}>
+                      {[
+                        preset.palette.bg,
+                        preset.palette.surfaceElevated,
+                        preset.palette.accent,
+                        preset.palette.success,
+                        preset.palette.warning,
+                        preset.palette.danger,
+                      ].map((hex, i) => (
+                        <View
+                          key={`${preset.id}-${i}`}
+                          style={[
+                            styles.rackSwatchBar,
+                            { backgroundColor: hex, borderColor: preset.palette.border },
+                          ]}
+                        />
+                      ))}
+                    </View>
+                  </TouchableOpacity>
+                );
+              })}
             </View>
           </View>
 
           <View style={styles.prefGroup}>
-            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>终端显示主题</Text>
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>{t('settings.terminalThemeLabel')}</Text>
             <View style={styles.themeGrid}>
               {TERMINAL_THEMES.map((item) => {
                 const active = terminalTheme === item.id;
@@ -673,13 +682,15 @@ export function SettingsScreen({
                     }}
                     style={[
                       styles.themeChip,
-                      { backgroundColor: palette.bg, borderColor: palette.border },
+                      { backgroundColor: palette.surface, borderColor: palette.border },
                       active && {
                         backgroundColor: `${palette.accent}22`,
                         borderColor: palette.accent,
                       },
                     ]}
                     accessibilityLabel={`Select terminal theme ${item.label}`}
+                    accessibilityRole="radio"
+                    aria-checked={active}
                   >
                     <View
                       style={[
@@ -692,7 +703,6 @@ export function SettingsScreen({
                         styles.themeChipText,
                         { color: active ? palette.accent : palette.textMuted },
                       ]}
-                      numberOfLines={1}
                     >
                       {item.label}
                     </Text>
@@ -705,10 +715,10 @@ export function SettingsScreen({
           <View style={styles.prefGroup}>
             <View style={styles.prefLabelRow}>
               <Text style={[styles.prefLabel, { color: palette.textMuted }]}>
-                终端默认字号 · {terminalFontSize} pt
+                {t('settings.fontSizeLabel', { size: terminalFontSize })}
               </Text>
               <Text style={[styles.prefLabelHint, { color: palette.textMuted }]}>
-                终端页支持双指缩放
+                {t('settings.pinchHint')}
               </Text>
             </View>
             <View style={styles.fontSizeRow}>
@@ -781,134 +791,30 @@ export function SettingsScreen({
             </View>
           </View>
 
-          <View style={styles.prefGroup}>
-            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>终端屏幕常亮 (Keep Awake)</Text>
-            <View style={styles.segmentedRow}>
-              <TouchableOpacity
-                onPress={() => {
-                  if (Platform.OS !== 'web') {
-                    Haptics.selectionAsync().catch(() => {});
-                  }
-                  onToggleKeepAwake(true);
-                }}
-                style={[
-                  styles.segmentedBtn,
-                  { backgroundColor: palette.bg, borderColor: palette.border },
-                  keepAwake && { backgroundColor: `${palette.warning}22`, borderColor: palette.warning },
-                ]}
-              >
-                <Ionicons
-                  name="bulb"
-                  size={15}
-                  color={keepAwake ? palette.warning : palette.textMuted}
+          <View style={[styles.toggleGroup, { borderColor: palette.border }]}>
+            {([
+              { label: t('settings.keepAwakeLabel'), icon: 'bulb-outline', value: keepAwake, onChange: onToggleKeepAwake, color: palette.warning },
+              { label: t('settings.notificationsLabel'), icon: 'notifications-outline', value: notificationsEnabled, onChange: onToggleNotifications, color: palette.accent },
+            ] as const).map(({ label, icon, value, onChange, color }) => (
+              <View key={icon} style={styles.toggleRow}>
+                <Ionicons name={icon} size={17} color={value ? color : palette.textMuted} />
+                <Text style={[styles.toggleLabel, { color: palette.text }]}>{label}</Text>
+                <Switch
+                  accessibilityLabel={label}
+                  value={value}
+                  onValueChange={(enabled) => {
+                    if (Platform.OS !== 'web') Haptics.selectionAsync().catch(() => {});
+                    onChange(enabled);
+                  }}
+                  trackColor={{ false: palette.border, true: color }}
+                  ios_backgroundColor={palette.border}
                 />
-                <Text
-                  style={[
-                    styles.segmentedText,
-                    { color: keepAwake ? palette.warning : palette.textMuted },
-                  ]}
-                >
-                  开启
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => {
-                  if (Platform.OS !== 'web') {
-                    Haptics.selectionAsync().catch(() => {});
-                  }
-                  onToggleKeepAwake(false);
-                }}
-                style={[
-                  styles.segmentedBtn,
-                  { backgroundColor: palette.bg, borderColor: palette.border },
-                  !keepAwake && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-                ]}
-              >
-                <Ionicons
-                  name="bulb-outline"
-                  size={15}
-                  color={!keepAwake ? palette.accent : palette.textMuted}
-                />
-                <Text
-                  style={[
-                    styles.segmentedText,
-                    { color: !keepAwake ? palette.accent : palette.textMuted },
-                  ]}
-                >
-                  关闭 (默认)
-                </Text>
-              </TouchableOpacity>
-            </View>
+              </View>
+            ))}
           </View>
 
           <View style={styles.prefGroup}>
-            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>AI 任务完成 / 审批系统通知</Text>
-            <View style={styles.segmentedRow}>
-              <TouchableOpacity
-                onPress={() => {
-                  if (Platform.OS !== 'web') {
-                    Haptics.selectionAsync().catch(() => {});
-                  }
-                  onToggleNotifications(true);
-                }}
-                style={[
-                  styles.segmentedBtn,
-                  { backgroundColor: palette.bg, borderColor: palette.border },
-                  notificationsEnabled && {
-                    backgroundColor: `${palette.accent}22`,
-                    borderColor: palette.accent,
-                  },
-                ]}
-              >
-                <Ionicons
-                  name="notifications-outline"
-                  size={15}
-                  color={notificationsEnabled ? palette.accent : palette.textMuted}
-                />
-                <Text
-                  style={[
-                    styles.segmentedText,
-                    { color: notificationsEnabled ? palette.accent : palette.textMuted },
-                  ]}
-                >
-                  开启 (默认)
-                </Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={() => {
-                  if (Platform.OS !== 'web') {
-                    Haptics.selectionAsync().catch(() => {});
-                  }
-                  onToggleNotifications(false);
-                }}
-                style={[
-                  styles.segmentedBtn,
-                  { backgroundColor: palette.bg, borderColor: palette.border },
-                  !notificationsEnabled && {
-                    backgroundColor: `${palette.accent}22`,
-                    borderColor: palette.accent,
-                  },
-                ]}
-              >
-                <Ionicons
-                  name="notifications-off-outline"
-                  size={15}
-                  color={!notificationsEnabled ? palette.accent : palette.textMuted}
-                />
-                <Text
-                  style={[
-                    styles.segmentedText,
-                    { color: !notificationsEnabled ? palette.accent : palette.textMuted },
-                  ]}
-                >
-                  关闭
-                </Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          <View style={styles.prefGroup}>
-            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>Home Layout</Text>
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>{t('settings.homeLayoutLabel')}</Text>
             <View style={styles.segmentedRow}>
               <TouchableOpacity
                 onPress={() => {
@@ -934,7 +840,7 @@ export function SettingsScreen({
                     { color: homeLayout === 'tabs' ? palette.accent : palette.textMuted },
                   ]}
                 >
-                  窗口标签页 (默认)
+                  {t('settings.layoutTabs')}
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -961,14 +867,14 @@ export function SettingsScreen({
                     { color: homeLayout === 'classic' ? palette.accent : palette.textMuted },
                   ]}
                 >
-                  经典分组列表
+                  {t('settings.layoutClassic')}
                 </Text>
               </TouchableOpacity>
             </View>
           </View>
 
           <View style={styles.prefGroup}>
-            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>Kitty Tab 显示样式</Text>
+            <Text style={[styles.prefLabel, { color: palette.textMuted }]}>{t('settings.displayModeLabel')}</Text>
             <View style={styles.segmentedRow}>
               <TouchableOpacity
                 onPress={() => {
@@ -994,7 +900,7 @@ export function SettingsScreen({
                     { color: displayMode === 'list' ? palette.accent : palette.textMuted },
                   ]}
                 >
-                  列表 (List)
+                  {t('settings.displayList')}
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -1021,7 +927,7 @@ export function SettingsScreen({
                     { color: displayMode === 'grid' ? palette.accent : palette.textMuted },
                   ]}
                 >
-                  网格 (Grid)
+                  {t('settings.displayGrid')}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1097,20 +1003,30 @@ export function SettingsScreen({
                 <View
                   style={[
                     styles.diagStat,
-                    { backgroundColor: palette.bg, borderColor: palette.border },
+                    {
+                      backgroundColor: palette.recessed,
+                      borderColor: palette.border,
+                      borderTopColor: palette.bezelDark,
+                    },
                   ]}
                 >
-                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>Active WS</Text>
+                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>ACTIVE WS</Text>
                   <Text style={[styles.diagStatValue, { color: palette.text }]}>{metrics.active_ws_clients}</Text>
+                  <SegmentedMeter value={metrics.active_ws_clients} max={8} segments={8} tone="success" />
                 </View>
                 <View
                   style={[
                     styles.diagStat,
-                    { backgroundColor: palette.bg, borderColor: palette.border },
+                    {
+                      backgroundColor: palette.recessed,
+                      borderColor: palette.border,
+                      borderTopColor: palette.bezelDark,
+                    },
                   ]}
                 >
-                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>Kitty Sockets</Text>
+                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>KITTY SOCKETS</Text>
                   <Text style={[styles.diagStatValue, { color: palette.text }]}>{metrics.discovered_sockets}</Text>
+                  <SegmentedMeter value={metrics.discovered_sockets} max={8} segments={8} tone="accent" />
                 </View>
               </View>
             ) : metricsLoading ? (
@@ -1535,12 +1451,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   headerTitle: {
+    flexShrink: 1,
+    textAlign: 'center',
     color: '#e6edf3',
     fontSize: 17,
     fontWeight: '700',
   },
   content: {
-    padding: 16,
+    padding: 14,
     gap: 18,
     paddingBottom: 32,
   },
@@ -1553,6 +1471,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
   },
   sectionTitle: {
+    flexShrink: 1,
     color: '#8b949e',
     fontSize: 12,
     fontWeight: '700',
@@ -1565,15 +1484,16 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 8,
+    borderRadius: 4,
     backgroundColor: '#1f6feb22',
     borderWidth: 1,
     borderColor: '#388bfd55',
   },
   addProfileBtnText: {
     color: '#79c0ff',
-    fontSize: 12,
-    fontWeight: '600',
+    fontFamily: MONO_FONT,
+    fontSize: 11,
+    fontWeight: '700',
   },
   profilesList: {
     gap: 8,
@@ -1583,7 +1503,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     padding: 12,
-    borderRadius: 12,
+    borderRadius: 6,
     backgroundColor: '#161b22',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -1616,56 +1536,133 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     flexShrink: 1,
   },
+  activePillBox: {
+    paddingHorizontal: 5,
+    paddingVertical: 1.5,
+    borderRadius: 3,
+    borderWidth: 1,
+  },
   activePill: {
     color: '#34d399',
+    fontFamily: MONO_FONT,
     fontSize: 10,
     fontWeight: '700',
-    paddingHorizontal: 6,
-    paddingVertical: 1,
-    borderRadius: 4,
-    backgroundColor: '#05966922',
-    overflow: 'hidden',
+    letterSpacing: 0.7,
   },
   profileUrl: {
     color: '#8b949e',
-    fontSize: 12,
+    fontFamily: MONO_FONT,
+    fontSize: 11,
   },
   profileLocalUrl: {
     color: '#34d399',
-    fontSize: 11,
+    fontFamily: MONO_FONT,
+    fontSize: 10,
   },
   profileActions: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
+    gap: 6,
   },
   profileActionBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
+    width: 36,
+    height: 36,
+    borderRadius: 4,
+    borderWidth: 1,
     backgroundColor: '#21262d',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  layoutCard: {
-    gap: 12,
-    padding: 14,
-    borderRadius: 12,
-    backgroundColor: '#161b22',
+  preferences: {
+    gap: 16,
+    paddingTop: 16,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  appearanceTitle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  rackThemeGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+  },
+  rackThemeCard: {
+    flexBasis: '48%',
+    flexGrow: 1,
+    borderRadius: 5,
     borderWidth: 1,
-    borderColor: '#30363d',
+    padding: 10,
+    gap: 4,
+  },
+  rackThemeTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 2,
+    minHeight: 16,
+  },
+  rackIndicator: {
+    width: 7,
+    height: 7,
+    marginHorizontal: 4,
+    borderRadius: 4,
+  },
+  rackThemeCode: {
+    fontFamily: MONO_FONT,
+    fontSize: 10,
+    fontWeight: '700',
+    letterSpacing: 1.0,
+  },
+  rackThemeName: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  rackThemeDesc: {
+    fontSize: 12,
+    lineHeight: 17,
+    flexGrow: 1,
+  },
+  rackSwatchStrip: {
+    flexDirection: 'row',
+    gap: 3,
+    marginTop: 4,
+  },
+  rackSwatchBar: {
+    flex: 1,
+    height: 7,
+    borderRadius: 1.5,
+    borderWidth: 0.5,
   },
   prefGroup: {
     gap: 7,
   },
   prefLabel: {
     color: '#8b949e',
+    fontFamily: MONO_FONT,
     fontSize: 12,
-    fontWeight: '600',
+    fontWeight: '700',
   },
   segmentedRow: {
     flexDirection: 'row',
     gap: 8,
+  },
+  toggleGroup: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    paddingVertical: 4,
+  },
+  toggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 48,
+    gap: 10,
+  },
+  toggleLabel: {
+    flex: 1,
+    fontWeight: '600',
+    fontSize: 13,
   },
   segmentedBtn: {
     flex: 1,
@@ -1673,9 +1670,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    paddingVertical: 10,
+    paddingVertical: 9,
     paddingHorizontal: 8,
-    borderRadius: 9,
+    borderRadius: 4,
     backgroundColor: '#0d1117',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -1685,9 +1682,12 @@ const styles = StyleSheet.create({
     borderColor: '#388bfd',
   },
   segmentedText: {
+    flexShrink: 1,
+    textAlign: 'center',
     color: '#8b949e',
-    fontSize: 12,
-    fontWeight: '600',
+    fontFamily: MONO_FONT,
+    fontSize: 11,
+    fontWeight: '700',
   },
   segmentedTextActive: {
     color: '#79c0ff',
@@ -1719,7 +1719,7 @@ const styles = StyleSheet.create({
   diagCard: {
     gap: 12,
     padding: 14,
-    borderRadius: 12,
+    borderRadius: 6,
     backgroundColor: '#161b22',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -1777,11 +1777,11 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     paddingHorizontal: 10,
     paddingVertical: 9,
-    borderRadius: 8,
+    borderRadius: 4,
+    gap: 4,
     backgroundColor: '#0d1117',
     borderWidth: 1,
     borderColor: '#21262d',
-    gap: 2,
   },
   diagStatLabel: {
     color: '#8b949e',
@@ -2007,12 +2007,15 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   themeChip: {
+    flexBasis: '48%',
+    flexGrow: 1,
+    minHeight: 38,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    borderRadius: 8,
+    borderRadius: 4,
     borderWidth: 1,
   },
   themeDot: {
@@ -2022,11 +2025,14 @@ const styles = StyleSheet.create({
     borderWidth: 1,
   },
   themeChipText: {
+    flexShrink: 1,
     fontSize: 12,
     fontWeight: '600',
   },
   prefLabelRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    rowGap: 4,
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
@@ -2037,12 +2043,13 @@ const styles = StyleSheet.create({
   fontSizeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
   },
   fontStepBtn: {
-    paddingHorizontal: 12,
+    flex: 1,
+    minHeight: 38,
     paddingVertical: 8,
-    borderRadius: 8,
+    borderRadius: 4,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -2053,8 +2060,9 @@ const styles = StyleSheet.create({
   },
   fontPresetBtn: {
     flex: 1,
+    minHeight: 38,
     paddingVertical: 8,
-    borderRadius: 8,
+    borderRadius: 4,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',

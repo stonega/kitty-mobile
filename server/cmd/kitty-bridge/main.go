@@ -50,8 +50,9 @@ func main() {
 	serviceStatus := flag.Bool("service-status", false, "Show kitty-bridge user autostart service status and exit")
 	flag.Parse()
 
+	displayVersion := "v" + strings.TrimPrefix(version, "v")
 	if *showVersion {
-		fmt.Printf("kitty-bridge v%s\n", version)
+		fmt.Printf("kitty-bridge %s\n", displayVersion)
 		return
 	}
 
@@ -129,15 +130,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to listen on %s: %v", listenAddr, err)
 	}
+	listenAddr = ln.Addr().String()
 
 	// Print startup info & discovered sockets
 	sockets, _ := kitty.DiscoverSockets(*socketGlob)
-	log.Printf("kitty-bridge v%s listening on http://%s", version, listenAddr)
+	log.Printf("kitty-bridge %s listening on http://%s", displayVersion, listenAddr)
 	log.Printf("discovered %d kitty socket(s) matching %s", len(sockets), *socketGlob)
+	if len(sockets) == 0 {
+		log.Print("No Kitty sessions yet. Check allow_remote_control and listen_on in kitty.conf, then open a new Kitty process and refresh the app.")
+	}
 	for _, s := range sockets {
 		log.Printf("  - %s", s)
 	}
-	log.Printf("auth token: %s", resolvedToken)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -172,10 +176,7 @@ func main() {
 		activeTunnel = t
 		log.Printf("cloudflare named tunnel %q started", trimmedTunnelName)
 	} else if *enableTunnel {
-		_, localPort, err := net.SplitHostPort(ln.Addr().String())
-		if err != nil {
-			_, localPort, _ = net.SplitHostPort(listenAddr)
-		}
+		_, localPort, _ := net.SplitHostPort(listenAddr)
 		log.Printf("starting cloudflare quick tunnel for http://127.0.0.1:%s...", localPort)
 		t, err := tunnel.StartQuickTunnel(ctx, localPort)
 		if err != nil {
@@ -196,7 +197,10 @@ func main() {
 		}
 	}()
 
-	if *showQR {
+	host, port, _ := net.SplitHostPort(listenAddr)
+	if *showQR && isLoopbackHost(host) && resolvedPublicURL == "" {
+		log.Printf("Local access only. For phone pairing, restart with -addr 0.0.0.0:%s on a trusted LAN or provide -public-url for an existing tunnel.", port)
+	} else if *showQR {
 		pair := buildPairingPayload(listenAddr, resolvedPublicURL, resolvedToken, getOutboundIP)
 		payload, _ := json.Marshal(pair)
 		if pair.LocalURL != "" && pair.LocalURL != pair.URL {
@@ -205,7 +209,7 @@ func main() {
 			fmt.Printf("\nScan this QR code in Kitty Mobile app (%s):\n\n", pair.URL)
 		}
 		qrterminal.GenerateHalfBlock(string(payload), qrterminal.L, os.Stdout)
-		fmt.Println()
+		fmt.Println("This QR code contains your access token. Keep it private.")
 	}
 
 	select {

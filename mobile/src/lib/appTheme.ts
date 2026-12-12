@@ -1,11 +1,24 @@
 import { createContext, useContext } from 'react';
-import type { TerminalThemeColors } from '../types/kitty';
+import { Platform } from 'react-native';
+import type { AppThemePreset, TerminalThemeColors } from '../types/kitty';
+
+export const MONO_FONT = Platform.select({
+  ios: 'Menlo',
+  android: 'monospace',
+  default: 'monospace',
+});
 
 export interface AppPalette {
   bg: string;
+  chassis: string;
+  recessed: string;
   surface: string;
   surfaceElevated: string;
   border: string;
+  bezelLight: string;
+  bezelDark: string;
+  hairline: string;
+  ledOff: string;
   text: string;
   textMuted: string;
   accent: string;
@@ -14,22 +27,149 @@ export interface AppPalette {
   warning: string;
   danger: string;
   isDark: boolean;
+  preset: AppThemePreset;
 }
 
-export const DEFAULT_PALETTE: AppPalette = {
-  bg: '#0d1117',
-  surface: '#161b22',
-  surfaceElevated: '#21262d',
-  border: '#30363d',
+export const RACK_CYAN_PALETTE: AppPalette = {
+  bg: '#0e1116',
+  chassis: '#090b0f',
+  recessed: '#0a0d11',
+  surface: '#151a21',
+  surfaceElevated: '#1d242d',
+  border: '#2b3440',
+  bezelLight: 'rgba(255, 255, 255, 0.07)',
+  bezelDark: '#1c222b',
+  hairline: '#222a34',
+  ledOff: '#27303b',
   text: '#e6edf3',
-  textMuted: '#8b949e',
-  accent: '#58a6ff',
-  accentText: '#000000',
-  success: '#10b981',
-  warning: '#d29922',
-  danger: '#f85149',
+  textMuted: '#8894a2',
+  accent: '#38bdf8',
+  accentText: '#04121b',
+  success: '#22c55e',
+  warning: '#f59e0b',
+  danger: '#ef4444',
   isDark: true,
+  preset: 'rack-cyan',
 };
+
+export const RACK_AMBER_PALETTE: AppPalette = {
+  bg: '#121110',
+  chassis: '#0c0b0a',
+  recessed: '#0d0c0b',
+  surface: '#1b1917',
+  surfaceElevated: '#262320',
+  border: '#3a342e',
+  bezelLight: 'rgba(255, 244, 224, 0.07)',
+  bezelDark: '#2a2520',
+  hairline: '#2b2723',
+  ledOff: '#342f2a',
+  text: '#f3eee8',
+  textMuted: '#9e958a',
+  accent: '#f59e0b',
+  accentText: '#160e02',
+  success: '#4ade80',
+  warning: '#fbbf24',
+  danger: '#f87171',
+  isDark: true,
+  preset: 'rack-amber',
+};
+
+export const RACK_PHOSPHOR_PALETTE: AppPalette = {
+  bg: '#0b100d',
+  chassis: '#070b08',
+  recessed: '#080d0a',
+  surface: '#121a15',
+  surfaceElevated: '#1a261e',
+  border: '#283b2f',
+  bezelLight: 'rgba(187, 247, 208, 0.07)',
+  bezelDark: '#19261e',
+  hairline: '#1f2e25',
+  ledOff: '#233329',
+  text: '#e4f5ea',
+  textMuted: '#7f9e8a',
+  accent: '#34d399',
+  accentText: '#041a10',
+  success: '#22c55e',
+  warning: '#eab308',
+  danger: '#f87171',
+  isDark: true,
+  preset: 'rack-phosphor',
+};
+
+export const RACK_SILVER_PALETTE: AppPalette = {
+  bg: '#e5e7eb',
+  chassis: '#d8dce2',
+  recessed: '#dcdfe5',
+  surface: '#f1f3f5',
+  surfaceElevated: '#ffffff',
+  border: '#c2c8d1',
+  bezelLight: 'rgba(255, 255, 255, 0.85)',
+  bezelDark: '#b2b9c4',
+  hairline: '#cfd5dd',
+  ledOff: '#bcc3ce',
+  text: '#141920',
+  textMuted: '#586270',
+  accent: '#ea580c',
+  accentText: '#ffffff',
+  success: '#16a34a',
+  warning: '#d97706',
+  danger: '#dc2626',
+  isDark: false,
+  preset: 'rack-silver',
+};
+
+export const APP_THEME_PRESETS: {
+  id: AppThemePreset;
+  labelKey: 'theme.rackCyan.label' | 'theme.rackAmber.label' | 'theme.rackPhosphor.label' | 'theme.rackSilver.label';
+  descKey: 'theme.rackCyan.desc' | 'theme.rackAmber.desc' | 'theme.rackPhosphor.desc' | 'theme.rackSilver.desc';
+  code: string;
+  palette: AppPalette;
+}[] = [
+  {
+    id: 'rack-cyan',
+    labelKey: 'theme.rackCyan.label',
+    descKey: 'theme.rackCyan.desc',
+    code: 'RACK-CY',
+    palette: RACK_CYAN_PALETTE,
+  },
+  {
+    id: 'rack-amber',
+    labelKey: 'theme.rackAmber.label',
+    descKey: 'theme.rackAmber.desc',
+    code: 'RACK-AM',
+    palette: RACK_AMBER_PALETTE,
+  },
+  {
+    id: 'rack-phosphor',
+    labelKey: 'theme.rackPhosphor.label',
+    descKey: 'theme.rackPhosphor.desc',
+    code: 'RACK-PH',
+    palette: RACK_PHOSPHOR_PALETTE,
+  },
+  {
+    id: 'rack-silver',
+    labelKey: 'theme.rackSilver.label',
+    descKey: 'theme.rackSilver.desc',
+    code: 'RACK-AL',
+    palette: RACK_SILVER_PALETTE,
+  },
+];
+
+export const DEFAULT_PALETTE: AppPalette = RACK_CYAN_PALETTE;
+
+export function getPresetPalette(preset: AppThemePreset): AppPalette {
+  switch (preset) {
+    case 'rack-amber':
+      return RACK_AMBER_PALETTE;
+    case 'rack-phosphor':
+      return RACK_PHOSPHOR_PALETTE;
+    case 'rack-silver':
+      return RACK_SILVER_PALETTE;
+    case 'rack-cyan':
+    default:
+      return RACK_CYAN_PALETTE;
+  }
+}
 
 type RGB = [number, number, number];
 
@@ -119,8 +259,12 @@ function ensureReadableColor(
   return fallback;
 }
 
-export function deriveAppPalette(colors: TerminalThemeColors | null): AppPalette {
-  if (!colors) return DEFAULT_PALETTE;
+export function deriveAppPalette(
+  colors: TerminalThemeColors | null,
+  fallbackPreset: AppThemePreset = 'rack-cyan'
+): AppPalette {
+  const fallback = getPresetPalette(fallbackPreset);
+  if (!colors) return fallback;
 
   const hasAnyColor = Boolean(
     colors.background ||
@@ -130,9 +274,9 @@ export function deriveAppPalette(colors: TerminalThemeColors | null): AppPalette
       colors.blue ||
       colors.cyan
   );
-  if (!hasAnyColor) return DEFAULT_PALETTE;
+  if (!hasAnyColor) return fallback;
 
-  const bgRgb: RGB = parseHex(colors.background) ?? [13, 17, 23];
+  const bgRgb: RGB = parseHex(colors.background) ?? [14, 17, 22];
   const bgLum = relativeLuminance(bgRgb);
   const isDark = bgLum < 0.35;
 
@@ -141,17 +285,33 @@ export function deriveAppPalette(colors: TerminalThemeColors | null): AppPalette
   const fgRgb: RGB =
     parsedFg && contrastRatio(bgRgb, parsedFg) >= 4.5 ? parsedFg : defaultFg;
 
+  const chassisRgb: RGB = isDark
+    ? blend(bgRgb, [0, 0, 0], 0.28)
+    : blend(bgRgb, [0, 0, 0], 0.08);
+
+  const recessedRgb: RGB = isDark
+    ? blend(bgRgb, [0, 0, 0], 0.22)
+    : blend(bgRgb, [0, 0, 0], 0.065);
+
   const surfaceRgb: RGB = isDark
-    ? blend(bgRgb, [255, 255, 255], 0.07)
-    : blend(bgRgb, [0, 0, 0], 0.045);
+    ? blend(bgRgb, [255, 255, 255], 0.065)
+    : blend(bgRgb, [0, 0, 0], 0.04);
 
   const surfaceElevatedRgb: RGB = isDark
-    ? blend(bgRgb, [255, 255, 255], 0.13)
-    : blend(bgRgb, [0, 0, 0], 0.09);
+    ? blend(bgRgb, [255, 255, 255], 0.125)
+    : blend(bgRgb, [0, 0, 0], 0.085);
 
   const borderRgb: RGB = isDark
     ? blend(bgRgb, [255, 255, 255], 0.2)
-    : blend(bgRgb, [0, 0, 0], 0.16);
+    : blend(bgRgb, [0, 0, 0], 0.18);
+
+  const hairlineRgb: RGB = isDark
+    ? blend(bgRgb, [255, 255, 255], 0.12)
+    : blend(bgRgb, [0, 0, 0], 0.1);
+
+  const ledOffRgb: RGB = isDark
+    ? blend(bgRgb, [255, 255, 255], 0.16)
+    : blend(bgRgb, [0, 0, 0], 0.14);
 
   let textMutedRgb: RGB = blend(fgRgb, bgRgb, 0.38);
   if (contrastRatio(textMutedRgb, surfaceRgb) < 3.5) {
@@ -177,30 +337,36 @@ export function deriveAppPalette(colors: TerminalThemeColors | null): AppPalette
     }
   }
   if (!accentRgb) {
-    accentRgb = isDark ? [88, 166, 255] : [9, 105, 218];
+    accentRgb = isDark ? [56, 189, 248] : [2, 132, 199];
   }
 
   const accentText = pickContrastText(accentRgb);
 
-  const success = isDark ? '#34d399' : '#059669';
+  const success = isDark ? '#22c55e' : '#059669';
   const warning = ensureReadableColor(
     colors.yellow || colors.brightYellow,
     surfaceRgb,
     isDark,
-    isDark ? '#d29922' : '#9a6700'
+    isDark ? '#f59e0b' : '#b45309'
   );
   const danger = ensureReadableColor(
     colors.red || colors.brightRed,
     surfaceRgb,
     isDark,
-    isDark ? '#f85149' : '#cf222e'
+    isDark ? '#ef4444' : '#dc2626'
   );
 
   return {
     bg: toHex(bgRgb),
+    chassis: toHex(chassisRgb),
+    recessed: toHex(recessedRgb),
     surface: toHex(surfaceRgb),
     surfaceElevated: toHex(surfaceElevatedRgb),
     border: toHex(borderRgb),
+    bezelLight: isDark ? 'rgba(255, 255, 255, 0.07)' : 'rgba(255, 255, 255, 0.65)',
+    bezelDark: isDark ? toHex(hairlineRgb) : 'rgba(0, 0, 0, 0.12)',
+    hairline: toHex(hairlineRgb),
+    ledOff: toHex(ledOffRgb),
     text: toHex(fgRgb),
     textMuted: toHex(textMutedRgb),
     accent: toHex(accentRgb),
@@ -209,6 +375,7 @@ export function deriveAppPalette(colors: TerminalThemeColors | null): AppPalette
     warning,
     danger,
     isDark,
+    preset: fallbackPreset,
   };
 }
 

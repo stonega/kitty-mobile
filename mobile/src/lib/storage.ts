@@ -1,6 +1,8 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import type {
+  AppLanguage,
+  AppThemePreset,
   HomeLayoutMode,
   ServerConfig,
   ServerProfile,
@@ -15,7 +17,8 @@ const KEY_ACTIVE_PROFILE_ID = 'kitty_mobile_active_profile_id';
 const KEY_PINNED_WINDOWS = 'kitty_mobile_pinned_windows';
 const KEY_HOME_LAYOUT = 'kitty_mobile_home_layout';
 const KEY_SESSION_DISPLAY_MODE = 'kitty_mobile_session_display_mode';
-const KEY_APP_THEME_SYNC = 'kitty_mobile_app_theme_sync';
+const KEY_APP_THEME_PRESET = 'kitty_mobile_app_theme_preset';
+const KEY_APP_LANGUAGE = 'kitty_mobile_app_language';
 const KEY_CACHED_KITTY_COLORS = 'kitty_mobile_cached_kitty_colors';
 
 async function setItem(key: string, value: string): Promise<void> {
@@ -246,14 +249,41 @@ export async function saveSessionDisplayMode(mode: SessionDisplayMode): Promise<
   await setItem(KEY_SESSION_DISPLAY_MODE, mode);
 }
 
-export async function loadAppThemeSync(): Promise<boolean> {
-  const raw = await getItem(KEY_APP_THEME_SYNC);
-  if (raw === 'false' || raw === '0') return false;
-  return true;
+export async function loadAppThemePreset(): Promise<AppThemePreset> {
+  const raw = await getItem(KEY_APP_THEME_PRESET);
+  if (
+    raw === 'rack-amber' ||
+    raw === 'rack-cyan' ||
+    raw === 'rack-phosphor' ||
+    raw === 'rack-silver'
+  ) {
+    return raw;
+  }
+  return 'rack-cyan';
 }
 
-export async function saveAppThemeSync(enabled: boolean): Promise<void> {
-  await setItem(KEY_APP_THEME_SYNC, enabled ? 'true' : 'false');
+export async function saveAppThemePreset(preset: AppThemePreset): Promise<void> {
+  await setItem(KEY_APP_THEME_PRESET, preset);
+}
+
+export async function loadAppLanguage(): Promise<AppLanguage> {
+  const raw = await getItem(KEY_APP_LANGUAGE);
+  if (
+    raw === 'auto' ||
+    raw === 'zh' ||
+    raw === 'en' ||
+    raw === 'ja' ||
+    raw === 'ko' ||
+    raw === 'de' ||
+    raw === 'es'
+  ) {
+    return raw;
+  }
+  return 'auto';
+}
+
+export async function saveAppLanguage(lang: AppLanguage): Promise<void> {
+  await setItem(KEY_APP_LANGUAGE, lang);
 }
 
 export async function loadCachedKittyColors(): Promise<TerminalThemeColors | null> {

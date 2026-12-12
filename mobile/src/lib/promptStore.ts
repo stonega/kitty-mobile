@@ -16,16 +16,22 @@ export interface CommandHistoryEntry {
 export type TerminalThemeId =
   | 'kitty-sync'
   | 'github-dark'
+  | 'github-light'
   | 'catppuccin-mocha'
+  | 'catppuccin-latte'
   | 'tokyo-night'
-  | 'solarized-dark';
+  | 'solarized-dark'
+  | 'solarized-light';
 
 export const TERMINAL_THEMES: { id: TerminalThemeId; label: string; background: string }[] = [
   { id: 'kitty-sync', label: 'Kitty Sync', background: '#0d1117' },
   { id: 'github-dark', label: 'GitHub Dark', background: '#0d1117' },
+  { id: 'github-light', label: 'GitHub Light', background: '#ffffff' },
   { id: 'catppuccin-mocha', label: 'Catppuccin Mocha', background: '#1e1e2e' },
+  { id: 'catppuccin-latte', label: 'Catppuccin Latte', background: '#eff1f5' },
   { id: 'tokyo-night', label: 'Tokyo Night', background: '#1a1b26' },
   { id: 'solarized-dark', label: 'Solarized Dark', background: '#002b36' },
+  { id: 'solarized-light', label: 'Solarized Light', background: '#fdf6e3' },
 ];
 
 const VALID_THEME_IDS = new Set<string>(TERMINAL_THEMES.map((t) => t.id));

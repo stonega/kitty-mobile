@@ -10,13 +10,15 @@ import {
   TextInput,
   TextInputKeyPressEvent,
   TouchableOpacity,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
-import { useAppTheme } from '../lib/appTheme';
+import { MONO_FONT, useAppTheme } from '../lib/appTheme';
+import { useI18n } from '../lib/i18n';
 
 const SLASH_COMMANDS = [
   '/compact',
@@ -90,6 +92,8 @@ export function PromptInputBar({
   disabled = false,
 }: PromptInputBarProps) {
   const palette = useAppTheme();
+  const { t } = useI18n();
+  const { width, fontScale } = useWindowDimensions();
   const [text, setText] = useState('');
   const [autoSubmit, setAutoSubmit] = useState(true);
   const [slashOpen, setSlashOpen] = useState(false);
@@ -365,7 +369,7 @@ export function PromptInputBar({
               />
               <View style={[styles.previewSendBadge, { backgroundColor: palette.success }]}>
                 <Ionicons name="paper-plane" size={10} color="#ffffff" />
-                <Text style={styles.previewSendBadgeText}>发送</Text>
+                <Text style={styles.previewSendBadgeText}>{t('common.send')}</Text>
               </View>
               {sendingImage && (
                 <View style={styles.previewSendingOverlay}>
@@ -563,15 +567,18 @@ export function PromptInputBar({
             onFocus={() => {
               void checkClipboardImage();
             }}
-            placeholder="输入 Prompt 或命令..."
+            accessibilityLabel={t('terminal.promptPlaceholder')}
+            placeholder={t(width < 440 * fontScale ? 'terminal.promptShort' : 'terminal.promptPlaceholder')}
             placeholderTextColor={palette.textMuted}
             multiline
             maxLength={8000}
             style={[
               styles.input,
               {
-                backgroundColor: palette.bg,
+                backgroundColor: palette.recessed,
                 borderColor: palette.border,
+                borderTopColor: palette.bezelDark,
+                borderBottomColor: palette.bezelLight,
                 color: palette.text,
               },
             ]}
@@ -607,6 +614,7 @@ export function PromptInputBar({
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleSend}
+            accessibilityLabel={t('common.send')}
             disabled={disabled || sendingImage}
             style={[
               styles.sendBtn,
@@ -696,7 +704,7 @@ const styles = StyleSheet.create({
   imagePickerBtn: {
     height: 38,
     width: 34,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -721,7 +729,7 @@ const styles = StyleSheet.create({
   slashChip: {
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 8,
+    borderRadius: 4,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -732,7 +740,8 @@ const styles = StyleSheet.create({
   },
   slashChipText: {
     color: '#c9d1d9',
-    fontSize: 12,
+    fontFamily: MONO_FONT,
+    fontSize: 11,
     fontWeight: '600',
   },
   slashChipTextSelected: {
@@ -749,7 +758,7 @@ const styles = StyleSheet.create({
   slashBtn: {
     height: 38,
     width: 34,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -758,7 +767,8 @@ const styles = StyleSheet.create({
   },
   slashBtnText: {
     color: '#8b949e',
-    fontSize: 16,
+    fontFamily: MONO_FONT,
+    fontSize: 15,
     fontWeight: '700',
   },
   btnDisabled: {
@@ -767,7 +777,7 @@ const styles = StyleSheet.create({
   modeBtn: {
     height: 38,
     width: 36,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -780,7 +790,8 @@ const styles = StyleSheet.create({
   },
   modeText: {
     color: '#8b949e',
-    fontSize: 15,
+    fontFamily: MONO_FONT,
+    fontSize: 14,
     fontWeight: '700',
   },
   modeTextActive: {
@@ -788,22 +799,25 @@ const styles = StyleSheet.create({
   },
   input: {
     flex: 1,
+    minWidth: 0,
     minHeight: 38,
     maxHeight: 120,
-    paddingHorizontal: 12,
+    paddingHorizontal: 8,
     paddingVertical: 8,
-    borderRadius: 12,
+    borderRadius: 4,
     backgroundColor: '#0d1117',
     borderWidth: 1,
     borderColor: '#30363d',
     color: '#e6edf3',
-    fontSize: 15,
+    fontSize: 14,
     lineHeight: 20,
   },
   sendBtn: {
     height: 38,
     width: 38,
-    borderRadius: 19,
+    borderRadius: 5,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.16)',
     backgroundColor: '#059669',
     alignItems: 'center',
     justifyContent: 'center',
@@ -817,7 +831,7 @@ const styles = StyleSheet.create({
   rawToggleChip: {
     height: 38,
     paddingHorizontal: 7,
-    borderRadius: 10,
+    borderRadius: 4,
     backgroundColor: '#21262d',
     borderWidth: 1,
     borderColor: '#30363d',
@@ -830,9 +844,10 @@ const styles = StyleSheet.create({
   },
   rawToggleText: {
     color: '#8b949e',
-    fontSize: 11,
+    fontFamily: MONO_FONT,
+    fontSize: 10,
     fontWeight: '700',
-    letterSpacing: 0.4,
+    letterSpacing: 0.6,
   },
   rawToggleTextActive: {
     color: '#f2cc60',
@@ -845,7 +860,7 @@ const styles = StyleSheet.create({
     gap: 8,
     paddingLeft: 8,
     paddingRight: 10,
-    borderRadius: 12,
+    borderRadius: 4,
     backgroundColor: '#0d1117',
     borderWidth: 1,
     borderColor: '#39c5cf88',
@@ -856,7 +871,7 @@ const styles = StyleSheet.create({
     gap: 4,
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 6,
+    borderRadius: 3,
     backgroundColor: '#39c5cf22',
     borderWidth: 1,
     borderColor: '#39c5cf66',
@@ -869,9 +884,10 @@ const styles = StyleSheet.create({
   },
   rawBadgeText: {
     color: '#56d4dd',
-    fontSize: 10,
+    fontFamily: MONO_FONT,
+    fontSize: 9,
     fontWeight: '700',
-    letterSpacing: 0.5,
+    letterSpacing: 0.8,
   },
   rawInputInner: {
     flex: 1,
@@ -896,7 +912,7 @@ const styles = StyleSheet.create({
   rawEnterBtn: {
     height: 38,
     width: 38,
-    borderRadius: 19,
+    borderRadius: 5,
     backgroundColor: '#d2992233',
     borderWidth: 1,
     borderColor: '#d29922',

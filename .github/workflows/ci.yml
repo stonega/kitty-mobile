@@ -46,6 +46,9 @@ jobs:
             sh -n "$script"
           done
 
+      - name: Test desktop installer
+        run: sh scripts/test-install.sh
+
   mobile:
     name: Mobile App (TypeScript check)
     runs-on: ubuntu-latest

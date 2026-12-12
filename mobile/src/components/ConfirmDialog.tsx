@@ -11,6 +11,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../lib/appTheme';
+import { useI18n } from '../lib/i18n';
 
 export interface ConfirmDialogProps {
   visible: boolean;
@@ -29,8 +30,8 @@ export function ConfirmDialog({
   visible,
   title,
   message,
-  confirmText = '确定',
-  cancelText = '取消',
+  confirmText,
+  cancelText,
   destructive = false,
   icon,
   busy = false,
@@ -38,6 +39,9 @@ export function ConfirmDialog({
   onConfirm,
 }: ConfirmDialogProps) {
   const palette = useAppTheme();
+  const { t } = useI18n();
+  const resolvedConfirmText = confirmText ?? t('common.confirm');
+  const resolvedCancelText = cancelText ?? t('common.cancel');
   const accentColor = destructive ? palette.danger : palette.accent;
   const confirmTextColor = destructive ? '#ffffff' : palette.accentText;
   const resolvedIcon =
@@ -106,9 +110,9 @@ export function ConfirmDialog({
                 { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
                 busy && styles.btnDisabled,
               ]}
-              accessibilityLabel={cancelText}
+              accessibilityLabel={resolvedCancelText}
             >
-              <Text style={[styles.cancelText, { color: palette.text }]}>{cancelText}</Text>
+              <Text style={[styles.cancelText, { color: palette.text }]}>{resolvedCancelText}</Text>
             </TouchableOpacity>
             <TouchableOpacity
               onPress={handleConfirmPress}
@@ -119,13 +123,13 @@ export function ConfirmDialog({
                 { backgroundColor: accentColor },
                 busy && styles.btnDisabled,
               ]}
-              accessibilityLabel={confirmText}
+              accessibilityLabel={resolvedConfirmText}
             >
               {busy ? (
                 <ActivityIndicator size="small" color={confirmTextColor} />
               ) : (
                 <Text style={[styles.confirmText, { color: confirmTextColor }]}>
-                  {confirmText}
+                  {resolvedConfirmText}
                 </Text>
               )}
             </TouchableOpacity>

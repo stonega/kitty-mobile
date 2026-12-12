@@ -1,8 +1,8 @@
 #!/bin/sh
 # kitty-mobile desktop installer (POSIX sh)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --with-cloudflared --configure-kitty --service
+#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --lan
+#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --tunnel
 
 set -eu
 
@@ -10,9 +10,11 @@ REPO="${KITTY_MOBILE_REPO:-stonega/kitty-mobile}"
 VERSION="${KITTY_MOBILE_VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
 SOURCE_DIR="${KITTY_MOBILE_SOURCE_DIR:-}"
-KITTY_CONF="${KITTY_CONF:-$HOME/.config/kitty/kitty.conf}"
+KITTY_CONF="${KITTY_CONF:-${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}/kitty.conf}"
 
 FROM_SOURCE=0
+START_MODE=""
+KITTY_READY=1
 CONFIGURE_KITTY=0
 INSTALL_SERVICE=0
 VERIFY_CHECKSUM=1
@@ -45,6 +47,13 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
+Quick start (choose one, foreground pairing requires a terminal):
+  --lan                Configure Kitty and start on all interfaces (trusted LAN, port 8787)
+  --tunnel             Also install cloudflared and start a public Quick Tunnel + LAN
+                       Existing Cloudflare configs require manual review before startup
+
+Without a quick start flag the installer never starts a foreground bridge.
+
 Options:
   --install-dir DIR    Install binary into DIR (default: $HOME/.local/bin or $INSTALL_DIR)
   --version TAG        Release tag to install, e.g. v0.5.0 (default: latest or $KITTY_MOBILE_VERSION)
@@ -63,7 +72,7 @@ Environment variables:
   KITTY_MOBILE_SOURCE_DIR        Local source directory (implies --from-source)
   KITTY_MOBILE_WITH_CLOUDFLARED  Set to 1 to also install cloudflared (default: 0)
   INSTALL_DIR                    Target binary directory (default: $HOME/.local/bin)
-  KITTY_CONF                     Path to kitty.conf (default: $HOME/.config/kitty/kitty.conf)
+  KITTY_CONF                     Path to kitty.conf (respects KITTY_CONFIG_DIRECTORY and XDG_CONFIG_HOME)
 EOF
 }
 
@@ -76,6 +85,15 @@ trap cleanup EXIT INT TERM
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
+    --lan|--tunnel)
+      [ -z "$START_MODE" ] || die "Choose one quick start mode: --lan or --tunnel."
+      START_MODE="${1#--}"
+      CONFIGURE_KITTY=1
+      if [ "$START_MODE" = tunnel ]; then
+        WITH_CLOUDFLARED=1
+      fi
+      shift
+      ;;
     --install-dir)
       [ "$#" -ge 2 ] || die "--install-dir requires a value"
       INSTALL_DIR="$2"
@@ -143,6 +161,10 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+if [ -n "$START_MODE" ] && [ "$INSTALL_SERVICE" -eq 1 ]; then
+  die "Use --lan or --tunnel for foreground pairing. Install --service separately after pairing."
+fi
 
 if [ -n "$SOURCE_DIR" ]; then
   FROM_SOURCE=1
@@ -345,20 +367,32 @@ check_path() {
 }
 
 check_and_configure_kitty() {
-  HAS_REMOTE=0
-  HAS_LISTEN=0
-
+  REMOTE=""
+  LISTEN=""
   if [ -f "$KITTY_CONF" ]; then
-    if grep -Eq '^[[:space:]]*allow_remote_control[[:space:]]+' "$KITTY_CONF"; then
-      HAS_REMOTE=1
-    fi
-    if grep -Eq '^[[:space:]]*listen_on[[:space:]]+' "$KITTY_CONF"; then
-      HAS_LISTEN=1
-    fi
+    REMOTE="$(awk '$1 == "allow_remote_control" { v=$2 } END { print v }' "$KITTY_CONF")"
+    LISTEN="$(awk '$1 == "listen_on" { v=$2 } END { print v }' "$KITTY_CONF")"
   fi
 
-  if [ "$HAS_REMOTE" -eq 1 ] && [ "$HAS_LISTEN" -eq 1 ]; then
-    log "Kitty config (${KITTY_CONF}) already has allow_remote_control and listen_on."
+  case "$REMOTE" in
+    ""|yes|socket|socket-only) ;;
+    *)
+      warn "Kept ${KITTY_CONF} unchanged. Review 'allow_remote_control ${REMOTE}' before enabling 'allow_remote_control socket-only'."
+      KITTY_READY=0
+      return 0
+      ;;
+  esac
+  case "$LISTEN" in
+    ""|unix:/tmp/kitty) ;;
+    *)
+      warn "Kept ${KITTY_CONF} unchanged. The bridge expects 'listen_on unix:/tmp/kitty'. For a custom Unix socket, set KITTY_SOCKET_GLOB to match its path."
+      KITTY_READY=0
+      return 0
+      ;;
+  esac
+
+  if [ -n "$REMOTE" ] && [ -n "$LISTEN" ]; then
+    log "Kitty remote control is configured in ${KITTY_CONF}."
     return 0
   fi
 
@@ -372,21 +406,21 @@ check_and_configure_kitty() {
     fi
     {
       printf '\n# Added by kitty-mobile installer\n'
-      if [ "$HAS_REMOTE" -eq 0 ]; then
-        printf 'allow_remote_control yes\n'
+      if [ -z "$REMOTE" ]; then
+        printf 'allow_remote_control socket-only\n'
       fi
-      if [ "$HAS_LISTEN" -eq 0 ]; then
+      if [ -z "$LISTEN" ]; then
         printf 'listen_on unix:/tmp/kitty\n'
       fi
     } >> "$KITTY_CONF"
-    log "Updated ${KITTY_CONF}. Restart Kitty for remote control changes to take effect."
+    log "Updated ${KITTY_CONF}. Open a new Kitty process for the sessions you want to share. Existing processes keep their old settings."
   else
     printf '\n'
     log "Kitty remote control configuration needed in ${KITTY_CONF}:"
-    if [ "$HAS_REMOTE" -eq 0 ]; then
-      printf '  allow_remote_control yes\n'
+    if [ -z "$REMOTE" ]; then
+      printf '  allow_remote_control socket-only\n'
     fi
-    if [ "$HAS_LISTEN" -eq 0 ]; then
+    if [ -z "$LISTEN" ]; then
       printf '  listen_on unix:/tmp/kitty\n'
     fi
     printf 'Re-run with --configure-kitty to append these lines automatically (with a backup),\n'
@@ -579,6 +613,41 @@ install_cloudflared() {
   log "Installed cloudflared to ${CF_TARGET}"
 }
 
+pairing_steps() {
+  set -- -addr 0.0.0.0:8787
+  if [ "$WITH_CLOUDFLARED" -eq 1 ] && [ "$START_MODE" != lan ]; then
+    export PATH="${INSTALL_DIR}:$PATH"
+    set -- "$@" -tunnel
+    if [ -f "$HOME/.cloudflared/config.yml" ] || [ -f "$HOME/.cloudflared/config.yaml" ]; then
+      warn "Found an existing Cloudflare config. Review it before starting a tunnel."
+      log "The bridge reads ~/.cloudflared/config.yml for named tunnels. Check that the first ingress hostname routes to http://127.0.0.1:8787."
+      log "If cloudflared already runs separately, use -public-url https://YOUR_HOST instead of -tunnel."
+      log "Setup: https://github.com/${REPO}#cloudflare-tunnel"
+      START_MODE=""
+    else
+      log "Quick Tunnel creates a public HTTPS URL without a Cloudflare login. Scan again when the URL changes."
+      log "For a fixed hostname: https://github.com/${REPO}#cloudflare-tunnel"
+    fi
+  elif [ -n "${KITTY_BRIDGE_TUNNEL:-}${KITTY_BRIDGE_TUNNEL_NAME:-}${KITTY_BRIDGE_PUBLIC_URL:-}" ]; then
+    # Also override inherited tunnel settings in the printed restart command.
+    set -- "$@" -tunnel=false -tunnel-name= -public-url=
+  fi
+
+  if [ "$KITTY_READY" -eq 0 ]; then
+    log "Resolve the Kitty settings above and open a new Kitty process before pairing."
+  elif [ -n "$START_MODE" ] && { [ ! -t 1 ] || [ ! -t 2 ]; }; then
+    log "Output is redirected. Run the command below in a private terminal to display the pairing QR."
+  fi
+  log "On a trusted network, start or restart the bridge with:"
+  printf '  "%s" %s\n' "$TARGET_BIN" "$*"
+  log "In Kitty Mobile, open Settings > Add Server > Scan kitty-bridge Pairing QR, then tap Test & Add. Keep the QR private."
+  if [ -n "$START_MODE" ] && [ "$KITTY_READY" -eq 1 ] && [ -t 1 ] && [ -t 2 ]; then
+    log "Starting now. Leave this terminal open. Press Ctrl+C to stop."
+    cleanup
+    exec "$TARGET_BIN" "$@"
+  fi
+}
+
 main() {
   detect_platform
   TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t kitty-mobile)"
@@ -618,13 +687,10 @@ main() {
 
   if [ "$INSTALL_SERVICE" -eq 1 ]; then
     install_service "$TARGET_BIN"
-  fi
-
-  printf '\n'
-  if [ "$WITH_CLOUDFLARED" -eq 1 ]; then
-    log "Done! Start the bridge with built-in Cloudflare Tunnel: ${TARGET_BIN} -tunnel"
+    log "The service runs without a QR code. Check its status before starting another bridge:"
+    printf '  "%s" -service-status\n' "$TARGET_BIN"
   else
-    log "Done! Start the bridge with: ${TARGET_BIN}"
+    pairing_steps
   fi
 }
 

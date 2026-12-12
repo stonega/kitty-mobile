@@ -68,6 +68,9 @@ export type RouteType = 'lan' | 'remote';
 
 export type HomeLayoutMode = 'tabs' | 'classic';
 export type SessionDisplayMode = 'list' | 'grid';
+export type AppThemePreset = 'rack-cyan' | 'rack-amber' | 'rack-phosphor' | 'rack-silver';
+export type SupportedLanguage = 'zh' | 'en' | 'ja' | 'ko' | 'de' | 'es';
+export type AppLanguage = 'auto' | SupportedLanguage;
 
 export interface ServerConfig {
   url: string;

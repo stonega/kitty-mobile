@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
-import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import * as Haptics from 'expo-haptics';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useAppTheme } from '../lib/appTheme';
+import { TactileKey } from './TactileKey';
 
 interface ShortcutItem {
   label: string;
@@ -49,7 +49,6 @@ export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
   const [expanded, setExpanded] = useState(false);
 
   const handlePress = (item: ShortcutItem) => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     if (item.keySpec) {
       onSendKey(item.keySpec);
     } else if (item.text) {
@@ -58,74 +57,72 @@ export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
   };
 
   const handleToggleMore = () => {
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setExpanded((v) => !v);
   };
 
   const renderChip = (item: ShortcutItem) => (
-    <TouchableOpacity
+    <TactileKey
       key={item.label}
-      activeOpacity={0.7}
+      label={item.label}
+      compact
+      tone={
+        item.accent === 'primary'
+          ? 'primary'
+          : item.accent === 'danger'
+            ? 'danger'
+            : 'default'
+      }
+      ledTone={item.accent === 'danger' ? 'danger' : item.accent === 'primary' ? 'accent' : undefined}
       onPress={() => handlePress(item)}
-      style={[
-        styles.chip,
-        { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-        item.accent === 'primary' && {
-          backgroundColor: `${palette.accent}22`,
-          borderColor: palette.accent,
-        },
-        item.accent === 'danger' && {
-          backgroundColor: `${palette.danger}22`,
-          borderColor: palette.danger,
-        },
-      ]}
-    >
-      <Text
-        style={[
-          styles.chipText,
-          { color: palette.text },
-          item.accent === 'primary' && { color: palette.accent },
-          item.accent === 'danger' && { color: palette.danger },
-        ]}
-      >
-        {item.label}
-      </Text>
-    </TouchableOpacity>
+    />
   );
 
   return (
-    <View style={[styles.wrapper, { backgroundColor: palette.surface, borderTopColor: palette.border }]}>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="always"
-        contentContainerStyle={styles.content}
-      >
-        {SHORTCUTS.map(renderChip)}
-        <TouchableOpacity
-          activeOpacity={0.7}
+    <View
+      style={[
+        styles.wrapper,
+        {
+          backgroundColor: palette.surface,
+          borderTopColor: palette.border,
+        },
+      ]}
+    >
+      <View style={[styles.topBezel, { backgroundColor: palette.bezelLight }]} />
+      <View style={styles.shortcutRow}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="always"
+          contentContainerStyle={styles.content}
+        >
+          {SHORTCUTS.map(renderChip)}
+        </ScrollView>
+        <TactileKey
+          label="FN"
+          compact
+          style={styles.fnKey}
+          tone={expanded ? 'active' : 'default'}
           onPress={handleToggleMore}
-          style={[
-            styles.chip,
-            styles.moreChip,
-            { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-            expanded && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-          ]}
           accessibilityLabel={expanded ? 'Hide extra shortcuts' : 'Show more shortcuts'}
         >
-          <Text style={[styles.chipText, { color: expanded ? palette.accent : palette.text }]}>
-            More
-          </Text>
           <Ionicons
             name={expanded ? 'chevron-up' : 'chevron-down'}
-            size={13}
+            size={12}
             color={expanded ? palette.accent : palette.textMuted}
           />
-        </TouchableOpacity>
-      </ScrollView>
+        </TactileKey>
+      </View>
 
       {expanded && (
-        <View style={[styles.extraRow, { backgroundColor: palette.bg, borderTopColor: palette.border }]}>
+        <View
+          style={[
+            styles.extraRow,
+            {
+              backgroundColor: palette.recessed,
+              borderTopColor: palette.hairline,
+            },
+          ]}
+        >
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -142,64 +139,32 @@ export function ShortcutBar({ onSendKey, onSendText }: ShortcutBarProps) {
 
 const styles = StyleSheet.create({
   wrapper: {
-    backgroundColor: '#161b22',
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#30363d',
+    borderTopWidth: 1,
+  },
+  topBezel: {
+    height: 1,
+    width: '100%',
+  },
+  shortcutRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingRight: 10,
+    gap: 6,
+  },
+  fnKey: {
+    paddingHorizontal: 7,
   },
   content: {
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingLeft: 10,
+    paddingVertical: 7,
     gap: 6,
   },
   extraRow: {
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: '#30363d',
-    backgroundColor: '#12171e',
+    borderTopWidth: 1,
   },
   extraContent: {
     paddingHorizontal: 10,
     paddingVertical: 7,
     gap: 6,
-  },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
-    backgroundColor: '#21262d',
-    borderWidth: 1,
-    borderColor: '#30363d',
-  },
-  moreChip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    paddingHorizontal: 10,
-  },
-  moreChipActive: {
-    backgroundColor: '#1f6feb22',
-    borderColor: '#388bfd',
-  },
-  chipPrimary: {
-    backgroundColor: '#1f6feb22',
-    borderColor: '#388bfd',
-  },
-  chipDanger: {
-    backgroundColor: '#f8514922',
-    borderColor: '#f85149',
-  },
-  chipText: {
-    color: '#e6edf3',
-    fontSize: 13,
-    fontWeight: '600',
-    fontVariant: ['tabular-nums'],
-  },
-  moreChipTextActive: {
-    color: '#79c0ff',
-  },
-  chipTextPrimary: {
-    color: '#79c0ff',
-  },
-  chipTextDanger: {
-    color: '#ff7b72',
   },
 });
