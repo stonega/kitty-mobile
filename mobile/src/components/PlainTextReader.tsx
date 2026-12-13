@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import {
-  ActivityIndicator,
   Platform,
   ScrollView,
   Share,
@@ -12,6 +11,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { KittyLoader } from './KittyLoader';
 
 interface PlainTextReaderProps {
   ansi: string;
@@ -206,7 +206,7 @@ export function PlainTextReader({
               }
             >
               {loadingFull ? (
-                <ActivityIndicator size="small" color="#79c0ff" />
+                <KittyLoader size="xs" />
               ) : (
                 <Ionicons
                   name="albums-outline"

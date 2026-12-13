@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  ActivityIndicator,
   Modal,
   Platform,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { DialogActions } from './DialogActions';
 import { useAppTheme } from '../lib/appTheme';
 import { useI18n } from '../lib/i18n';
 
@@ -40,10 +40,7 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const palette = useAppTheme();
   const { t } = useI18n();
-  const resolvedConfirmText = confirmText ?? t('common.confirm');
-  const resolvedCancelText = cancelText ?? t('common.cancel');
   const accentColor = destructive ? palette.danger : palette.accent;
-  const confirmTextColor = destructive ? '#ffffff' : palette.accentText;
   const resolvedIcon =
     icon ?? (destructive ? 'warning-outline' : 'help-circle-outline');
 
@@ -100,40 +97,14 @@ export function ConfirmDialog({
 
           <Text style={[styles.message, { color: palette.textMuted }]}>{message}</Text>
 
-          <View style={styles.footer}>
-            <TouchableOpacity
-              onPress={onCancel}
-              disabled={busy}
-              style={[
-                styles.btn,
-                styles.cancelBtn,
-                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                busy && styles.btnDisabled,
-              ]}
-              accessibilityLabel={resolvedCancelText}
-            >
-              <Text style={[styles.cancelText, { color: palette.text }]}>{resolvedCancelText}</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={handleConfirmPress}
-              disabled={busy}
-              style={[
-                styles.btn,
-                styles.confirmBtn,
-                { backgroundColor: accentColor },
-                busy && styles.btnDisabled,
-              ]}
-              accessibilityLabel={resolvedConfirmText}
-            >
-              {busy ? (
-                <ActivityIndicator size="small" color={confirmTextColor} />
-              ) : (
-                <Text style={[styles.confirmText, { color: confirmTextColor }]}>
-                  {resolvedConfirmText}
-                </Text>
-              )}
-            </TouchableOpacity>
-          </View>
+          <DialogActions
+            cancelText={cancelText}
+            confirmText={confirmText ?? t('common.confirm')}
+            destructive={destructive}
+            busy={busy}
+            onCancel={onCancel}
+            onConfirm={handleConfirmPress}
+          />
         </View>
       </TouchableOpacity>
     </Modal>
@@ -177,34 +148,5 @@ const styles = StyleSheet.create({
   message: {
     fontSize: 13.5,
     lineHeight: 20,
-  },
-  footer: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 10,
-    marginTop: 4,
-  },
-  btn: {
-    minWidth: 84,
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 10,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  cancelBtn: {
-    borderWidth: 1,
-  },
-  confirmBtn: {},
-  cancelText: {
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  confirmText: {
-    fontSize: 14,
-    fontWeight: '700',
-  },
-  btnDisabled: {
-    opacity: 0.55,
   },
 });

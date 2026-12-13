@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
   Animated,
   AppState,
   BackHandler,
@@ -39,6 +38,7 @@ import {
   type TerminalThemeId,
 } from '../lib/promptStore';
 import { TerminalView } from '../components/TerminalView';
+import { DialogActions } from '../components/DialogActions';
 import { KittyLoader } from '../components/KittyLoader';
 import { ShortcutBar } from '../components/ShortcutBar';
 import { PromptInputBar } from '../components/PromptInputBar';
@@ -1098,7 +1098,6 @@ export function TerminalScreen({
               >
                 <KittyLoader
                   size="md"
-                  eyeColor={(theme === 'kitty-sync' && kittyColors?.background) || palette.bg}
                   label={t(connected ? 'terminal.loadingScreen' : 'terminal.connecting')}
                 />
               </View>
@@ -1347,7 +1346,9 @@ export function TerminalScreen({
         visible={renameOpen}
         transparent
         animationType="fade"
-        onRequestClose={() => setRenameOpen(false)}
+        onRequestClose={() => {
+          if (!renaming) setRenameOpen(false);
+        }}
       >
         <KeyboardAvoidingView
           style={styles.modalOverlay}
@@ -1363,11 +1364,11 @@ export function TerminalScreen({
               { backgroundColor: palette.surface, borderColor: palette.border },
             ]}
           >
-            <Text style={[styles.renameTitle, { color: palette.text }]}>Rename Window</Text>
+            <Text style={[styles.renameTitle, { color: palette.text }]}>{t('sessions.renameTitle')}</Text>
             <TextInput
               value={renameValue}
               onChangeText={setRenameValue}
-              placeholder="Enter window title..."
+              placeholder={t('sessions.renamePlaceholder')}
               placeholderTextColor={palette.textMuted}
               style={[
                 styles.renameInput,
@@ -1382,33 +1383,13 @@ export function TerminalScreen({
             {renameError && (
               <Text style={[styles.renameError, { color: palette.danger }]}>{renameError}</Text>
             )}
-            <View style={styles.renameActions}>
-              <TouchableOpacity
-                onPress={() => setRenameOpen(false)}
-                disabled={renaming}
-                style={[
-                  styles.renameCancelBtn,
-                  { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                ]}
-              >
-                <Text style={[styles.renameCancelText, { color: palette.text }]}>Cancel</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={handleSaveRename}
-                disabled={!renameValue.trim() || renaming}
-                style={[
-                  styles.renameSaveBtn,
-                  { backgroundColor: palette.accent },
-                  (!renameValue.trim() || renaming) && styles.renameSaveBtnDisabled,
-                ]}
-              >
-                {renaming ? (
-                  <ActivityIndicator size="small" color={palette.accentText} />
-                ) : (
-                  <Text style={[styles.renameSaveText, { color: palette.accentText }]}>Save</Text>
-                )}
-              </TouchableOpacity>
-            </View>
+            <DialogActions
+              confirmText={t('common.save')}
+              busy={renaming}
+              confirmDisabled={!renameValue.trim()}
+              onCancel={() => setRenameOpen(false)}
+              onConfirm={handleSaveRename}
+            />
           </View>
         </KeyboardAvoidingView>
       </Modal>
@@ -1876,39 +1857,5 @@ const styles = StyleSheet.create({
   renameError: {
     color: '#ff7b72',
     fontSize: 12,
-  },
-  renameActions: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 8,
-  },
-  renameCancelBtn: {
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: '#21262d',
-    borderWidth: 1,
-    borderColor: '#30363d',
-  },
-  renameCancelText: {
-    color: '#c9d1d9',
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  renameSaveBtn: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 8,
-    backgroundColor: '#059669',
-    minWidth: 68,
-    alignItems: 'center',
-  },
-  renameSaveBtnDisabled: {
-    opacity: 0.45,
-  },
-  renameSaveText: {
-    color: '#ffffff',
-    fontSize: 13,
-    fontWeight: '700',
   },
 });

@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  ActivityIndicator,
   Animated,
   BackHandler,
   KeyboardAvoidingView,
@@ -36,6 +35,7 @@ import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
 import { notifyAgentCompleted } from '../lib/notifications';
 import { KittyLoader } from '../components/KittyLoader';
+import { DialogActions } from '../components/DialogActions';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StatusLed } from '../components/StatusLed';
 import { RackAlertBanner } from '../components/RackAlertBanner';
@@ -650,7 +650,7 @@ export function SessionsScreen({
   const syncedPagerTargetRef = useRef<string | null>(null);
   const pagerContentWidthRef = useRef<number>(0);
 
-  // Custom zero-native-spinner Kitty pull-to-refresh
+  // Only a pull gesture should expand the refresh banner.
   const [pullHeight] = useState(() => new Animated.Value(0));
   const [pullState, setPullState] = useState<'idle' | 'pulling' | 'ready' | 'refreshing'>('idle');
   const pullStateRef = useRef<'idle' | 'pulling' | 'ready' | 'refreshing'>('idle');
@@ -664,14 +664,7 @@ export function SessionsScreen({
   }, []);
 
   useEffect(() => {
-    if (refreshing) {
-      pullStateRef.current = 'refreshing';
-      Animated.timing(pullHeight, {
-        toValue: 54,
-        duration: 160,
-        useNativeDriver: false,
-      }).start();
-    } else if (pullStateRef.current === 'refreshing') {
+    if (!refreshing && pullStateRef.current === 'refreshing') {
       Animated.timing(pullHeight, {
         toValue: 0,
         duration: 220,
@@ -716,7 +709,7 @@ export function SessionsScreen({
     pullTouchStartRef.current = null;
     if (refreshing) return;
     if (pullStateRef.current === 'ready') {
-      pullStateRef.current = 'refreshing';
+      setPullStateSynced('refreshing');
       Animated.timing(pullHeight, {
         toValue: 54,
         duration: 140,
@@ -983,7 +976,6 @@ export function SessionsScreen({
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
-    confirmText: string;
     icon: 'close-circle-outline' | 'trash-outline';
     onConfirm: () => Promise<void>;
   } | null>(null);
@@ -993,9 +985,8 @@ export function SessionsScreen({
     if (!config || busyWindowKey) return;
     const displayTitle = win.title || fallbackTitle || `Window #${win.id}`;
     setConfirmState({
-      title: '关闭窗口',
-      message: `确定要在电脑上关闭「${displayTitle}」吗？`,
-      confirmText: '关闭',
+      title: t('sessions.closeWindowTitle'),
+      message: t('sessions.closeWindowMsg', { title: displayTitle }),
       icon: 'close-circle-outline',
       onConfirm: async () => {
         const key = `${socket}-${win.id}`;
@@ -1035,9 +1026,8 @@ export function SessionsScreen({
     if (!config || busyWindowKey) return;
     const displayTitle = tab.title || `Tab #${tab.id}`;
     setConfirmState({
-      title: '关闭标签页',
-      message: `确定要在电脑上关闭标签页「${displayTitle}」及其所有分屏吗？`,
-      confirmText: '关闭',
+      title: t('sessions.closeTabTitle'),
+      message: t('sessions.closeTabMsg', { title: displayTitle }),
       icon: 'close-circle-outline',
       onConfirm: async () => {
         const key = `${socket}-tab-${tab.id}`;
@@ -1218,7 +1208,7 @@ export function SessionsScreen({
 
           <View style={styles.cardActions}>
             {isBusy ? (
-              <ActivityIndicator size="small" color={palette.accent} />
+              <KittyLoader size="xs" />
             ) : (
               <>
                 <TouchableOpacity
@@ -1604,8 +1594,8 @@ export function SessionsScreen({
                 },
               ]}
             >
-              {refreshing ? (
-                <ActivityIndicator size="small" color={palette.accent} />
+              {refreshing && pullState === 'idle' ? (
+                <KittyLoader size="xs" />
               ) : (
                 <Ionicons name="refresh" size={19} color={palette.text} />
               )}
@@ -1996,23 +1986,21 @@ export function SessionsScreen({
           alignItems: 'center',
           justifyContent: 'center',
           backgroundColor: palette.surface,
-          borderBottomWidth: refreshing || pullState !== 'idle' ? StyleSheet.hairlineWidth : 0,
+          borderBottomWidth: pullState !== 'idle' ? StyleSheet.hairlineWidth : 0,
           borderBottomColor: palette.border,
         }}
       >
-        {(refreshing || pullState !== 'idle') && (
+        {pullState !== 'idle' && (
           <KittyLoader
             size="sm"
             horizontal
-            blinkOnly
-            eyeColor={palette.surface}
-            label={
-              refreshing || pullState === 'refreshing'
-                ? '正在刷新 Kitty 会话...'
+            label={t(
+              pullState === 'refreshing'
+                ? 'sessions.pullRefreshing'
                 : pullState === 'ready'
-                  ? '松开刷新 Kitty 会话'
-                  : '下拉刷新'
-            }
+                  ? 'sessions.pullRelease'
+                  : 'sessions.pullHint'
+            )}
           />
         )}
       </Animated.View>
@@ -2222,7 +2210,7 @@ export function SessionsScreen({
                                 </View>
                                 <View style={styles.kittyTabGroupActions}>
                                   {isTabBusy ? (
-                                    <ActivityIndicator size="small" color={palette.accent} />
+                                    <KittyLoader size="xs" />
                                   ) : (
                                     <>
                                       <TouchableOpacity
@@ -2549,7 +2537,7 @@ export function SessionsScreen({
               accessibilityLabel="Broadcast to selected sessions"
             >
               {broadcasting ? (
-                <ActivityIndicator size="small" color={palette.accentText} />
+                <KittyLoader size="xs" color={palette.accentText} />
               ) : (
                 <>
                   <Ionicons name="send" size={14} color={palette.accentText} />
@@ -2665,7 +2653,7 @@ export function SessionsScreen({
           >
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
-                新建终端 · {launchTarget?.name ?? ''}
+                {t('sessions.launchTitle', { name: launchTarget?.name ?? '' })}
               </Text>
               <TouchableOpacity
                 onPress={() => {
@@ -2677,7 +2665,7 @@ export function SessionsScreen({
             </View>
 
             <View style={styles.modalField}>
-              <Text style={[styles.modalLabel, { color: palette.text }]}>打开方式</Text>
+              <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchMode')}</Text>
               <View style={styles.segmentedRow}>
                 {LAUNCH_MODES.map((m) => {
                   const selected = launchMode === m.id;
@@ -2706,11 +2694,11 @@ export function SessionsScreen({
             </View>
 
             <View style={styles.modalField}>
-              <Text style={[styles.modalLabel, { color: palette.text }]}>标题（可选）</Text>
+              <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchNameLabel')}</Text>
               <TextInput
                 value={launchTitle}
                 onChangeText={setLaunchTitle}
-                placeholder="例如：Claude Code"
+                placeholder={t('sessions.launchNamePlaceholder')}
                 placeholderTextColor={palette.textMuted}
                 style={[
                   styles.modalInput,
@@ -2720,11 +2708,11 @@ export function SessionsScreen({
             </View>
 
             <View style={styles.modalField}>
-              <Text style={[styles.modalLabel, { color: palette.text }]}>工作目录 CWD（可选）</Text>
+              <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchCwdLabel')}</Text>
               <TextInput
                 value={launchCwd}
                 onChangeText={setCustomCwd}
-                placeholder="例如：~/projects/my-app"
+                placeholder={t('sessions.launchCwdPlaceholder')}
                 placeholderTextColor={palette.textMuted}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -2735,30 +2723,12 @@ export function SessionsScreen({
               />
             </View>
 
-            <View style={styles.modalFooter}>
-              <TouchableOpacity
-                onPress={() => setLaunchTarget(null)}
-                disabled={launching}
-                style={[styles.modalCancelBtn, { backgroundColor: palette.surfaceElevated }]}
-              >
-                <Text style={[styles.modalCancelText, { color: palette.text }]}>取消</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={handleConfirmLaunch}
-                disabled={launching}
-                style={[
-                  styles.modalConfirmBtn,
-                  { backgroundColor: palette.accent },
-                  launching && { opacity: 0.6 },
-                ]}
-              >
-                {launching ? (
-                  <ActivityIndicator size="small" color={palette.accentText} />
-                ) : (
-                  <Text style={[styles.modalConfirmText, { color: palette.accentText }]}>启动</Text>
-                )}
-              </TouchableOpacity>
-            </View>
+            <DialogActions
+              confirmText={t('common.launch')}
+              busy={launching}
+              onCancel={() => setLaunchTarget(null)}
+              onConfirm={handleConfirmLaunch}
+            />
           </View>
         </TouchableOpacity>
       </Modal>
@@ -2787,7 +2757,7 @@ export function SessionsScreen({
             onStartShouldSetResponder={() => true}
           >
             <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: palette.text }]}>重命名窗口</Text>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>{t('sessions.renameTitle')}</Text>
               <TouchableOpacity
                 onPress={() => {
                   if (!renaming) setRenameTarget(null);
@@ -2798,11 +2768,11 @@ export function SessionsScreen({
             </View>
 
             <View style={styles.modalField}>
-              <Text style={[styles.modalLabel, { color: palette.text }]}>窗口标题</Text>
+              <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.renameLabel')}</Text>
               <TextInput
                 value={renameText}
                 onChangeText={setRenameText}
-                placeholder="输入新的窗口标题"
+                placeholder={t('sessions.renamePlaceholder')}
                 placeholderTextColor={palette.textMuted}
                 autoFocus
                 style={[
@@ -2813,30 +2783,13 @@ export function SessionsScreen({
               />
             </View>
 
-            <View style={styles.modalFooter}>
-              <TouchableOpacity
-                onPress={() => setRenameTarget(null)}
-                disabled={renaming}
-                style={[styles.modalCancelBtn, { backgroundColor: palette.surfaceElevated }]}
-              >
-                <Text style={[styles.modalCancelText, { color: palette.text }]}>取消</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                onPress={handleConfirmRename}
-                disabled={renaming || !renameText.trim()}
-                style={[
-                  styles.modalConfirmBtn,
-                  { backgroundColor: palette.accent },
-                  (renaming || !renameText.trim()) && { opacity: 0.5 },
-                ]}
-              >
-                {renaming ? (
-                  <ActivityIndicator size="small" color={palette.accentText} />
-                ) : (
-                  <Text style={[styles.modalConfirmText, { color: palette.accentText }]}>保存</Text>
-                )}
-              </TouchableOpacity>
-            </View>
+            <DialogActions
+              confirmText={t('common.save')}
+              busy={renaming}
+              confirmDisabled={!renameText.trim()}
+              onCancel={() => setRenameTarget(null)}
+              onConfirm={handleConfirmRename}
+            />
           </View>
         </TouchableOpacity>
       </Modal>
@@ -2845,7 +2798,7 @@ export function SessionsScreen({
         visible={confirmState !== null}
         title={confirmState?.title ?? ''}
         message={confirmState?.message ?? ''}
-        confirmText={confirmState?.confirmText ?? '确定'}
+        confirmText={t('common.close')}
         icon={confirmState?.icon}
         destructive
         busy={confirmBusy}
@@ -3854,36 +3807,6 @@ const styles = StyleSheet.create({
   },
   segmentedTextActive: {
     color: '#79c0ff',
-  },
-  modalFooter: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    gap: 10,
-    marginTop: 4,
-  },
-  modalCancelBtn: {
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderRadius: 8,
-    backgroundColor: '#21262d',
-  },
-  modalCancelText: {
-    color: '#c9d1d9',
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  modalConfirmBtn: {
-    paddingHorizontal: 18,
-    paddingVertical: 10,
-    borderRadius: 8,
-    backgroundColor: '#059669',
-    minWidth: 72,
-    alignItems: 'center',
-  },
-  modalConfirmText: {
-    color: '#ffffff',
-    fontSize: 14,
-    fontWeight: '700',
   },
   broadcastBar: {
     borderTopWidth: 1,

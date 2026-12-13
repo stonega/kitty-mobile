@@ -21,6 +21,7 @@ interface TactileKeyProps {
   tone?: TactileKeyTone;
   ledTone?: LedTone;
   disabled?: boolean;
+  busy?: boolean;
   compact?: boolean;
   haptic?: boolean;
   accessibilityLabel?: string;
@@ -36,6 +37,7 @@ export function TactileKey({
   tone = 'default',
   ledTone,
   disabled = false,
+  busy = false,
   compact = false,
   haptic = true,
   accessibilityLabel,
@@ -70,7 +72,9 @@ export function TactileKey({
 
   return (
     <Pressable
-      disabled={disabled}
+      disabled={disabled || busy}
+      accessibilityRole="button"
+      accessibilityState={{ disabled: disabled || busy, busy }}
       accessibilityLabel={accessibilityLabel ?? label}
       onPress={() => {
         if (haptic) {
@@ -133,6 +137,7 @@ const styles = StyleSheet.create({
   },
   inner: {
     flexDirection: 'row',
+    maxWidth: '100%',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,

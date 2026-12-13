@@ -1,6 +1,5 @@
 import React, { useCallback, useState, useSyncExternalStore } from 'react';
 import {
-  ActivityIndicator,
   FlatList,
   Modal,
   Platform,
@@ -12,6 +11,7 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { KittyLoader } from './KittyLoader';
 import { fetchSessions, formatCwd, getPrimaryProcessName } from '../lib/api';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
@@ -109,7 +109,11 @@ export function SessionSwitcherSheet({
                 style={styles.iconBtn}
                 accessibilityLabel="Refresh sessions"
               >
-                <Ionicons name="refresh" size={17} color="#8b949e" />
+                {loading && windows.length > 0 ? (
+                  <KittyLoader size="xs" />
+                ) : (
+                  <Ionicons name="refresh" size={17} color="#8b949e" />
+                )}
               </TouchableOpacity>
               <TouchableOpacity onPress={onClose} style={styles.iconBtn}>
                 <Ionicons name="close" size={20} color="#8b949e" />
@@ -119,8 +123,8 @@ export function SessionSwitcherSheet({
 
           {loading && windows.length === 0 ? (
             <View style={styles.centerState}>
-              <ActivityIndicator size="small" color="#79c0ff" />
-              <Text style={styles.stateSubtitle}>Loading Kitty windows...</Text>
+              <KittyLoader size="sm" />
+              <Text style={styles.stateSubtitle}>{t('sessions.waking')}</Text>
             </View>
           ) : error && windows.length === 0 ? (
             <View style={styles.centerState}>

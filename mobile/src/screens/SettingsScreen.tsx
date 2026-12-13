@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ActivityIndicator,
   BackHandler,
   KeyboardAvoidingView,
   Modal,
@@ -33,6 +32,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../lib/i18n';
 import { dictation } from '../lib/speechModels';
 import { StatusLed } from '../components/StatusLed';
+import { KittyLoader } from '../components/KittyLoader';
 import { SegmentedMeter } from '../components/SegmentedMeter';
 import {
   MAX_TERMINAL_FONT_SIZE,
@@ -934,7 +934,7 @@ export function SettingsScreen({
                 accessibilityLabel="Refresh server diagnostics"
               >
                 {metricsLoading ? (
-                  <ActivityIndicator size="small" color={palette.accent} />
+                  <KittyLoader size="xs" />
                 ) : (
                   <Ionicons name="refresh" size={16} color={palette.accent} />
                 )}
@@ -1346,7 +1346,7 @@ export function SettingsScreen({
                       ]}
                     >
                       {testing ? (
-                        <ActivityIndicator color={palette.accentText} />
+                        <KittyLoader size="xs" color={palette.accentText} />
                       ) : (
                         <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
                           {editingId ? '测试并更新' : '测试并添加'}
@@ -1387,9 +1387,9 @@ export function SettingsScreen({
 
       <ConfirmDialog
         visible={deleteTarget !== null}
-        title="删除服务器"
-        message={deleteTarget ? `确定要删除「${deleteTarget.name}」吗？` : ''}
-        confirmText="删除"
+        title={t('settings.deleteServerTitle')}
+        message={deleteTarget ? t('settings.deleteServerMsg', { name: deleteTarget.name }) : ''}
+        confirmText={t('common.delete')}
         icon="trash-outline"
         destructive
         busy={deletingProfile}
