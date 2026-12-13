@@ -333,7 +333,7 @@ export function SessionsScreen({
         try {
           res = await fetchSessions(targetConfig);
         } catch (firstErr) {
-          if (!isRefresh && (config.localUrl || config.remoteUrl)) {
+          if (!isRefresh && (config.localUrls?.length || config.localUrl || config.remoteUrl)) {
             const resolved = await resolveBestEndpoint(config);
             if (requestId !== requestIdRef.current) return;
             if (resolved.url !== targetConfig.url) {

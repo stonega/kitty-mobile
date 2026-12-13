@@ -75,17 +75,15 @@ export type AppLanguage = 'auto' | SupportedLanguage;
 export interface ServerConfig {
   url: string;
   token: string;
+  localUrls?: string[];
+  /** First LAN address, retained for single-address profiles. */
   localUrl?: string;
   remoteUrl?: string;
 }
 
-export interface ServerProfile {
+export interface ServerProfile extends ServerConfig {
   id: string;
   name: string;
-  url: string;
-  token: string;
-  localUrl?: string;
-  remoteUrl?: string;
 }
 
 export interface ServerMetrics {

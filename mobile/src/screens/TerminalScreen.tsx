@@ -388,7 +388,7 @@ export function TerminalScreen({
       wsRef.current = null;
       ws?.close();
     };
-  }, [connect, config.localUrl, config.remoteUrl, config.token]);
+  }, [connect, config.localUrls, config.localUrl, config.remoteUrl, config.token]);
 
   const sendWS = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;

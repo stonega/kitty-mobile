@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   BackHandler,
-  KeyboardAvoidingView,
   Modal,
   Platform,
   ScrollView,
@@ -21,14 +20,20 @@ import {
   checkHealth,
   fetchMetrics,
   fetchSessions,
-  isLanUrl,
   resolveBestEndpoint,
 } from '../lib/api';
+import {
+  applyPairingQr,
+  getServerUrls,
+  normalizeServerConfig,
+  serverDraft,
+} from '../lib/serverProfiles';
 import {
   APP_THEME_PRESETS,
   MONO_FONT,
   useAppTheme,
 } from '../lib/appTheme';
+import { AppSheet, SheetFooter } from '../components/AppSheet';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../lib/i18n';
 import { dictation } from '../lib/speechModels';
@@ -45,7 +50,6 @@ import {
 import type {
   AppThemePreset,
   HomeLayoutMode,
-  ServerConfig,
   ServerMetrics,
   ServerProfile,
   SessionDisplayMode,
@@ -105,20 +109,6 @@ function formatUptime(totalSec: number): string {
   return `${secs}s`;
 }
 
-function extractProfileUrls(profile: ServerProfile | null): {
-  remoteUrl: string;
-  localUrl: string;
-} {
-  if (!profile) return { remoteUrl: '', localUrl: '' };
-  const remote =
-    profile.remoteUrl?.trim() ||
-    (profile.url && !isLanUrl(profile.url) ? profile.url.trim() : '');
-  const local =
-    profile.localUrl?.trim() ||
-    (profile.url && isLanUrl(profile.url) ? profile.url.trim() : '');
-  return { remoteUrl: remote, localUrl: local };
-}
-
 export function SettingsScreen({
   profiles,
   activeProfileId,
@@ -146,13 +136,9 @@ export function SettingsScreen({
   const { t } = useI18n();
   const initialActive =
     profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
-  const initialUrls = extractProfileUrls(initialActive);
-
-  const [editingId, setEditingId] = useState<string | null>(initialActive?.id ?? null);
-  const [name, setName] = useState(initialActive?.name ?? '');
-  const [remoteUrl, setRemoteUrl] = useState(initialUrls.remoteUrl);
-  const [localUrl, setLocalUrl] = useState(initialUrls.localUrl);
-  const [token, setToken] = useState(initialActive?.token ?? '');
+  const [draft, setDraft] = useState(() => serverDraft(initialActive));
+  const { id: editingId, name, remoteUrl, localUrls, token } = draft;
+  const localFields = localUrls.length ? localUrls : [''];
   const [testing, setTesting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [editorOpen, setEditorOpen] = useState(profiles.length === 0);
@@ -208,11 +194,7 @@ export function SettingsScreen({
   }, [initialActive, metricsRevision]);
 
   const startNewProfile = () => {
-    setEditingId(null);
-    setName('');
-    setRemoteUrl('');
-    setLocalUrl('');
-    setToken('');
+    setDraft(serverDraft(null));
     setStatusMsg(null);
     setSetupGuideOpen(true);
     setManualInputOpen(false);
@@ -220,12 +202,7 @@ export function SettingsScreen({
   };
 
   const startEditProfile = (profile: ServerProfile) => {
-    const urls = extractProfileUrls(profile);
-    setEditingId(profile.id);
-    setName(profile.name);
-    setRemoteUrl(urls.remoteUrl);
-    setLocalUrl(urls.localUrl);
-    setToken(profile.token);
+    setDraft(serverDraft(profile));
     setStatusMsg(null);
     setSetupGuideOpen(false);
     setManualInputOpen(true);
@@ -265,12 +242,7 @@ export function SettingsScreen({
       if (editingId === profile.id) {
         const fallback = remaining.find((p) => p.id === nextActiveId) ?? null;
         if (fallback) {
-          const fallbackUrls = extractProfileUrls(fallback);
-          setEditingId(fallback.id);
-          setName(fallback.name);
-          setRemoteUrl(fallbackUrls.remoteUrl);
-          setLocalUrl(fallbackUrls.localUrl);
-          setToken(fallback.token);
+          setDraft(serverDraft(fallback));
         } else {
           startNewProfile();
         }
@@ -286,7 +258,7 @@ export function SettingsScreen({
     if (!permission?.granted) {
       const res = await requestPermission();
       if (!res.granted) {
-        setStatusMsg({ ok: false, text: '需要相机权限才能扫描配对二维码' });
+        setStatusMsg({ ok: false, text: t('settings.cameraRequired') });
         return;
       }
     }
@@ -294,113 +266,51 @@ export function SettingsScreen({
   };
 
   const handleBarcodeScanned = ({ data }: { data: string }) => {
+    setScannerOpen(false);
     try {
-      const parsed = JSON.parse(data);
-      const qrUrl = typeof parsed.url === 'string' ? parsed.url.trim() : '';
-      const qrLocalUrl = typeof parsed.local_url === 'string' ? parsed.local_url.trim() : '';
-
-      if (qrLocalUrl) {
-        setLocalUrl(qrLocalUrl);
-      }
-      if (qrUrl) {
-        if (isLanUrl(qrUrl)) {
-          if (!qrLocalUrl) {
-            setLocalUrl(qrUrl);
-          }
-          setRemoteUrl('');
-        } else {
-          setRemoteUrl(qrUrl);
-          if (!qrLocalUrl) {
-            setLocalUrl('');
-          }
-        }
-      }
-
-      const nameSourceUrl = qrUrl || qrLocalUrl;
-      if (nameSourceUrl && !name.trim()) {
-        const suggested =
-          (typeof parsed.name === 'string' && parsed.name.trim()) ||
-          (typeof parsed.host === 'string' && parsed.host.trim()) ||
-          deriveNameFromUrl(nameSourceUrl);
-        setName(suggested);
-      }
-
-      if (parsed.token && typeof parsed.token === 'string') {
-        setToken(parsed.token);
-      }
-      setScannerOpen(false);
+      const { merged, ...next } = applyPairingQr(data, profiles, draft);
+      if (!next.name) next.name = deriveNameFromUrl(next.remoteUrl || next.localUrls[0]);
+      setDraft(next);
       setManualInputOpen(true);
       setSetupGuideOpen(false);
-      setStatusMsg({ ok: true, text: '已从二维码填入连接信息，请点击测试并保存' });
+      setStatusMsg({
+        ok: true,
+        text: merged ? t('settings.qrMerged', { name: next.name }) : t('settings.qrFilled'),
+      });
     } catch {
-      setScannerOpen(false);
-      setStatusMsg({ ok: false, text: '二维码格式无法识别' });
+      setStatusMsg({ ok: false, text: t('settings.qrInvalid') });
     }
   };
 
   const handleTestAndSave = async () => {
-    const trimmedRemoteUrl = remoteUrl.trim().replace(/\/+$/, '');
-    const trimmedLocalUrl = localUrl.trim().replace(/\/+$/, '');
-    const primaryUrl = trimmedRemoteUrl || trimmedLocalUrl;
-    const trimmedToken = token.trim();
-    const trimmedName = name.trim() || deriveNameFromUrl(primaryUrl);
-
-    if (!primaryUrl) {
-      setStatusMsg({ ok: false, text: '请至少填写外网隧道地址或局域网地址' });
+    const candidate = normalizeServerConfig(draft);
+    if (!candidate.url) {
+      setStatusMsg({ ok: false, text: t('settings.urlRequired') });
       return;
     }
     setTesting(true);
     setStatusMsg(null);
     try {
-      const candidate: ServerConfig = {
-        url: primaryUrl,
-        token: trimmedToken,
-        ...(trimmedLocalUrl ? { localUrl: trimmedLocalUrl } : {}),
-        ...(trimmedRemoteUrl ? { remoteUrl: trimmedRemoteUrl } : {}),
-      };
       const resolved = await resolveBestEndpoint(candidate);
-      await checkHealth(resolved.url);
-      const sessions = await fetchSessions({ url: resolved.url, token: trimmedToken });
+      if (resolved.latencyMs === undefined) await checkHealth(resolved.url);
+      const sessions = await fetchSessions({ url: resolved.url, token: candidate.token });
+      const profile: ServerProfile = {
+        id: editingId ?? generateProfileId(),
+        name: name.trim() || deriveNameFromUrl(candidate.url),
+        ...candidate,
+      };
+      const nextProfiles = editingId
+        ? profiles.map((p) => p.id === editingId ? profile : p)
+        : [...profiles, profile];
 
-      let nextProfiles: ServerProfile[];
-      let nextActiveId: string;
-
-      if (editingId && profiles.some((p) => p.id === editingId)) {
-        nextActiveId = editingId;
-        nextProfiles = profiles.map((p) =>
-          p.id === editingId
-            ? {
-                ...p,
-                name: trimmedName,
-                url: primaryUrl,
-                token: trimmedToken,
-                localUrl: trimmedLocalUrl || undefined,
-                remoteUrl: trimmedRemoteUrl || undefined,
-              }
-            : p
-        );
-      } else {
-        const newProfile: ServerProfile = {
-          id: generateProfileId(),
-          name: trimmedName,
-          url: primaryUrl,
-          token: trimmedToken,
-          ...(trimmedLocalUrl ? { localUrl: trimmedLocalUrl } : {}),
-          ...(trimmedRemoteUrl ? { remoteUrl: trimmedRemoteUrl } : {}),
-        };
-        nextActiveId = newProfile.id;
-        nextProfiles = [...profiles, newProfile];
-        setEditingId(newProfile.id);
-      }
-
-      await onSaveProfiles(nextProfiles, nextActiveId);
-      setName(trimmedName);
-      setRemoteUrl(trimmedRemoteUrl);
-      setLocalUrl(trimmedLocalUrl);
-      setToken(trimmedToken);
+      await onSaveProfiles(nextProfiles, profile.id);
+      setDraft(serverDraft(profile));
       setStatusMsg({
         ok: true,
-        text: `连接成功 (${resolved.route === 'lan' ? 'LAN' : 'REMOTE'})！发现 ${sessions.instances.length} 个 Kitty 实例`,
+        text: t('settings.connectSuccess', {
+          route: resolved.route.toUpperCase(),
+          count: sessions.instances.length,
+        }),
       });
       setTimeout(() => {
         setEditorOpen(false);
@@ -461,6 +371,7 @@ export function SettingsScreen({
 
             <View style={styles.profilesList}>
               {profiles.map((profile) => {
+                const { remoteUrl: remote, localUrls: locals } = getServerUrls(profile);
                 const isActive = profile.id === activeProfileId;
                 const isEditing = editorOpen && profile.id === editingId;
                 return (
@@ -503,14 +414,16 @@ export function SettingsScreen({
                             </View>
                           )}
                         </View>
-                        <Text style={[styles.profileUrl, { color: palette.textMuted }]} numberOfLines={1}>
-                          {profile.remoteUrl || profile.url}
-                        </Text>
-                        {Boolean(profile.localUrl && profile.localUrl !== (profile.remoteUrl || profile.url)) && (
-                          <Text style={[styles.profileLocalUrl, { color: palette.success }]} numberOfLines={1}>
-                            LAN · {profile.localUrl}
+                        {remote ? (
+                          <Text style={[styles.profileUrl, { color: palette.textMuted }]} numberOfLines={1}>
+                            {remote}
                           </Text>
-                        )}
+                        ) : null}
+                        {locals.map((url) => (
+                          <Text key={url} style={[styles.profileLocalUrl, { color: palette.success }]} numberOfLines={1}>
+                            LAN · {url}
+                          </Text>
+                        ))}
                       </View>
                     </TouchableOpacity>
 
@@ -1013,355 +926,303 @@ export function SettingsScreen({
         )}
       </ScrollView>
 
-      {/* Edit / Add Server Bottom Sheet */}
-      <Modal
+      <AppSheet
         visible={editorOpen}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setEditorOpen(false)}
+        onClose={() => setEditorOpen(false)}
+        title={t(editingId ? 'settings.editServer' : 'settings.addServer')}
+        icon="server-outline"
+        action={editingId && profiles.length > 0 ? (
+          <TouchableOpacity onPress={startNewProfile} hitSlop={6}>
+            <Text style={[styles.resetFormText, { color: palette.accent }]}>{t('settings.switchToAdd')}</Text>
+          </TouchableOpacity>
+        ) : null}
       >
-        <View style={{ flex: 1, justifyContent: 'flex-end', backgroundColor: 'rgba(0,0,0,0.58)' }}>
+        <ScrollView
+          style={styles.editorScroll}
+          nestedScrollEnabled
+          keyboardDismissMode="on-drag"
+          contentContainerStyle={{ padding: 18, gap: 14 }}
+          keyboardShouldPersistTaps="handled"
+        >
           <TouchableOpacity
-            style={{ flex: 1 }}
-            activeOpacity={1}
-            onPress={() => setEditorOpen(false)}
-          />
-          <KeyboardAvoidingView
-            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            onPress={handleOpenScanner}
+            style={[
+              styles.qrBtn,
+              { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+            ]}
           >
-            <View
-              style={{
-                backgroundColor: palette.surface,
-                borderTopLeftRadius: 20,
-                borderTopRightRadius: 20,
-                borderTopWidth: 1,
-                borderColor: palette.border,
-                maxHeight: '88%',
-                paddingBottom: 16,
-              }}
+            <Ionicons name="qr-code-outline" size={20} color={palette.accent} />
+            <Text style={[styles.qrBtnText, { color: palette.accent }]}>{t('settings.scanQr')}</Text>
+          </TouchableOpacity>
+
+          <View
+            style={[
+              styles.setupGuideCard,
+              { backgroundColor: palette.bg, borderColor: palette.border },
+            ]}
+          >
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => setSetupGuideOpen((v) => !v)}
+              style={styles.setupGuideHeader}
             >
-              <View style={{ alignItems: 'center', paddingTop: 10, paddingBottom: 4 }}>
-                <View
-                  style={{
-                    width: 38,
-                    height: 4,
-                    borderRadius: 2,
-                    backgroundColor: palette.border,
-                  }}
+              <View style={styles.setupGuideHeaderLeft}>
+                <Ionicons name="terminal-outline" size={15} color={palette.accent} />
+                <Text style={[styles.setupGuideTitle, { color: palette.text }]}>
+                  {t('settings.setupGuide')}
+                </Text>
+              </View>
+              <Ionicons
+                name={setupGuideOpen ? 'chevron-up' : 'chevron-down'}
+                size={16}
+                color={palette.textMuted}
+              />
+            </TouchableOpacity>
+
+            {setupGuideOpen && (
+              <View style={styles.setupGuideBody}>
+                <View style={styles.setupStep}>
+                  <Text style={[styles.setupStepTitle, { color: palette.text }]}>
+                    {t('settings.setupStep1')}
+                  </Text>
+                  <View
+                    style={[
+                      styles.codeBox,
+                      { backgroundColor: palette.surface, borderColor: palette.border },
+                    ]}
+                  >
+                    <Text
+                      selectable
+                      style={[styles.codeText, { color: palette.text }]}
+                      numberOfLines={2}
+                    >
+                      {DESKTOP_INSTALL_CMD}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => handleCopyCommand('install', DESKTOP_INSTALL_CMD)}
+                      style={[
+                        styles.copyMiniBtn,
+                        { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                      ]}
+                    >
+                      <Ionicons
+                        name={copiedCmd === 'install' ? 'checkmark' : 'copy-outline'}
+                        size={13}
+                        color={copiedCmd === 'install' ? palette.success : palette.textMuted}
+                      />
+                      <Text
+                        style={[
+                          styles.copyMiniText,
+                          { color: copiedCmd === 'install' ? palette.success : palette.textMuted },
+                        ]}
+                      >
+                        {copiedCmd === 'install' ? t('common.copied') : t('common.copy')}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>
+                    {t('settings.setupStep1Hint')}
+                  </Text>
+                </View>
+
+                <View style={styles.setupStep}>
+                  <Text style={[styles.setupStepTitle, { color: palette.text }]}>
+                    {t('settings.setupStep2')}
+                  </Text>
+                  <View
+                    style={[
+                      styles.codeBox,
+                      { backgroundColor: palette.surface, borderColor: palette.border },
+                    ]}
+                  >
+                    <Text selectable style={[styles.codeText, { color: palette.text }]}>
+                      {DESKTOP_START_CMD}
+                    </Text>
+                    <TouchableOpacity
+                      onPress={() => handleCopyCommand('start', DESKTOP_START_CMD)}
+                      style={[
+                        styles.copyMiniBtn,
+                        { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                      ]}
+                    >
+                      <Ionicons
+                        name={copiedCmd === 'start' ? 'checkmark' : 'copy-outline'}
+                        size={13}
+                        color={copiedCmd === 'start' ? palette.success : palette.textMuted}
+                      />
+                      <Text
+                        style={[
+                          styles.copyMiniText,
+                          { color: copiedCmd === 'start' ? palette.success : palette.textMuted },
+                        ]}
+                      >
+                        {copiedCmd === 'start' ? t('common.copied') : t('common.copy')}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>
+                    {t('settings.setupStep2Hint')}
+                  </Text>
+                </View>
+
+                <Text style={[styles.setupStepTitle, { color: palette.text }]}>
+                  {t('settings.setupStep3')}
+                </Text>
+              </View>
+            )}
+          </View>
+
+          {(editingId || manualInputOpen) && (
+            <>
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: palette.text }]}>{t('settings.nameLabel')}</Text>
+                <TextInput
+                  value={name}
+                  onChangeText={(name) => setDraft({ ...draft, name })}
+                  placeholder={t('settings.namePlaceholder')}
+                  placeholderTextColor={palette.textMuted}
+                  autoCorrect={false}
+                  style={[
+                    styles.input,
+                    { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                  ]}
                 />
               </View>
-              <View
-                style={[
-                  styles.sectionHeaderRow,
-                  { paddingHorizontal: 18, paddingVertical: 10, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: palette.border },
-                ]}
-              >
-                <Text style={[styles.formTitle, { color: palette.text }]}>
-                  {editingId ? '编辑服务器' : '新增服务器'}
-                </Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-                  {editingId && profiles.length > 0 && (
-                    <TouchableOpacity onPress={startNewProfile}>
-                      <Text style={[styles.resetFormText, { color: palette.accent }]}>切换为新增</Text>
-                    </TouchableOpacity>
-                  )}
-                  <TouchableOpacity
-                    onPress={() => setEditorOpen(false)}
-                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  >
-                    <Ionicons name="close" size={22} color={palette.textMuted} />
-                  </TouchableOpacity>
-                </View>
+
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: palette.text }]}>{t('settings.remoteUrlLabel')}</Text>
+                <TextInput
+                  value={remoteUrl}
+                  onChangeText={(remoteUrl) => setDraft({ ...draft, remoteUrl })}
+                  placeholder="https://kitty.example.com"
+                  placeholderTextColor={palette.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  keyboardType="url"
+                  style={[
+                    styles.input,
+                    { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                  ]}
+                />
               </View>
 
-              <ScrollView
-                contentContainerStyle={{ padding: 18, gap: 14 }}
-                keyboardShouldPersistTaps="handled"
-              >
-                <TouchableOpacity
-                  onPress={handleOpenScanner}
-                  style={[
-                    styles.qrBtn,
-                    { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-                  ]}
-                >
-                  <Ionicons name="qr-code-outline" size={20} color={palette.accent} />
-                  <Text style={[styles.qrBtnText, { color: palette.accent }]}>扫描 kitty-bridge 配对二维码</Text>
-                </TouchableOpacity>
-
-                <View
-                  style={[
-                    styles.setupGuideCard,
-                    { backgroundColor: palette.bg, borderColor: palette.border },
-                  ]}
-                >
-                  <TouchableOpacity
-                    activeOpacity={0.75}
-                    onPress={() => setSetupGuideOpen((v) => !v)}
-                    style={styles.setupGuideHeader}
-                  >
-                    <View style={styles.setupGuideHeaderLeft}>
-                      <Ionicons name="terminal-outline" size={15} color={palette.accent} />
-                      <Text style={[styles.setupGuideTitle, { color: palette.text }]}>
-                        电脑端配置说明
-                      </Text>
-                    </View>
-                    <Ionicons
-                      name={setupGuideOpen ? 'chevron-up' : 'chevron-down'}
-                      size={16}
-                      color={palette.textMuted}
-                    />
-                  </TouchableOpacity>
-
-                  {setupGuideOpen && (
-                    <View style={styles.setupGuideBody}>
-                      <View style={styles.setupStep}>
-                        <Text style={[styles.setupStepTitle, { color: palette.text }]}>
-                          1. 在电脑终端一键安装并开启 Kitty 远程控制
-                        </Text>
-                        <View
-                          style={[
-                            styles.codeBox,
-                            { backgroundColor: palette.surface, borderColor: palette.border },
-                          ]}
-                        >
-                          <Text
-                            selectable
-                            style={[styles.codeText, { color: palette.text }]}
-                            numberOfLines={2}
-                          >
-                            {DESKTOP_INSTALL_CMD}
-                          </Text>
-                          <TouchableOpacity
-                            onPress={() => handleCopyCommand('install', DESKTOP_INSTALL_CMD)}
-                            style={[
-                              styles.copyMiniBtn,
-                              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                            ]}
-                          >
-                            <Ionicons
-                              name={copiedCmd === 'install' ? 'checkmark' : 'copy-outline'}
-                              size={13}
-                              color={copiedCmd === 'install' ? palette.success : palette.textMuted}
-                            />
-                            <Text
-                              style={[
-                                styles.copyMiniText,
-                                { color: copiedCmd === 'install' ? palette.success : palette.textMuted },
-                              ]}
-                            >
-                              {copiedCmd === 'install' ? '已复制' : '复制'}
-                            </Text>
-                          </TouchableOpacity>
-                        </View>
-                        <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>
-                          安装完成后请重启电脑端 Kitty 使配置生效
-                        </Text>
-                      </View>
-
-                      <View style={styles.setupStep}>
-                        <Text style={[styles.setupStepTitle, { color: palette.text }]}>
-                          2. 启动桥接服务并生成配对二维码
-                        </Text>
-                        <View
-                          style={[
-                            styles.codeBox,
-                            { backgroundColor: palette.surface, borderColor: palette.border },
-                          ]}
-                        >
-                          <Text selectable style={[styles.codeText, { color: palette.text }]}>
-                            {DESKTOP_START_CMD}
-                          </Text>
-                          <TouchableOpacity
-                            onPress={() => handleCopyCommand('start', DESKTOP_START_CMD)}
-                            style={[
-                              styles.copyMiniBtn,
-                              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                            ]}
-                          >
-                            <Ionicons
-                              name={copiedCmd === 'start' ? 'checkmark' : 'copy-outline'}
-                              size={13}
-                              color={copiedCmd === 'start' ? palette.success : palette.textMuted}
-                            />
-                            <Text
-                              style={[
-                                styles.copyMiniText,
-                                { color: copiedCmd === 'start' ? palette.success : palette.textMuted },
-                              ]}
-                            >
-                              {copiedCmd === 'start' ? '已复制' : '复制'}
-                            </Text>
-                          </TouchableOpacity>
-                        </View>
-                        <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>
-                          仅在局域网内使用可直接运行 kitty-bridge
-                        </Text>
-                      </View>
-
-                      <Text style={[styles.setupStepTitle, { color: palette.text }]}>
-                        3. 点击上方扫码按钮扫描终端二维码，或手动填入地址与 Token
-                      </Text>
-                    </View>
-                  )}
-                </View>
-
-                {!editingId && !manualInputOpen ? (
-                  <>
-                    {statusMsg && (
-                      <View
-                        style={[
-                          styles.statusBox,
-                          statusMsg.ok
-                            ? { backgroundColor: `${palette.success}22`, borderColor: palette.success }
-                            : { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
-                        ]}
-                      >
-                        <Text
-                          style={
-                            statusMsg.ok
-                              ? { color: palette.success, fontSize: 13 }
-                              : { color: palette.danger, fontSize: 13 }
-                          }
-                        >
-                          {statusMsg.text}
-                        </Text>
-                      </View>
-                    )}
-
-                    <TouchableOpacity
-                      activeOpacity={0.75}
-                      onPress={() => {
-                        setManualInputOpen(true);
-                        setSetupGuideOpen(false);
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: palette.text }]}>{t('settings.lanUrlLabel')}</Text>
+                {localFields.map((url, index) => (
+                  <View key={index} style={styles.lanRow}>
+                    <TextInput
+                      value={url}
+                      onChangeText={(value) => {
+                        const updated = [...localFields];
+                        updated[index] = value;
+                        setDraft({ ...draft, localUrls: updated });
                       }}
+                      accessibilityLabel={`${t('settings.lanUrlLabel')} ${index + 1}`}
+                      placeholder="http://192.168.1.10:8787"
+                      placeholderTextColor={palette.textMuted}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      keyboardType="url"
                       style={[
-                        styles.manualToggleBtn,
-                        { backgroundColor: palette.bg, borderColor: palette.border },
+                        styles.input,
+                        { flex: 1, backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
                       ]}
-                    >
-                      <Ionicons name="create-outline" size={17} color={palette.text} />
-                      <Text style={[styles.manualToggleText, { color: palette.text }]}>
-                        手动输入连接信息
-                      </Text>
-                    </TouchableOpacity>
-                  </>
-                ) : (
-                  <>
-                    <View style={styles.field}>
-                      <Text style={[styles.label, { color: palette.text }]}>名称</Text>
-                      <TextInput
-                        value={name}
-                        onChangeText={setName}
-                        placeholder="例如：Work Mac / Home Linux"
-                        placeholderTextColor={palette.textMuted}
-                        autoCorrect={false}
-                        style={[
-                          styles.input,
-                          { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                        ]}
-                      />
-                    </View>
-
-                    <View style={styles.field}>
-                      <Text style={[styles.label, { color: palette.text }]}>Remote URL (外网隧道地址)</Text>
-                      <TextInput
-                        value={remoteUrl}
-                        onChangeText={setRemoteUrl}
-                        placeholder="https://kitty.example.com"
-                        placeholderTextColor={palette.textMuted}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        keyboardType="url"
-                        style={[
-                          styles.input,
-                          { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                        ]}
-                      />
-                    </View>
-
-                    <View style={styles.field}>
-                      <Text style={[styles.label, { color: palette.text }]}>LAN URL (局域网地址，可选)</Text>
-                      <TextInput
-                        value={localUrl}
-                        onChangeText={setLocalUrl}
-                        placeholder="http://192.168.1.10:8787"
-                        placeholderTextColor={palette.textMuted}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        keyboardType="url"
-                        style={[
-                          styles.input,
-                          { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                        ]}
-                      />
-                      <Text style={[styles.hint, { color: palette.textMuted }]}>
-                        两者至少填写一项；同时配置时在局域网内自动直连，切换 4G/5G 时自动回落外网隧道
-                      </Text>
-                    </View>
-
-                    <View style={styles.field}>
-                      <Text style={[styles.label, { color: palette.text }]}>Auth Token</Text>
-                      <TextInput
-                        value={token}
-                        onChangeText={setToken}
-                        placeholder="粘贴 kitty-bridge 启动时输出的 token"
-                        placeholderTextColor={palette.textMuted}
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        secureTextEntry
-                        style={[
-                          styles.input,
-                          { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                        ]}
-                      />
-                    </View>
-
-                    {statusMsg && (
-                      <View
-                        style={[
-                          styles.statusBox,
-                          statusMsg.ok
-                            ? { backgroundColor: `${palette.success}22`, borderColor: palette.success }
-                            : { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
-                        ]}
+                    />
+                    {localFields.length > 1 && (
+                      <TouchableOpacity
+                        accessibilityRole="button"
+                        accessibilityLabel={t('settings.removeLanUrl', { index: index + 1 })}
+                        onPress={() => setDraft({
+                          ...draft,
+                          localUrls: localFields.filter((_, i) => i !== index),
+                        })}
+                        style={styles.profileActionBtn}
                       >
-                        <Text
-                          style={
-                            statusMsg.ok
-                              ? { color: palette.success, fontSize: 13 }
-                              : { color: palette.danger, fontSize: 13 }
-                          }
-                        >
-                          {statusMsg.text}
-                        </Text>
-                      </View>
+                        <Ionicons name="remove-circle-outline" size={20} color={palette.danger} />
+                      </TouchableOpacity>
                     )}
+                  </View>
+                ))}
+                <TouchableOpacity
+                  accessibilityRole="button"
+                  onPress={() => setDraft({ ...draft, localUrls: [...localFields, ''] })}
+                  style={[styles.lanRow, { alignSelf: 'flex-start', paddingVertical: 6 }]}
+                >
+                  <Ionicons name="add-circle-outline" size={18} color={palette.accent} />
+                  <Text style={[styles.label, { color: palette.accent }]}>{t('settings.addLanUrl')}</Text>
+                </TouchableOpacity>
+                <Text style={[styles.hint, { color: palette.textMuted }]}>
+                  {t('settings.urlHint')}
+                </Text>
+              </View>
 
-                    <TouchableOpacity
-                      onPress={handleTestAndSave}
-                      disabled={testing}
-                      style={[
-                        styles.saveBtn,
-                        { backgroundColor: palette.accent },
-                        testing && { opacity: 0.6 },
-                      ]}
-                    >
-                      {testing ? (
-                        <KittyLoader size="xs" color={palette.accentText} />
-                      ) : (
-                        <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
-                          {editingId ? '测试并更新' : '测试并添加'}
-                        </Text>
-                      )}
-                    </TouchableOpacity>
-                  </>
-                )}
-              </ScrollView>
-            </View>
-          </KeyboardAvoidingView>
-        </View>
-      </Modal>
+              <View style={styles.field}>
+                <Text style={[styles.label, { color: palette.text }]}>Auth Token</Text>
+                <TextInput
+                  value={token}
+                  onChangeText={(token) => setDraft({ ...draft, token })}
+                  placeholder={t('settings.tokenPlaceholder')}
+                  placeholderTextColor={palette.textMuted}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                  secureTextEntry
+                  style={[
+                    styles.input,
+                    { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                  ]}
+                />
+              </View>
+            </>
+          )}
+        </ScrollView>
+        <SheetFooter>
+          {statusMsg && (
+            <Text
+              accessibilityLiveRegion="polite"
+              style={[styles.editorStatus, { color: statusMsg.ok ? palette.success : palette.danger }]}
+              numberOfLines={2}
+            >
+              {statusMsg.text}
+            </Text>
+          )}
+          {!editingId && !manualInputOpen ? (
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => {
+                setManualInputOpen(true);
+                setSetupGuideOpen(false);
+              }}
+              style={[
+                styles.manualToggleBtn,
+                { backgroundColor: palette.bg, borderColor: palette.border },
+              ]}
+            >
+              <Ionicons name="create-outline" size={17} color={palette.text} />
+              <Text style={[styles.manualToggleText, { color: palette.text }]}>
+                {t('settings.manualInput')}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              onPress={handleTestAndSave}
+              disabled={testing}
+              style={[
+                styles.saveBtn,
+                { backgroundColor: palette.accent },
+                testing && { opacity: 0.6 },
+              ]}
+            >
+              {testing ? (
+                <KittyLoader size="xs" color={palette.accentText} />
+              ) : (
+                <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
+                  {t(editingId ? 'settings.testUpdate' : 'settings.testAdd')}
+                </Text>
+              )}
+            </TouchableOpacity>
+          )}
+        </SheetFooter>
+      </AppSheet>
 
       <Modal
         visible={scannerOpen}
@@ -1376,12 +1237,12 @@ export function SettingsScreen({
             onBarcodeScanned={handleBarcodeScanned}
           />
           <View style={styles.scannerOverlay}>
-            <Text style={styles.scannerHint}>对准电脑终端中 kitty-bridge 打印的二维码</Text>
+            <Text style={styles.scannerHint}>{t('settings.scannerHint')}</Text>
             <TouchableOpacity
               onPress={() => setScannerOpen(false)}
               style={styles.cancelScanBtn}
             >
-              <Text style={styles.cancelScanText}>取消</Text>
+              <Text style={styles.cancelScanText}>{t('common.cancel')}</Text>
             </TouchableOpacity>
           </View>
         </View>
@@ -1785,10 +1646,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#30363d',
   },
-  formTitle: {
-    color: '#e6edf3',
-    fontSize: 15,
-    fontWeight: '700',
+  editorScroll: {
+    flexGrow: 0,
+    flexShrink: 1,
   },
   resetFormText: {
     color: '#79c0ff',
@@ -1807,9 +1667,15 @@ const styles = StyleSheet.create({
     borderColor: '#388bfd',
   },
   qrBtnText: {
+    flexShrink: 1,
     color: '#79c0ff',
     fontSize: 14,
     fontWeight: '600',
+  },
+  lanRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
   },
   field: {
     gap: 6,
@@ -1834,29 +1700,11 @@ const styles = StyleSheet.create({
     fontSize: 12,
     lineHeight: 17,
   },
-  statusBox: {
-    padding: 12,
-    borderRadius: 10,
-    borderWidth: 1,
-  },
-  statusOk: {
-    backgroundColor: '#05966922',
-    borderColor: '#34d399',
-  },
-  statusErr: {
-    backgroundColor: '#f8514922',
-    borderColor: '#f85149',
-  },
-  statusTextOk: {
-    color: '#6ee7b7',
+  editorStatus: {
     fontSize: 13,
-  },
-  statusTextErr: {
-    color: '#ff7b72',
-    fontSize: 13,
+    lineHeight: 18,
   },
   saveBtn: {
-    marginTop: 4,
     paddingVertical: 13,
     borderRadius: 10,
     backgroundColor: '#059669',

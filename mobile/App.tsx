@@ -225,10 +225,8 @@ export default function App() {
   const config = useMemo<ServerConfig | null>(() => {
     if (!activeProfile) return null;
     return {
+      ...activeProfile,
       url: resolvedUrl || activeProfile.url,
-      token: activeProfile.token,
-      ...(activeProfile.localUrl ? { localUrl: activeProfile.localUrl } : {}),
-      ...(activeProfile.remoteUrl ? { remoteUrl: activeProfile.remoteUrl } : {}),
     };
   }, [activeProfile, resolvedUrl]);
 
@@ -244,7 +242,8 @@ export default function App() {
       for (const profile of profiles) {
         const next = nextProfiles.find((item) => item.id === profile.id);
         if (!next || next.token !== profile.token || next.url !== profile.url ||
-            next.localUrl !== profile.localUrl || next.remoteUrl !== profile.remoteUrl) {
+            next.remoteUrl !== profile.remoteUrl ||
+            JSON.stringify(next.localUrls) !== JSON.stringify(profile.localUrls)) {
           promptDrafts.clearProfile(profile.id);
         }
       }

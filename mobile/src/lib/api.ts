@@ -2,36 +2,14 @@ import type {
   RouteType,
   ServerConfig,
   ServerMetrics,
-  ServerProfile,
   SessionsResponse,
   TerminalThemeColors,
 } from '../types/kitty';
+import { getServerUrls } from './serverProfiles.ts';
+export { isLanUrl } from './serverProfiles.ts';
 
 function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
-}
-
-export function isLanUrl(url: string): boolean {
-  const trimmed = url.trim();
-  if (!trimmed) return false;
-  let hostname = '';
-  try {
-    const withScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
-      ? trimmed
-      : `http://${trimmed}`;
-    hostname = new URL(withScheme).hostname.toLowerCase();
-  } catch {
-    const match = trimmed.match(/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:\/\/)?([^/:?#]+)/);
-    hostname = (match?.[1] ?? '').toLowerCase();
-  }
-  if (!hostname) return false;
-  if (hostname === 'localhost' || hostname === '::1' || hostname === '[::1]') return true;
-  if (hostname.endsWith('.local')) return true;
-  if (hostname.startsWith('127.')) return true;
-  if (hostname.startsWith('10.')) return true;
-  if (hostname.startsWith('192.168.')) return true;
-  if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(hostname)) return true;
-  return false;
 }
 
 const LAN_PROBE_TIMEOUT_MS = 650;
@@ -43,92 +21,60 @@ export interface ResolvedEndpoint {
   latencyMs?: number;
 }
 
-async function probeHealthLatency(
-  baseUrl: string,
+function probeEndpoints(
+  urls: string[],
   timeoutMs: number
-): Promise<{ ok: boolean; latencyMs?: number }> {
-  if (!baseUrl) return { ok: false };
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const startedAt = Date.now();
-  try {
-    const res = await fetch(`${baseUrl}/api/health`, {
-      method: 'GET',
-      signal: controller.signal,
-    });
-    const latencyMs = Math.max(1, Date.now() - startedAt);
-    if (res.status === 200) {
-      return { ok: true, latencyMs };
+): Promise<{ url: string; latencyMs: number } | undefined> {
+  if (!urls.length) return Promise.resolve(undefined);
+  // All LAN candidates share one deadline. Stop as soon as one bridge responds.
+  return new Promise((resolve) => {
+    const controller = new AbortController();
+    const startedAt = Date.now();
+    const timer = setTimeout(() => finish(), timeoutMs);
+    let pending = urls.length;
+
+    function finish(url?: string) {
+      if (controller.signal.aborted) return;
+      clearTimeout(timer);
+      controller.abort();
+      resolve(url ? { url, latencyMs: Math.max(1, Date.now() - startedAt) } : undefined);
     }
-    return { ok: false };
-  } catch {
-    return { ok: false };
-  } finally {
-    clearTimeout(timer);
-  }
+
+    for (const url of urls) {
+      checkHealth(url, controller.signal).then(
+        () => finish(url),
+        () => {
+          if (--pending === 0) finish();
+        }
+      );
+    }
+  });
 }
 
-export async function resolveBestEndpoint(
-  cfg: ServerConfig | ServerProfile
-): Promise<ResolvedEndpoint> {
-  const primary = normalizeBaseUrl(cfg.url || '');
-  const explicitLocal = cfg.localUrl ? normalizeBaseUrl(cfg.localUrl) : '';
-  const explicitRemote = cfg.remoteUrl ? normalizeBaseUrl(cfg.remoteUrl) : '';
-
-  const lanUrl = explicitLocal || (primary && isLanUrl(primary) ? primary : '');
-  const remoteUrl = explicitRemote || (primary && !isLanUrl(primary) ? primary : '');
-
-  if (lanUrl && remoteUrl) {
-    const lanProbe = await probeHealthLatency(lanUrl, LAN_PROBE_TIMEOUT_MS);
-    if (lanProbe.ok) {
-      return { url: lanUrl, route: 'lan', latencyMs: lanProbe.latencyMs };
-    }
-    // LAN unreachable or timed out -> fall back to remote and measure latency
-    const remoteProbe = await probeHealthLatency(remoteUrl, REMOTE_PROBE_TIMEOUT_MS);
-    return {
-      url: remoteUrl,
-      route: 'remote',
-      ...(remoteProbe.ok ? { latencyMs: remoteProbe.latencyMs } : {}),
-    };
-  }
-
-  if (lanUrl) {
-    const lanProbe = await probeHealthLatency(lanUrl, LAN_PROBE_TIMEOUT_MS);
-    return {
-      url: lanUrl,
-      route: 'lan',
-      ...(lanProbe.ok ? { latencyMs: lanProbe.latencyMs } : {}),
-    };
-  }
+export async function resolveBestEndpoint(cfg: ServerConfig): Promise<ResolvedEndpoint> {
+  const { localUrls, remoteUrl } = getServerUrls(cfg);
+  const lan = await probeEndpoints(localUrls, LAN_PROBE_TIMEOUT_MS);
+  if (lan) return { ...lan, route: 'lan' };
   if (remoteUrl) {
-    const remoteProbe = await probeHealthLatency(remoteUrl, REMOTE_PROBE_TIMEOUT_MS);
-    return {
-      url: remoteUrl,
-      route: 'remote',
-      ...(remoteProbe.ok ? { latencyMs: remoteProbe.latencyMs } : {}),
-    };
+    const remote = await probeEndpoints([remoteUrl], REMOTE_PROBE_TIMEOUT_MS);
+    return { url: remoteUrl, route: 'remote', ...remote };
   }
-  const route: RouteType = isLanUrl(primary) ? 'lan' : 'remote';
-  const probe = primary
-    ? await probeHealthLatency(
-        primary,
-        route === 'lan' ? LAN_PROBE_TIMEOUT_MS : REMOTE_PROBE_TIMEOUT_MS
-      )
-    : { ok: false };
-  return {
-    url: primary,
-    route,
-    ...(probe.ok ? { latencyMs: probe.latencyMs } : {}),
-  };
+  // Still allow a direct connection attempt when the health check timed out.
+  return { url: localUrls[0] || '', route: localUrls.length ? 'lan' : 'remote' };
 }
 
-export async function checkHealth(url: string): Promise<{ ok: boolean; version?: string }> {
+export async function checkHealth(
+  url: string,
+  signal?: AbortSignal
+): Promise<{ ok: boolean; version?: string }> {
   const base = normalizeBaseUrl(url);
-  const res = await fetch(`${base}/api/health`);
+  const res = await fetch(`${base}/api/health`, { signal });
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
-  return res.json();
+  const health = await res.json();
+  if (health?.ok !== true) throw new Error('Invalid bridge health response');
+  return health;
 }
 
 export async function fetchMetrics(cfg: ServerConfig): Promise<ServerMetrics> {

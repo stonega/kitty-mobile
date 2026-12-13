@@ -3,6 +3,7 @@
   "version": "1.0.0",
   "main": "index.ts",
   "dependencies": {
+    "@expo/ui": "~58.1.2",
     "@expo/vector-icons": "^15.0.2",
     "@xterm/xterm": "^6.0.0",
     "expo": "~58.1.2",

@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { normalizeServerConfig } from './serverProfiles';
 import type {
   AppLanguage,
   AppThemePreset,
@@ -44,14 +45,14 @@ async function deleteItem(key: string): Promise<void> {
   await SecureStore.deleteItemAsync(key);
 }
 
-function normalizeUrl(url: string): string {
-  return url.trim().replace(/\/+$/, '');
-}
-
-function normalizeOptionalUrl(url: unknown): string | undefined {
-  if (typeof url !== 'string') return undefined;
-  const trimmed = normalizeUrl(url);
-  return trimmed.length > 0 ? trimmed : undefined;
+function normalizeProfile(profile: ServerProfile): ServerProfile | null {
+  const config = normalizeServerConfig(profile);
+  if (!config.url) return null;
+  return {
+    id: profile.id,
+    name: (typeof profile.name === 'string' && profile.name.trim()) || 'Default',
+    ...config,
+  };
 }
 
 export async function loadServerProfiles(): Promise<{
@@ -70,19 +71,8 @@ export async function loadServerProfiles(): Promise<{
         const profiles: ServerProfile[] = [];
         for (const p of parsed) {
           if (!p || typeof p !== 'object' || typeof p.id !== 'string') continue;
-          const localUrl = normalizeOptionalUrl((p as ServerProfile).localUrl);
-          const remoteUrl = normalizeOptionalUrl((p as ServerProfile).remoteUrl);
-          const primaryUrl = normalizeOptionalUrl((p as ServerProfile).url) ?? remoteUrl ?? localUrl;
-          if (!primaryUrl) continue;
-          const profile: ServerProfile = {
-            id: p.id,
-            name: typeof p.name === 'string' && p.name.trim() ? p.name.trim() : 'Default',
-            url: primaryUrl,
-            token: typeof p.token === 'string' ? p.token.trim() : '',
-          };
-          if (localUrl) profile.localUrl = localUrl;
-          if (remoteUrl) profile.remoteUrl = remoteUrl;
-          profiles.push(profile);
+          const profile = normalizeProfile(p);
+          if (profile) profiles.push(profile);
         }
 
         const hasActive = savedActiveId && profiles.some((p) => p.id === savedActiveId);
@@ -100,8 +90,7 @@ export async function loadServerProfiles(): Promise<{
     const migrated: ServerProfile = {
       id: 'default',
       name: 'Default',
-      url: normalizeUrl(legacyUrl),
-      token: (legacyToken ?? '').trim(),
+      ...normalizeServerConfig({ url: legacyUrl, token: legacyToken ?? '' }),
     };
     await saveServerProfiles([migrated], migrated.id);
     return { profiles: [migrated], activeId: migrated.id };
@@ -116,19 +105,8 @@ export async function saveServerProfiles(
 ): Promise<void> {
   const normalized: ServerProfile[] = [];
   for (const p of profiles) {
-    const localUrl = normalizeOptionalUrl(p.localUrl);
-    const remoteUrl = normalizeOptionalUrl(p.remoteUrl);
-    const primaryUrl = normalizeOptionalUrl(p.url) ?? remoteUrl ?? localUrl;
-    if (!primaryUrl) continue;
-    const item: ServerProfile = {
-      id: p.id,
-      name: p.name.trim() || 'Default',
-      url: primaryUrl,
-      token: p.token.trim(),
-    };
-    if (localUrl) item.localUrl = localUrl;
-    if (remoteUrl) item.remoteUrl = remoteUrl;
-    normalized.push(item);
+    const profile = normalizeProfile(p);
+    if (profile) normalized.push(profile);
   }
 
   const resolvedActiveId =
@@ -152,44 +130,21 @@ export async function loadServerConfig(): Promise<ServerConfig | null> {
   const { profiles, activeId } = await loadServerProfiles();
   const active = profiles.find((p) => p.id === activeId) ?? profiles[0] ?? null;
   if (!active) return null;
-  const cfg: ServerConfig = { url: active.url, token: active.token };
-  if (active.localUrl) cfg.localUrl = active.localUrl;
-  if (active.remoteUrl) cfg.remoteUrl = active.remoteUrl;
-  return cfg;
+  return normalizeServerConfig(active);
 }
 
 export async function saveServerConfig(cfg: ServerConfig): Promise<void> {
-  const localUrl = normalizeOptionalUrl(cfg.localUrl);
-  const remoteUrl = normalizeOptionalUrl(cfg.remoteUrl);
-  const normalizedUrl = normalizeOptionalUrl(cfg.url) ?? remoteUrl ?? localUrl ?? '';
-  const normalizedToken = cfg.token.trim();
+  const config = normalizeServerConfig(cfg);
   const { profiles, activeId } = await loadServerProfiles();
 
   if (profiles.length === 0) {
-    const created: ServerProfile = {
-      id: 'default',
-      name: 'Default',
-      url: normalizedUrl,
-      token: normalizedToken,
-      ...(localUrl ? { localUrl } : {}),
-      ...(remoteUrl ? { remoteUrl } : {}),
-    };
+    const created: ServerProfile = { id: 'default', name: 'Default', ...config };
     await saveServerProfiles([created], created.id);
     return;
   }
 
   const targetId = activeId ?? profiles[0].id;
-  const updated = profiles.map((p) =>
-    p.id === targetId
-      ? {
-          ...p,
-          url: normalizedUrl,
-          token: normalizedToken,
-          localUrl,
-          remoteUrl,
-        }
-      : p
-  );
+  const updated = profiles.map((p) => p.id === targetId ? { ...p, ...config } : p);
   await saveServerProfiles(updated, targetId);
 }
 

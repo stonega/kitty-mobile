@@ -1,9 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import {
-  KeyboardAvoidingView,
-  Modal,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,6 +8,8 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { AppSheet, SheetFooter } from './AppSheet';
+import { useAppTheme, type AppPalette } from '../lib/appTheme';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import {
@@ -34,6 +33,8 @@ export function PromptTemplatesSheet({
   onSendTemplate,
   disabled = false,
 }: PromptTemplatesSheetProps) {
+  const palette = useAppTheme();
+  const styles = React.useMemo(() => createStyles(palette), [palette]);
   const [customTemplates, setCustomTemplates] = useState<PromptTemplate[]>([]);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newLabel, setNewLabel] = useState('');
@@ -115,7 +116,7 @@ export function PromptTemplatesSheet({
             style={[styles.iconBtn, styles.deleteBtn]}
             accessibilityLabel="Delete template"
           >
-            <Ionicons name="trash-outline" size={15} color="#ff7b72" />
+            <Ionicons name="trash-outline" size={15} color={palette.danger} />
           </TouchableOpacity>
         )}
       </View>
@@ -123,99 +124,71 @@ export function PromptTemplatesSheet({
   );
 
   return (
-    <Modal
+    <AppSheet
       visible={visible}
-      transparent
-      animationType="slide"
       onShow={refresh}
-      onRequestClose={onClose}
-    >
-      <KeyboardAvoidingView
-        style={styles.overlay}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
-        <Pressable style={styles.backdrop} onPress={onClose} />
-
-        <View style={styles.sheet}>
-          <View style={styles.handle} />
-
-          <View style={styles.sheetHeader}>
-            <View style={styles.sheetTitleRow}>
-              <Ionicons name="flash-outline" size={18} color="#79c0ff" />
-              <Text style={styles.sheetTitle}>Prompt Templates</Text>
-            </View>
-            <View style={styles.headerActions}>
-              <TouchableOpacity
-                activeOpacity={0.75}
-                onPress={() => setShowAddForm((v) => !v)}
-                style={[styles.addToggleBtn, showAddForm && styles.addToggleBtnActive]}
-              >
-                <Ionicons
-                  name={showAddForm ? 'close' : 'add'}
-                  size={15}
-                  color={showAddForm ? '#e6edf3' : '#79c0ff'}
-                />
-                <Text
-                  style={[
-                    styles.addToggleText,
-                    showAddForm && styles.addToggleTextActive,
-                  ]}
-                >
-                  {showAddForm ? 'Cancel' : 'New'}
-                </Text>
-              </TouchableOpacity>
-
-              <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
-                <Ionicons name="close" size={20} color="#8b949e" />
-              </TouchableOpacity>
-            </View>
-          </View>
-
-          {showAddForm && (
-            <View style={styles.formCard}>
-              <TextInput
-                value={newLabel}
-                onChangeText={setNewLabel}
-                placeholder="Label (optional, e.g. Review PR)"
-                placeholderTextColor="#6e7681"
-                style={styles.input}
-                maxLength={60}
-              />
-              <TextInput
-                value={newPrompt}
-                onChangeText={setNewPrompt}
-                placeholder="Prompt text to send..."
-                placeholderTextColor="#6e7681"
-                style={[styles.input, styles.promptInput]}
-                multiline
-                autoCapitalize="none"
-                autoCorrect={false}
-                maxLength={1000}
-              />
-              <TouchableOpacity
-                activeOpacity={0.8}
-                onPress={handleAddTemplate}
-                disabled={!newPrompt.trim() || saving}
-                style={[
-                  styles.saveBtn,
-                  (!newPrompt.trim() || saving) && styles.saveBtnDisabled,
-                ]}
-              >
-                <Ionicons name="checkmark" size={16} color="#ffffff" />
-                <Text style={styles.saveBtnText}>Save Template</Text>
-              </TouchableOpacity>
-            </View>
-          )}
-
-          <Text style={styles.hint}>
-            Tap a template to send immediately, or tap Aa to insert without Enter.
-          </Text>
-
-          <ScrollView
-            style={styles.list}
-            contentContainerStyle={styles.listContent}
-            keyboardShouldPersistTaps="handled"
+      onClose={onClose}
+      icon="flash-outline"
+      title="Prompt Templates"
+      action={(
+        <TouchableOpacity
+          activeOpacity={0.75}
+          onPress={() => setShowAddForm((v) => !v)}
+          style={[styles.addToggleBtn, showAddForm && styles.addToggleBtnActive]}
+        >
+          <Ionicons
+            name={showAddForm ? 'close' : 'add'}
+            size={15}
+            color={showAddForm ? palette.text : palette.accent}
+          />
+          <Text
+            style={[
+              styles.addToggleText,
+              showAddForm && styles.addToggleTextActive,
+            ]}
           >
+            {showAddForm ? 'Cancel' : 'New'}
+          </Text>
+        </TouchableOpacity>
+      )}
+    >
+      <ScrollView
+        key={showAddForm ? 'editor' : 'templates'}
+        style={styles.list}
+        contentContainerStyle={styles.listContent}
+        keyboardShouldPersistTaps="handled"
+        nestedScrollEnabled
+        keyboardDismissMode="on-drag"
+      >
+        {showAddForm ? (
+          <View style={styles.formCard}>
+            <TextInput
+              autoFocus
+              value={newLabel}
+              onChangeText={setNewLabel}
+              placeholder="Label (optional, e.g. Review PR)"
+              placeholderTextColor={palette.textMuted}
+              style={styles.input}
+              maxLength={60}
+            />
+            <TextInput
+              value={newPrompt}
+              onChangeText={setNewPrompt}
+              placeholder="Prompt text to send..."
+              placeholderTextColor={palette.textMuted}
+              style={[styles.input, styles.promptInput]}
+              multiline
+              autoCapitalize="none"
+              autoCorrect={false}
+              maxLength={1000}
+            />
+          </View>
+        ) : (
+          <>
+            <Text style={styles.hint}>
+              Tap a template to send immediately, or tap Aa to insert without Enter.
+            </Text>
+
             {customTemplates.length > 0 && (
               <>
                 <Text style={styles.sectionTitle}>CUSTOM</Text>
@@ -225,64 +198,30 @@ export function PromptTemplatesSheet({
 
             <Text style={styles.sectionTitle}>AI CODING DEFAULTS</Text>
             {DEFAULT_PROMPT_TEMPLATES.map(renderTemplateRow)}
-          </ScrollView>
-        </View>
-      </KeyboardAvoidingView>
-    </Modal>
+          </>
+        )}
+      </ScrollView>
+      {showAddForm && (
+        <SheetFooter>
+          <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={handleAddTemplate}
+            disabled={!newPrompt.trim() || saving}
+            style={[
+              styles.saveBtn,
+              (!newPrompt.trim() || saving) && styles.saveBtnDisabled,
+            ]}
+          >
+            <Ionicons name="checkmark" size={16} color={palette.accentText} />
+            <Text style={styles.saveBtnText}>Save Template</Text>
+          </TouchableOpacity>
+        </SheetFooter>
+      )}
+    </AppSheet>
   );
 }
 
-const styles = StyleSheet.create({
-  overlay: {
-    flex: 1,
-    justifyContent: 'flex-end',
-  },
-  backdrop: {
-    ...StyleSheet.absoluteFill,
-    backgroundColor: 'rgba(1, 4, 9, 0.72)',
-  },
-  sheet: {
-    backgroundColor: '#161b22',
-    borderTopLeftRadius: 18,
-    borderTopRightRadius: 18,
-    borderTopWidth: 1,
-    borderColor: '#30363d',
-    maxHeight: '80%',
-    paddingBottom: Platform.OS === 'ios' ? 28 : 16,
-  },
-  handle: {
-    width: 38,
-    height: 4,
-    borderRadius: 2,
-    backgroundColor: '#30363d',
-    alignSelf: 'center',
-    marginTop: 8,
-    marginBottom: 4,
-  },
-  sheetHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: '#30363d',
-  },
-  sheetTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  sheetTitle: {
-    color: '#e6edf3',
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  headerActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
+const createStyles = (palette: AppPalette) => StyleSheet.create({
   addToggleBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -290,47 +229,39 @@ const styles = StyleSheet.create({
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 8,
-    backgroundColor: '#1f6feb22',
+    backgroundColor: `${palette.accent}22`,
     borderWidth: 1,
-    borderColor: '#388bfd55',
+    borderColor: `${palette.accent}55`,
   },
   addToggleBtnActive: {
-    backgroundColor: '#21262d',
-    borderColor: '#30363d',
+    backgroundColor: palette.surfaceElevated,
+    borderColor: palette.border,
   },
   addToggleText: {
-    color: '#79c0ff',
+    color: palette.accent,
     fontSize: 12,
     fontWeight: '600',
   },
   addToggleTextActive: {
-    color: '#e6edf3',
-  },
-  closeBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 8,
-    alignItems: 'center',
-    justifyContent: 'center',
+    color: palette.text,
   },
   formCard: {
-    marginHorizontal: 14,
     marginTop: 12,
     padding: 12,
     borderRadius: 12,
-    backgroundColor: '#0d1117',
+    backgroundColor: palette.bg,
     borderWidth: 1,
-    borderColor: '#30363d',
+    borderColor: palette.border,
     gap: 8,
   },
   input: {
-    backgroundColor: '#161b22',
+    backgroundColor: palette.surface,
     borderWidth: 1,
-    borderColor: '#30363d',
+    borderColor: palette.border,
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 8,
-    color: '#e6edf3',
+    color: palette.text,
     fontSize: 14,
   },
   promptInput: {
@@ -342,27 +273,28 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
-    backgroundColor: '#059669',
+    backgroundColor: palette.accent,
     borderRadius: 8,
-    paddingVertical: 9,
+    paddingVertical: 13,
   },
   saveBtnDisabled: {
     opacity: 0.45,
   },
   saveBtnText: {
-    color: '#ffffff',
+    color: palette.accentText,
     fontSize: 13,
     fontWeight: '700',
   },
   hint: {
-    color: '#8b949e',
+    color: palette.textMuted,
     fontSize: 11,
-    paddingHorizontal: 16,
+    paddingHorizontal: 2,
     paddingTop: 10,
     paddingBottom: 4,
   },
   list: {
     flexGrow: 0,
+    flexShrink: 1,
   },
   listContent: {
     paddingHorizontal: 14,
@@ -370,7 +302,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   sectionTitle: {
-    color: '#8b949e',
+    color: palette.textMuted,
     fontSize: 11,
     fontWeight: '700',
     letterSpacing: 0.6,
@@ -381,9 +313,9 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#0d1117',
+    backgroundColor: palette.bg,
     borderWidth: 1,
-    borderColor: '#30363d',
+    borderColor: palette.border,
     borderRadius: 10,
     padding: 10,
     gap: 8,
@@ -401,24 +333,24 @@ const styles = StyleSheet.create({
     gap: 6,
   },
   rowLabel: {
-    color: '#e6edf3',
+    color: palette.text,
     fontSize: 14,
     fontWeight: '600',
     flexShrink: 1,
   },
   badge: {
-    backgroundColor: '#21262d',
+    backgroundColor: palette.surfaceElevated,
     borderRadius: 4,
     paddingHorizontal: 5,
     paddingVertical: 1,
   },
   badgeText: {
-    color: '#8b949e',
+    color: palette.textMuted,
     fontSize: 10,
     fontWeight: '600',
   },
   rowPrompt: {
-    color: '#8b949e',
+    color: palette.textMuted,
     fontSize: 12,
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
   },
@@ -431,18 +363,18 @@ const styles = StyleSheet.create({
     width: 32,
     height: 32,
     borderRadius: 8,
-    backgroundColor: '#21262d',
+    backgroundColor: palette.surfaceElevated,
     borderWidth: 1,
-    borderColor: '#30363d',
+    borderColor: palette.border,
     alignItems: 'center',
     justifyContent: 'center',
   },
   deleteBtn: {
-    backgroundColor: '#f8514918',
-    borderColor: '#f8514944',
+    backgroundColor: `${palette.danger}18`,
+    borderColor: `${palette.danger}44`,
   },
   insertText: {
-    color: '#c9d1d9',
+    color: palette.text,
     fontSize: 12,
     fontWeight: '700',
   },

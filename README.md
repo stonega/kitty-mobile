@@ -53,6 +53,12 @@ Run the command the agent gives you in a private terminal. Keep that terminal op
 
 Keep the pairing QR private. It contains the token that grants access to your terminal. Press `Ctrl+C` in the bridge terminal to stop sharing.
 
+### Use one computer on several networks
+
+In **Settings**, edit the server and tap **Add LAN address** to enter the computer's address on another network, such as `http://10.0.0.3:8787`. If you scan a bridge QR with the same remote URL, the app opens the existing server and adds any new LAN address. Review the list and tap **Test & Update**.
+
+The app checks all saved LAN addresses in parallel and uses the first one that responds. If none respond, it tries the remote URL when configured.
+
 ### Preview a website or Expo project
 
 Update both the desktop bridge and the [native app](docs/reference.md#mobile-builds). Start a development server in Kitty. With **Settings → Development previews** enabled, the foreground app checks every few seconds and shows buttons on the matching session card and in its terminal. The bridge checks local listeners owned by Kitty processes, uses terminal URLs as hints and probes `/` or `/_expo/open`. Detached servers, SSH sessions and containers may not be detected.
