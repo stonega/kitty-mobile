@@ -29,7 +29,7 @@ import {
   setWindowTitle,
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
-import { getLaunchTarget } from '../lib/sessionLaunch';
+import { findLaunchedWindow, getLaunchTarget } from '../lib/sessionLaunch';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
@@ -917,16 +917,28 @@ export function SessionsScreen({
     setError(null);
     try {
       const modeConfig = LAUNCH_MODES.find((m) => m.id === launchMode) ?? LAUNCH_MODES[0];
-      await launchWindow(config, launchTarget.socket, {
+      const { id = 0 } = await launchWindow(config, launchTarget.socket, {
         sourceWindowId: launchTarget.sourceWindowId,
         type: modeConfig.type,
         location: modeConfig.location,
         title: launchTitle.trim() || undefined,
         cwd: launchCwd.trim() || undefined,
       });
+      if (!mountedRef.current) return;
+      // Get the real shell PID for drafts without waiting for every pane's preview.
+      const sessions = id > 0
+        ? await fetchSessions(config, { preview: false }).catch(() => null)
+        : null;
+      if (!mountedRef.current) return;
       setLaunchTarget(null);
-      await load(true);
+      const created = findLaunchedWindow(sessions?.instances ?? [], launchTarget.socket, id);
+      if (created) {
+        onSelectWindow(created);
+        return;
+      }
+      // The launch succeeded even if the bridge couldn't identify the new pane.
       showNotice(modeConfig.notice);
+      void load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : '新建窗口失败');
     } finally {

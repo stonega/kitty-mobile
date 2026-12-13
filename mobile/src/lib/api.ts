@@ -144,9 +144,13 @@ export async function fetchMetrics(cfg: ServerConfig): Promise<ServerMetrics> {
   return res.json();
 }
 
-export async function fetchSessions(cfg: ServerConfig): Promise<SessionsResponse> {
+export async function fetchSessions(
+  cfg: ServerConfig,
+  options: { preview?: boolean } = {}
+): Promise<SessionsResponse> {
   const base = normalizeBaseUrl(cfg.url);
-  const res = await fetch(`${base}/api/sessions`, {
+  const query = options.preview === false ? '?preview=false' : '';
+  const res = await fetch(`${base}/api/sessions${query}`, {
     headers: {
       Authorization: `Bearer ${cfg.token}`,
     },

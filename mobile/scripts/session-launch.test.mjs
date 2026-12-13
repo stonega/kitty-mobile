@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { launchWindow } from '../src/lib/api.ts';
-import { getLaunchTarget } from '../src/lib/sessionLaunch.ts';
+import { fetchSessions, launchWindow } from '../src/lib/api.ts';
+import { findLaunchedWindow, getLaunchTarget } from '../src/lib/sessionLaunch.ts';
 
 const selected = {
   tabs: [
@@ -50,4 +50,29 @@ test('classic layout follows desktop focus and empty windows never borrow anothe
     assert.equal(empty.cwd, '');
     assert.equal(empty.sourceWindowId, undefined);
   }
+});
+
+test('opening a launched pane uses the exact socket and ID, including its real shell PID', async (t) => {
+  const pane = { id: 5, pid: 4321, cwd: '/projects', title: 'shell' };
+  const other = { ...instance, socket: '/tmp/other', os_windows: [
+    { tabs: [{ title: 'Other', windows: [{ id: 5, pid: 99, is_focused: true }] }] },
+  ] };
+  const updated = { ...instance, os_windows: [
+    ...instance.os_windows,
+    { tabs: [{ title: 'Work', windows: [{ id: 6, is_active: true }, pane] }] },
+  ] };
+  const config = { url: 'http://localhost:8787', token: 'test' };
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    assert.equal(url, config.url + '/api/sessions?preview=false');
+    return Response.json({ instances: [other, updated] });
+  });
+  const { instances } = await fetchSessions(config, { preview: false });
+  assert.deepEqual(findLaunchedWindow(instances, instance.socket, pane.id), {
+    socket: instance.socket, instanceName: instance.name, tabTitle: 'Work', window: pane,
+  });
+});
+
+test('a missing launched pane never falls back to the active pane or a different socket', () => {
+  assert.equal(findLaunchedWindow([instance], instance.socket, 5), null);
+  assert.equal(findLaunchedWindow([instance], '/tmp/missing', 4), null);
 });

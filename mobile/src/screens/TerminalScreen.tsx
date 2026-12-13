@@ -1309,8 +1309,8 @@ export function TerminalScreen({
       <View {...inputSwipeResponder.panHandlers}>
         <PromptInputBar
           key={sessionKey}
-          voiceFirst={voiceFirst}
           sessionKey={sessionKey}
+          voiceFirst={voiceFirst}
           onSend={handleSendPrompt}
           onSendRawText={handleSendRawText}
           onSendRawKey={handleSendKey}

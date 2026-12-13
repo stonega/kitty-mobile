@@ -77,7 +77,6 @@ export function RackAlertBanner({
         {
           backgroundColor: palette.recessed,
           borderColor: `${toneColor}55`,
-          borderLeftColor: toneColor,
         },
         style,
       ]}
@@ -136,7 +135,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    borderLeftWidth: 3,
   },
   card: {
     marginHorizontal: 14,

@@ -1,4 +1,4 @@
-import type { KittyInstance, KittyOSWindow } from '../types/kitty';
+import type { KittyInstance, KittyOSWindow, SelectedWindow } from '../types/kitty';
 
 function activeItem<T extends { is_focused: boolean; is_active: boolean }>(items: T[]): T | undefined {
   return items.find((item) => item.is_focused) ?? items.find((item) => item.is_active) ?? items[0];
@@ -15,4 +15,20 @@ export function getLaunchTarget(instance: KittyInstance, selected?: KittyOSWindo
     sourceWindowId: pane?.id,
     cwd: pane?.cwd ?? '',
   };
+}
+
+export function findLaunchedWindow(
+  instances: KittyInstance[],
+  socket: string,
+  id: number
+): SelectedWindow | null {
+  const instance = instances.find((item) => item.socket === socket);
+  if (!instance) return null;
+  for (const osWindow of instance.os_windows) {
+    for (const tab of osWindow.tabs) {
+      const window = tab.windows.find((pane) => pane.id === id);
+      if (window) return { socket, instanceName: instance.name, tabTitle: tab.title, window };
+    }
+  }
+  return null;
 }
