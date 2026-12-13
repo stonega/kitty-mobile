@@ -1,4 +1,5 @@
 import { Platform } from 'react-native';
+import { AndroidImportance } from 'expo-notifications';
 import * as Notifications from 'expo-notifications';
 import { translate } from './i18n';
 import type { SelectedWindow } from '../types/kitty';
@@ -26,7 +27,7 @@ export function initNotifications(): void {
     if (Platform.OS === 'android') {
       void Notifications.setNotificationChannelAsync(CHANNEL_ID, {
         name: translate('notif.channelName'),
-        importance: Notifications.AndroidImportance.HIGH,
+        importance: AndroidImportance.HIGH,
         vibrationPattern: [0, 180, 100, 180],
         lightColor: '#58a6ff',
         enableVibrate: true,

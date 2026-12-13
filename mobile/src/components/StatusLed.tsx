@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Animated, StyleSheet, View, type ViewStyle } from 'react-native';
 import { useAppTheme } from '../lib/appTheme';
 
@@ -20,7 +20,7 @@ export function StatusLed({
   style,
 }: StatusLedProps) {
   const palette = useAppTheme();
-  const opacity = useRef(new Animated.Value(1)).current;
+  const [opacity] = useState(() => new Animated.Value(1));
 
   useEffect(() => {
     if (!pulse || tone === 'idle') {

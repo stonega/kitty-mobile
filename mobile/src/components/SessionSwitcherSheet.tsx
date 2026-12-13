@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   FlatList,
@@ -13,10 +13,13 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { fetchSessions, formatCwd, getPrimaryProcessName } from '../lib/api';
+import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
+import { useI18n } from '../lib/i18n';
 import type { SelectedWindow, ServerConfig } from '../types/kitty';
 
 interface SessionSwitcherSheetProps {
   visible: boolean;
+  profileId: string;
   config: ServerConfig;
   currentSocket: string;
   currentWindowId: number;
@@ -26,12 +29,15 @@ interface SessionSwitcherSheetProps {
 
 export function SessionSwitcherSheet({
   visible,
+  profileId,
   config,
   currentSocket,
   currentWindowId,
   onClose,
   onSelectWindow,
 }: SessionSwitcherSheetProps) {
+  const { t } = useI18n();
+  const drafts = useSyncExternalStore(promptDrafts.subscribe, () => visible ? promptDrafts.snapshot() : null);
   const [windows, setWindows] = useState<SelectedWindow[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -64,12 +70,6 @@ export function SessionSwitcherSheet({
     }
   }, [config]);
 
-  useEffect(() => {
-    if (visible) {
-      loadWindows();
-    }
-  }, [visible, loadWindows]);
-
   const handlePick = (item: SelectedWindow) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     onSelectWindow(item);
@@ -81,6 +81,7 @@ export function SessionSwitcherSheet({
       visible={visible}
       transparent
       animationType="slide"
+      onShow={loadWindows}
       onRequestClose={onClose}
     >
       <View style={styles.overlay}>
@@ -155,6 +156,7 @@ export function SessionSwitcherSheet({
                   item.window.cmdline
                 );
                 const isRunning = !item.window.at_prompt;
+                const pending = hasDraft(drafts?.get(draftKey(profileId, item.socket, item.window)));
 
                 return (
                   <TouchableOpacity
@@ -185,6 +187,7 @@ export function SessionSwitcherSheet({
                       </View>
 
                       <Text style={styles.winMeta} numberOfLines={1}>
+                        {pending && <Text style={styles.winTitleActive}>{t('terminal.draft')} · </Text>}
                         {proc} · {formatCwd(item.window.cwd) || '~'} · #{item.window.id}
                       </Text>
                     </View>

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   BackHandler,
@@ -173,67 +173,33 @@ export function SettingsScreen({
     return () => sub.remove();
   }, [scannerOpen, editorOpen, onBack]);
 
-  const [metrics, setMetrics] = useState<ServerMetrics | null>(null);
-  const [metricsLoading, setMetricsLoading] = useState(false);
-  const [metricsError, setMetricsError] = useState<string | null>(null);
-
-  const loadMetrics = useCallback(async () => {
-    if (!initialActive) {
-      setMetrics(null);
-      setMetricsError(null);
-      return;
-    }
-    setMetricsLoading(true);
-    setMetricsError(null);
-    try {
-      const resolved = await resolveBestEndpoint(initialActive);
-      const data = await fetchMetrics({ url: resolved.url, token: initialActive.token });
-      setMetrics(data);
-    } catch (err) {
-      setMetricsError(err instanceof Error ? err.message : '获取诊断信息失败');
-    } finally {
-      setMetricsLoading(false);
-    }
-  }, [
-    initialActive?.id,
-    initialActive?.url,
-    initialActive?.localUrl,
-    initialActive?.remoteUrl,
-    initialActive?.token,
-  ]);
+  const [metricsRevision, setMetricsRevision] = useState(0);
+  const [diagnostics, setDiagnostics] = useState<{
+    profile: ServerProfile;
+    revision: number;
+    data?: ServerMetrics;
+    error?: string;
+  } | null>(null);
+  const current = diagnostics?.profile === initialActive ? diagnostics : null;
+  const metricsLoading = current?.revision !== metricsRevision;
+  const metrics = current?.data;
+  const metricsError = !metricsLoading && current?.error;
 
   useEffect(() => {
+    if (!initialActive) return;
     let cancelled = false;
-    if (!initialActive) {
-      setMetrics(null);
-      setMetricsError(null);
-      return;
-    }
-    setMetricsLoading(true);
-    setMetricsError(null);
+    const request = { profile: initialActive, revision: metricsRevision };
     resolveBestEndpoint(initialActive)
       .then((resolved) => fetchMetrics({ url: resolved.url, token: initialActive.token }))
       .then((data) => {
-        if (!cancelled) setMetrics(data);
+        if (!cancelled) setDiagnostics({ ...request, data });
       })
       .catch((err) => {
-        if (!cancelled) {
-          setMetricsError(err instanceof Error ? err.message : '获取诊断信息失败');
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setMetricsLoading(false);
+        const error = err instanceof Error ? err.message : '获取诊断信息失败';
+        if (!cancelled) setDiagnostics({ ...request, error });
       });
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    initialActive?.id,
-    initialActive?.url,
-    initialActive?.localUrl,
-    initialActive?.remoteUrl,
-    initialActive?.token,
-  ]);
+    return () => { cancelled = true; };
+  }, [initialActive, metricsRevision]);
 
   const startNewProfile = () => {
     setEditingId(null);
@@ -950,7 +916,7 @@ export function SettingsScreen({
                 </Text>
               </View>
               <TouchableOpacity
-                onPress={loadMetrics}
+                onPress={() => setMetricsRevision((value) => value + 1)}
                 disabled={metricsLoading}
                 style={[
                   styles.diagRefreshBtn,

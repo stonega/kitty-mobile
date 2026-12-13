@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -24,11 +24,13 @@ import {
   buildWindowWsUrl,
   fetchSessions,
   formatCwd,
-  isLanUrl,
   resolveBestEndpoint,
   sendWindowImage,
+  sendWindowText,
 } from '../lib/api';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
+import { draftKey, type PendingImage } from '../lib/promptDrafts';
+import { translate, useI18n } from '../lib/i18n';
 import { StatusLed } from '../components/StatusLed';
 import { RackAlertBanner } from '../components/RackAlertBanner';
 import { notifyAgentCompleted, notifyApprovalNeeded } from '../lib/notifications';
@@ -78,9 +80,15 @@ function detectApprovalPromptKey(ansi: string): string | null {
   return matched ? recentBlock : null;
 }
 
+function useLatest<T>(value: T) {
+  const ref = useRef(value);
+  useLayoutEffect(() => { ref.current = value; }, [value]);
+  return ref;
+}
+
 interface TerminalScreenProps {
   config: ServerConfig;
-  activeRoute?: RouteType | null;
+  profileId: string;
   onRouteResolved?: (url: string, route: RouteType) => void;
   selected: SelectedWindow;
   terminalTheme: TerminalThemeId;
@@ -90,14 +98,14 @@ interface TerminalScreenProps {
   notificationsEnabled: boolean;
   onKittyColorsUpdate?: (colors: TerminalThemeColors) => void;
   onBack: () => void;
-  onSelectWindow?: (next: SelectedWindow) => void;
+  onSelectWindow: (next: SelectedWindow) => void;
 }
 
 export function TerminalScreen({
   config,
-  activeRoute,
+  profileId,
   onRouteResolved,
-  selected,
+  selected: activeSelected,
   terminalTheme: theme,
   fontSize,
   onChangeFontSize,
@@ -108,46 +116,38 @@ export function TerminalScreen({
   onSelectWindow,
 }: TerminalScreenProps) {
   const palette = useAppTheme();
+  const { t } = useI18n();
+  const sessionKey = draftKey(profileId, activeSelected.socket, activeSelected.window);
   const { width, height, fontScale } = useWindowDimensions();
   const compactTools = width < 436 * fontScale;
   const isLandscape = width > height;
 
-  const [activeSelected, setActiveSelected] = useState<SelectedWindow>(selected);
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollbackModeRef = useRef(false);
   const connectedRef = useRef(false);
   const prevStatusRef = useRef<'running' | 'idle'>('idle');
   const connectSeqRef = useRef(0);
-  const configRef = useRef(config);
-  configRef.current = config;
-  const onRouteResolvedRef = useRef(onRouteResolved);
-  onRouteResolvedRef.current = onRouteResolved;
-  const onKittyColorsUpdateRef = useRef(onKittyColorsUpdate);
-  onKittyColorsUpdateRef.current = onKittyColorsUpdate;
-  const activeUrlRef = useRef(config.url);
-  activeUrlRef.current = config.url;
-
-  const [currentRoute, setCurrentRoute] = useState<RouteType>(
-    activeRoute ?? (isLanUrl(config.url) ? 'lan' : 'remote')
-  );
-  const [connected, setConnected] = useState(false);
+  const configRef = useLatest(config);
+  const onRouteResolvedRef = useLatest(onRouteResolved);
+  const onKittyColorsUpdateRef = useLatest(onKittyColorsUpdate);
+  const activeUrlRef = useLatest(config.url);
+  const sessionKeyRef = useLatest(sessionKey);
+  const [connectedKey, setConnectedKey] = useState<string | null>(null);
+  const connected = connectedKey === sessionKey;
   const [reconnecting, setReconnecting] = useState(false);
   const [ansi, setAnsi] = useState('');
-  const [cols, setCols] = useState(selected.window.columns || 120);
-  const [rows, setRows] = useState(selected.window.lines || 40);
-  const [title, setTitle] = useState(selected.window.title || selected.tabTitle);
-  const [cwd, setCwd] = useState(selected.window.cwd || '');
+  const [cols, setCols] = useState(activeSelected.window.columns || 120);
+  const [rows, setRows] = useState(activeSelected.window.lines || 40);
+  const [title, setTitle] = useState(activeSelected.window.title || activeSelected.tabTitle);
+  const [cwd, setCwd] = useState(activeSelected.window.cwd || '');
   const [status, setStatus] = useState<'running' | 'idle'>('idle');
   const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
   const [zoomToastSize, setZoomToastSize] = useState<number | null>(null);
   const zoomToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const notificationsEnabledRef = useRef(notificationsEnabled);
-  notificationsEnabledRef.current = notificationsEnabled;
-  const activeSelectedRef = useRef(activeSelected);
-  activeSelectedRef.current = activeSelected;
-  const titleRef = useRef(title);
-  titleRef.current = title;
+  const notificationsEnabledRef = useLatest(notificationsEnabled);
+  const activeSelectedRef = useLatest(activeSelected);
+  const titleRef = useLatest(title);
   const lastNotifiedApprovalRef = useRef<string | null>(null);
   const [scrollControlsOpen, setScrollControlsOpen] = useState(false);
   const [scrollbackMode, setScrollbackMode] = useState(false);
@@ -158,23 +158,13 @@ export function TerminalScreen({
   const [agentFinishedBanner, setAgentFinishedBanner] = useState(false);
   const [dismissedApprovalKey, setDismissedApprovalKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [imageToast, setImageToast] = useState<{ text: string; isError: boolean } | null>(null);
+  const [imageToast, setImageToast] = useState<string | null>(null);
   const imageToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
-
-  useEffect(() => {
-    setActiveSelected(selected);
-  }, [selected]);
-
-  useEffect(() => {
-    if (activeRoute) {
-      setCurrentRoute(activeRoute);
-    }
-  }, [activeRoute]);
 
   useEffect(() => {
     return () => {
@@ -210,18 +200,21 @@ export function TerminalScreen({
   }, [keepAwake]);
 
   useEffect(() => {
+    const { window, tabTitle } = activeSelectedRef.current;
     setAnsi('');
-    setCols(activeSelected.window.columns || 120);
-    setRows(activeSelected.window.lines || 40);
-    setTitle(activeSelected.window.title || activeSelected.tabTitle);
-    setCwd(activeSelected.window.cwd || '');
+    setImageToast(null);
+    setKittyColors(null);
+    setCols(window.columns || 120);
+    setRows(window.lines || 40);
+    setTitle(window.title || tabTitle);
+    setCwd(window.cwd || '');
     setStatus('idle');
     prevStatusRef.current = 'idle';
     setScrollbackMode(false);
     setAgentFinishedBanner(false);
     setDismissedApprovalKey(null);
     setErrorMsg(null);
-  }, [activeSelected.socket, activeSelected.window.id]);
+  }, [activeSelectedRef, sessionKey]);
 
   useEffect(() => {
     scrollbackModeRef.current = scrollbackMode;
@@ -269,12 +262,14 @@ export function TerminalScreen({
   ]);
 
   const connect = useCallback(
-    async (reResolve = false) => {
+    async function connectWindow(reResolve = false) {
       const seq = ++connectSeqRef.current;
       if (reconnectTimer.current) {
         clearTimeout(reconnectTimer.current);
         reconnectTimer.current = null;
       }
+      connectedRef.current = false;
+      setConnectedKey(null);
       const prev = wsRef.current;
       wsRef.current = null;
       prev?.close();
@@ -286,7 +281,6 @@ export function TerminalScreen({
         if (seq !== connectSeqRef.current) return;
         targetUrl = resolved.url;
         activeUrlRef.current = resolved.url;
-        setCurrentRoute(resolved.route);
         onRouteResolvedRef.current?.(resolved.url, resolved.route);
       } else {
         activeUrlRef.current = targetUrl;
@@ -303,13 +297,15 @@ export function TerminalScreen({
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (wsRef.current !== ws) return;
         connectedRef.current = true;
-        setConnected(true);
+        setConnectedKey(sessionKey);
         setReconnecting(false);
         setErrorMsg(null);
       };
 
       ws.onmessage = (event) => {
+        if (wsRef.current !== ws) return;
         try {
           const msg: ScreenFrameMessage = JSON.parse(event.data);
           if (msg.type === 'screen') {
@@ -353,28 +349,24 @@ export function TerminalScreen({
       };
 
       ws.onerror = () => {
-        setErrorMsg('WebSocket 连接异常，正在重试...');
+        if (wsRef.current !== ws) return;
+        setErrorMsg(translate('terminal.wsError'));
       };
 
       ws.onclose = () => {
+        if (wsRef.current !== ws) return;
         connectedRef.current = false;
         prevStatusRef.current = 'idle';
-        setConnected(false);
+        wsRef.current = null;
+        setConnectedKey(null);
         setReconnecting(false);
-        if (wsRef.current === ws) {
-          reconnectTimer.current = setTimeout(() => {
-            void connect(true);
-          }, 1800);
-        }
+        reconnectTimer.current = setTimeout(() => {
+          void connectWindow(true);
+        }, 1800);
       };
     },
-    [
-      activeSelected.socket,
-      activeSelected.window.id,
-      config.localUrl,
-      config.remoteUrl,
-      config.token,
-    ]
+    [sessionKey, activeSelected.socket, activeSelected.window.id, configRef, activeUrlRef,
+      onRouteResolvedRef, onKittyColorsUpdateRef, notificationsEnabledRef, titleRef, activeSelectedRef]
   );
 
   const handleManualReconnect = useCallback(() => {
@@ -393,19 +385,20 @@ export function TerminalScreen({
       wsRef.current = null;
       ws?.close();
     };
-  }, [connect]);
+  }, [connect, config.localUrl, config.remoteUrl, config.token]);
 
   const sendWS = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return false;
     ws.send(JSON.stringify(payload));
-  }, []);
+    return true;
+  }, [connected]);
 
   const handleSendText = useCallback(
     (text: string, submit: boolean) => {
       setScrollbackMode(false);
       setAgentFinishedBanner(false);
-      sendWS({ type: 'send_text', text, submit });
+      if (!sendWS({ type: 'send_text', text, submit })) return;
       if (submit && text.trim().length > 0) {
         recordCommandHistory(text).catch(() => {});
       }
@@ -428,43 +421,39 @@ export function TerminalScreen({
     };
   }, []);
 
-  const showImageToast = useCallback((text: string, isError: boolean) => {
+  const showImageToast = useCallback((text: string) => {
     if (imageToastTimerRef.current) {
       clearTimeout(imageToastTimerRef.current);
     }
-    setImageToast({ text, isError });
+    setImageToast(text);
     imageToastTimerRef.current = setTimeout(() => {
       setImageToast(null);
       imageToastTimerRef.current = null;
-    }, isError ? 3500 : 2200);
+    }, 2200);
   }, []);
 
-  const handleSendImage = useCallback(
-    async (dataBase64: string, mimeType: string, caption: string, submit: boolean) => {
-      setScrollbackMode(false);
-      setAgentFinishedBanner(false);
-      try {
-        const res = await sendWindowImage(
-          { ...configRef.current, url: activeUrlRef.current },
-          activeSelected.socket,
-          activeSelected.window.id,
-          { dataBase64, mimeType, caption, submit }
-        );
+  const handleSendPrompt = async (text: string, submit: boolean, image: PendingImage | null) => {
+    if (!connected || sessionKeyRef.current !== sessionKey || wsRef.current?.readyState !== WebSocket.OPEN) {
+      throw new Error(t('terminal.disconnected'));
+    }
+    const target = { ...configRef.current, url: activeUrlRef.current };
+    const { socket, window } = activeSelected;
+    setScrollbackMode(false);
+    setAgentFinishedBanner(false);
+    if (image) {
+      const res = await sendWindowImage(target, socket, window.id, {
+        dataBase64: image.dataBase64, mimeType: image.mimeType, caption: text, submit,
+      });
+      if (sessionKeyRef.current === sessionKey && wsRef.current) {
         const kb = Math.max(1, Math.round(res.bytes / 1024));
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        showImageToast(`图片已发送 (${kb} KB)`, false);
-        if (submit && caption.trim().length > 0) {
-          recordCommandHistory(caption).catch(() => {});
-        }
-      } catch (err) {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(() => {});
-        const msg = err instanceof Error ? err.message : '图片发送失败';
-        showImageToast(msg, true);
-        throw err;
+        showImageToast(t('terminal.imageSent', { kb }));
       }
-    },
-    [activeSelected.socket, activeSelected.window.id, showImageToast]
-  );
+    } else {
+      await sendWindowText(target, socket, window.id, text, submit);
+    }
+    if (submit && text.trim()) void recordCommandHistory(text).catch(() => {});
+  };
 
   const handleSendKey = useCallback(
     (key: string) => {
@@ -510,7 +499,7 @@ export function TerminalScreen({
         // ignore transient network errors
       }
     },
-    [activeSelected.socket, activeSelected.window.id, config.token, config.url]
+    [activeSelected.socket, activeSelected.window.id, config.token, config.url, activeUrlRef]
   );
 
   const handleLoadFullScrollback = useCallback(async (): Promise<string | null> => {
@@ -533,7 +522,7 @@ export function TerminalScreen({
     } catch {
       return null;
     }
-  }, [activeSelected.socket, activeSelected.window.id, config.token, config.url]);
+  }, [activeSelected.socket, activeSelected.window.id, config.token, config.url, activeUrlRef]);
 
   const handlePinchFontSize = useCallback(
     (nextSize: number) => {
@@ -610,23 +599,15 @@ export function TerminalScreen({
   const handleSelectWindow = useCallback(
     (next: SelectedWindow) => {
       setSwitcherOpen(false);
-      if (
-        next.socket === activeSelected.socket &&
-        next.window.id === activeSelected.window.id
-      ) {
-        return;
-      }
-      setActiveSelected(next);
-      onSelectWindow?.(next);
+      if (draftKey(profileId, next.socket, next.window) === sessionKey) return;
+      onSelectWindow(next);
     },
-    [activeSelected.socket, activeSelected.window.id, onSelectWindow]
+    [profileId, sessionKey, onSelectWindow]
   );
 
   const siblingWindowsRef = useRef<SelectedWindow[]>([]);
-  const activeKeyRef = useRef({ socket: activeSelected.socket, id: activeSelected.window.id });
-  activeKeyRef.current = { socket: activeSelected.socket, id: activeSelected.window.id };
-  const handleSelectWindowRef = useRef(handleSelectWindow);
-  handleSelectWindowRef.current = handleSelectWindow;
+  const activeKeyRef = useLatest({ socket: activeSelected.socket, id: activeSelected.window.id });
+  const handleSelectWindowRef = useLatest(handleSelectWindow);
 
   useEffect(() => {
     let cancelled = false;
@@ -661,18 +642,17 @@ export function TerminalScreen({
     return () => {
       cancelled = true;
     };
-  }, [config.url, config.token, activeSelected.socket, activeSelected.window.id]);
+  }, [config.url, config.token, activeSelected.socket, activeSelected.window.id, activeUrlRef, configRef]);
 
-  const swipeTranslateX = useRef(new Animated.Value(0)).current;
+  const [swipeTranslateX] = useState(() => new Animated.Value(0));
   const [swipePreview, setSwipePreview] = useState<{
     direction: 'prev' | 'next';
     title: string;
     indexLabel: string;
   } | null>(null);
-  const screenWidthRef = useRef(width);
-  screenWidthRef.current = width;
+  const screenWidthRef = useLatest(width);
 
-  const inputSwipeResponder = useRef(
+  const [inputSwipeResponder] = useState(() =>
     PanResponder.create({
       onMoveShouldSetPanResponder: (_evt, gestureState) => {
         if (siblingWindowsRef.current.length < 2) return false;
@@ -764,7 +744,7 @@ export function TerminalScreen({
         }).start();
       },
     })
-  ).current;
+  );
 
   const openRenameModal = () => {
     setRenameValue(title || '');
@@ -1008,7 +988,7 @@ export function TerminalScreen({
           tone="danger"
           code="LINK"
           pulse
-          message={errorMsg || (reconnecting ? '正在重新连接...' : '连接已断开')}
+          message={errorMsg || t(reconnecting ? 'terminal.reconnecting' : 'terminal.disconnected')}
           actionLabel={!connected ? (reconnecting ? 'RETRYING' : 'RETRY') : undefined}
           onAction={!connected ? handleManualReconnect : undefined}
           actionDisabled={reconnecting}
@@ -1021,7 +1001,7 @@ export function TerminalScreen({
           tone="success"
           code="DONE"
           pulse
-          message="Agent finished — waiting for input"
+          message={t('terminal.agentFinished')}
           onDismiss={() => setAgentFinishedBanner(false)}
         />
       )}
@@ -1031,7 +1011,7 @@ export function TerminalScreen({
           variant="bar"
           tone="accent"
           code="LOG"
-          message="正在查看历史滚屏（点击切回实时画面）"
+          message={t('terminal.scrollbackBanner')}
           onPress={toggleScrollback}
         />
       )}
@@ -1039,6 +1019,7 @@ export function TerminalScreen({
       <Animated.View style={{ flex: 1, transform: [{ translateX: swipeTranslateX }] }}>
         {readerMode ? (
           <PlainTextReader
+            key={sessionKey}
             ansi={ansi}
             fontSize={fontSize}
             onClose={() => setReaderMode(false)}
@@ -1116,7 +1097,7 @@ export function TerminalScreen({
                 <KittyLoader
                   size="md"
                   eyeColor={(theme === 'kitty-sync' && kittyColors?.background) || palette.bg}
-                  label={connected ? '正在读取终端画面...' : '正在连接 Kitty 终端...'}
+                  label={t(connected ? 'terminal.loadingScreen' : 'terminal.connecting')}
                 />
               </View>
             )}
@@ -1317,19 +1298,20 @@ export function TerminalScreen({
       {imageToast && (
         <RackAlertBanner
           variant="bar"
-          tone={imageToast.isError ? 'danger' : 'success'}
+          tone="success"
           code="IMG"
-          message={imageToast.text}
+          message={imageToast}
         />
       )}
 
       <ShortcutBar onSendKey={handleSendKey} onSendText={handleSendText} />
       <View {...inputSwipeResponder.panHandlers}>
         <PromptInputBar
-          onSend={handleSendText}
+          key={sessionKey}
+          sessionKey={sessionKey}
+          onSend={handleSendPrompt}
           onSendRawText={handleSendRawText}
           onSendRawKey={handleSendKey}
-          onSendImage={handleSendImage}
           disabled={!connected}
         />
       </View>
@@ -1349,6 +1331,7 @@ export function TerminalScreen({
       />
 
       <SessionSwitcherSheet
+        profileId={profileId}
         visible={switcherOpen}
         config={config}
         currentSocket={activeSelected.socket}

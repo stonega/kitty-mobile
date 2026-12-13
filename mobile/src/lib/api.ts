@@ -398,13 +398,50 @@ export async function scrollWindow(
   }
 }
 
+// A prompt may already have reached Kitty when the connection drops. Require a
+// positive bridge response and never retry an ambiguous POST automatically.
+async function postWindowInput(
+  cfg: ServerConfig,
+  kind: 'text' | 'image',
+  payload: Record<string, unknown>
+) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), kind === 'image' ? 45000 : 12000);
+  try {
+    const res = await fetch(`${normalizeBaseUrl(cfg.url)}/api/window/${kind}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${cfg.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to send input'));
+    const data = await res.json();
+    if (data?.ok !== true) throw new Error('Bridge did not confirm input');
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function sendWindowText(
+  cfg: ServerConfig,
+  socket: string,
+  id: number,
+  text: string,
+  submit: boolean
+): Promise<void> {
+  await postWindowInput(cfg, 'text', { socket, id, text, submit });
+}
+
 export async function sendWindowImage(
   cfg: ServerConfig,
   socket: string,
   id: number,
   opts: { dataBase64: string; mimeType?: string; caption?: string; submit?: boolean }
 ): Promise<{ ok: boolean; path: string; bytes: number }> {
-  const base = normalizeBaseUrl(cfg.url);
   const payload: Record<string, unknown> = {
     socket,
     id,
@@ -414,18 +451,7 @@ export async function sendWindowImage(
   if (opts.caption !== undefined) payload.caption = opts.caption;
   if (opts.submit !== undefined) payload.submit = opts.submit;
 
-  const res = await fetch(`${base}/api/window/image`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${cfg.token}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify(payload),
-  });
-  if (!res.ok) {
-    throw new Error(await parseErrorMessage(res, 'Failed to send image'));
-  }
-  return res.json();
+  return postWindowInput(cfg, 'image', payload);
 }
 
 export interface PlainTextResponse {

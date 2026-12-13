@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Animated, Easing, StyleSheet, Text, View } from 'react-native';
 import { useAppTheme } from '../lib/appTheme';
 
@@ -75,8 +75,8 @@ export function KittyLoader({
   const fill = color ?? palette.accent;
   const p = PIXEL_SIZE[size];
 
-  const bounce = useRef(new Animated.Value(0)).current;
-  const eyelid = useRef(new Animated.Value(0)).current;
+  const [bounce] = useState(() => new Animated.Value(0));
+  const [eyelid] = useState(() => new Animated.Value(0));
 
   useEffect(() => {
     const blinkLoop = Animated.loop(

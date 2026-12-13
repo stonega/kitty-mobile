@@ -132,7 +132,7 @@ All endpoints except `GET /api/health` require `Authorization: Bearer <token>` (
 | `GET /api/window/colors` | Fetch the active Kitty window's live color palette (`socket`, `id`) via Kitty `get-colors` for `Kitty Sync` theming |
 | `GET /api/window/plain` | Fetch ANSI-stripped plain-text terminal contents (`socket`, `id`, optional `extent=screen\|all`) returning `{text, lines, cols, rows, title, cwd}` |
 | `GET /api/window/export` | Export full ANSI-stripped session transcript (`socket`, `id`, optional `format=md\|txt`, default `md`) as downloadable Markdown or plain text |
-| `POST /api/window/text` | Send text/prompt input to a window (`{socket, id, text, enter}`) |
+| `POST /api/window/text` | Send text to a window (`{socket, id, text, submit?, bracketed_paste?}`). With `submit: true` the bridge also sends Enter. A successful response is `{ok: true}`. |
 | `POST /api/window/image` | Upload a base64/data-URI image (up to 20MB, `{socket, id, data_base64, mime_type?, caption?, submit?}`), save it to `<tmp>/kitty-mobile-uploads/`, and inject the local file path (and optional caption) into the Kitty window |
 | `POST /api/window/key` | Send a special key sequence (e.g. `Enter`, `Esc`, `Tab`, `Ctrl+C`) to a window |
 | `POST /api/windows/broadcast` | Broadcast text or key sequences concurrently to multiple Kitty windows (`{targets: [{socket, id}], text?, keys?, submit?, bracketed_paste?}`) |

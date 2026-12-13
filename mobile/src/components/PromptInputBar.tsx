@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   AppState,
@@ -19,6 +19,8 @@ import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { useI18n } from '../lib/i18n';
+import { promptDrafts, type PendingImage } from '../lib/promptDrafts';
+import { RackAlertBanner } from './RackAlertBanner';
 
 const SLASH_COMMANDS = [
   '/compact',
@@ -31,14 +33,6 @@ const SLASH_COMMANDS = [
 ] as const;
 
 const RAW_SENTINEL = ' ';
-
-interface PendingImage {
-  previewUri: string;
-  dataBase64: string;
-  mimeType: string;
-  fingerprint: string;
-  source: 'clipboard' | 'gallery';
-}
 
 function computeImageFingerprint(data: string): string {
   const len = data.length;
@@ -72,15 +66,10 @@ function parseClipboardImageData(raw: string): {
 }
 
 interface PromptInputBarProps {
-  onSend: (text: string, submit: boolean) => void;
-  onSendRawText?: (text: string) => void;
-  onSendRawKey?: (key: string) => void;
-  onSendImage?: (
-    dataBase64: string,
-    mimeType: string,
-    caption: string,
-    submit: boolean
-  ) => Promise<void>;
+  sessionKey: string;
+  onSend: (text: string, submit: boolean, image: PendingImage | null) => Promise<void>;
+  onSendRawText: (text: string) => void;
+  onSendRawKey: (key: string) => void;
   disabled?: boolean;
 }
 
@@ -88,29 +77,27 @@ export function PromptInputBar({
   onSend,
   onSendRawText,
   onSendRawKey,
-  onSendImage,
+  sessionKey,
   disabled = false,
 }: PromptInputBarProps) {
   const palette = useAppTheme();
   const { t } = useI18n();
   const { width, fontScale } = useWindowDimensions();
-  const [text, setText] = useState('');
-  const [autoSubmit, setAutoSubmit] = useState(true);
+  const draft = useSyncExternalStore(promptDrafts.subscribe, () => promptDrafts.get(sessionKey));
+  const { text, autoSubmit, image: pendingImage } = draft;
+  const sending = Boolean(draft.sending);
+  const setText = (value: string) => promptDrafts.update(sessionKey, { text: value });
   const [slashOpen, setSlashOpen] = useState(false);
   const [rawMode, setRawMode] = useState(false);
   const [rawState, setRawState] = useState({ value: RAW_SENTINEL, rev: 0 });
-  const [pendingImage, setPendingImage] = useState<PendingImage | null>(null);
-  const [sendingImage, setSendingImage] = useState(false);
   const backspaceFromKeyPressRef = useRef(false);
   const lastKeyPressBackspaceAtRef = useRef(0);
-  const dismissedFingerprintRef = useRef<string | null>(null);
   const checkingClipboardRef = useRef(false);
-  const pendingImageRef = useRef<PendingImage | null>(null);
-  pendingImageRef.current = pendingImage;
+  const mounted = useRef(false);
 
-  const checkClipboardImage = useCallback(async () => {
-    if (Platform.OS === 'web' || !onSendImage || checkingClipboardRef.current) return;
-    if (pendingImageRef.current?.source === 'gallery') return;
+  const checkClipboardImage = useCallback(async (automatic = true) => {
+    if (Platform.OS === 'web' || checkingClipboardRef.current) return;
+    if (automatic && promptDrafts.get(sessionKey).image) return;
     checkingClipboardRef.current = true;
     try {
       const hasImage = await Clipboard.hasImageAsync();
@@ -120,24 +107,25 @@ export function PromptInputBar({
       const parsed = parseClipboardImageData(img.data);
       if (!parsed) return;
       const fingerprint = computeImageFingerprint(parsed.dataBase64);
-      if (fingerprint === dismissedFingerprintRef.current) return;
-      if (pendingImageRef.current?.fingerprint === fingerprint) return;
-      setPendingImage({
+      if (!mounted.current) return;
+      promptDrafts.attach(sessionKey, {
         previewUri: parsed.previewUri,
         dataBase64: parsed.dataBase64,
         mimeType: parsed.mimeType,
         fingerprint,
         source: 'clipboard',
-      });
+      }, automatic);
     } catch {
       // Ignore clipboard permission or platform errors
     } finally {
       checkingClipboardRef.current = false;
     }
-  }, [onSendImage]);
+  }, [sessionKey]);
 
   useEffect(() => {
+    mounted.current = true;
     void checkClipboardImage();
+    return () => { mounted.current = false; };
   }, [checkClipboardImage]);
 
   useEffect(() => {
@@ -153,37 +141,13 @@ export function PromptInputBar({
   }, [checkClipboardImage]);
 
   const handleDismissPendingImage = () => {
-    if (sendingImage) return;
+    if (sending) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    if (pendingImage) {
-      dismissedFingerprintRef.current = pendingImage.fingerprint;
-    }
-    setPendingImage(null);
-  };
-
-  const handleSendPendingImage = async () => {
-    if (disabled || !onSendImage || !pendingImage || sendingImage) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    setSendingImage(true);
-    const img = pendingImage;
-    const caption = text;
-    try {
-      await onSendImage(img.dataBase64, img.mimeType, caption, autoSubmit);
-      dismissedFingerprintRef.current = img.fingerprint;
-      setPendingImage(null);
-      if (caption.length > 0) {
-        setText('');
-      }
-      setSlashOpen(false);
-    } catch {
-      // Keep thumbnail so user can retry or dismiss
-    } finally {
-      setSendingImage(false);
-    }
+    promptDrafts.update(sessionKey, { image: null });
   };
 
   const handlePickImage = async () => {
-    if (disabled || !onSendImage || sendingImage) return;
+    if (sending) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -191,13 +155,13 @@ export function PromptInputBar({
         base64: true,
         quality: 0.85,
       });
-      if (result.canceled || !result.assets?.length) return;
+      if (!mounted.current || result.canceled || !result.assets?.length) return;
       const asset = result.assets[0];
       if (!asset?.base64) return;
       const mimeType = asset.mimeType || 'image/jpeg';
       const previewUri = asset.uri || `data:${mimeType};base64,${asset.base64}`;
       const fingerprint = computeImageFingerprint(asset.base64);
-      setPendingImage({
+      promptDrafts.attach(sessionKey, {
         previewUri,
         dataBase64: asset.base64,
         mimeType,
@@ -215,24 +179,15 @@ export function PromptInputBar({
 
   const emitRawText = (delta: string) => {
     if (!delta || disabled) return;
-    if (onSendRawText) {
-      onSendRawText(delta);
-    } else {
-      onSend(delta, false);
-    }
+    onSendRawText(delta);
   };
 
   const emitRawKey = (key: string) => {
-    if (disabled) return;
-    if (onSendRawKey) {
-      onSendRawKey(key);
-    } else if (key === 'enter') {
-      onSend('', true);
-    }
+    if (!disabled) onSendRawKey(key);
   };
 
   const handleToggleRawMode = () => {
-    if (disabled) return;
+    if (!rawMode && (disabled || sending)) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setRawMode((prev) => {
       const next = !prev;
@@ -304,21 +259,16 @@ export function PromptInputBar({
     resetRawSentinel();
   };
 
-  const handleSend = () => {
-    if (disabled || sendingImage) return;
-    if (pendingImage && onSendImage) {
-      void handleSendPendingImage();
-      return;
-    }
-    if (!text.trim() && !autoSubmit) return;
+  const handleSend = (command?: string) => {
+    if (disabled || sending) return;
+    if (!command && !pendingImage && !text.trim() && !autoSubmit) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    onSend(text, autoSubmit);
-    setText('');
     setSlashOpen(false);
+    void promptDrafts.send(sessionKey, draft, onSend, command);
   };
 
   const handleToggleSlash = () => {
-    if (disabled) return;
+    if (disabled || sending) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setSlashOpen((v) => !v);
   };
@@ -326,10 +276,7 @@ export function PromptInputBar({
   const handleSelectSlashCommand = (cmd: string) => {
     if (disabled) return;
     if (text.trim() === cmd) {
-      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-      onSend(cmd, true);
-      setText('');
-      setSlashOpen(false);
+      handleSend(cmd);
       return;
     }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -337,17 +284,18 @@ export function PromptInputBar({
     setSlashOpen(false);
   };
 
-  const handleLongPressSlashCommand = (cmd: string) => {
-    if (disabled) return;
-    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-    onSend(cmd, true);
-    setText('');
-    setSlashOpen(false);
-  };
-
   return (
     <View style={styles.outerContainer}>
-      {pendingImage && !rawMode && !disabled && onSendImage && (
+      {draft.failed && (
+        <RackAlertBanner
+          variant="bar"
+          tone="danger"
+          code="SEND"
+          message={t('terminal.sendUnconfirmed')}
+          onDismiss={() => promptDrafts.update(sessionKey, { failed: false })}
+        />
+      )}
+      {pendingImage && !rawMode && (
         <View style={styles.floatingPreviewRow} pointerEvents="box-none">
           <View
             style={[
@@ -357,8 +305,8 @@ export function PromptInputBar({
           >
             <TouchableOpacity
               activeOpacity={0.85}
-              onPress={() => void handleSendPendingImage()}
-              disabled={sendingImage}
+              onPress={() => handleSend()}
+              disabled={disabled || sending}
               style={styles.previewImageTouch}
               accessibilityLabel="Send pending image"
             >
@@ -371,13 +319,13 @@ export function PromptInputBar({
                 <Ionicons name="paper-plane" size={10} color="#ffffff" />
                 <Text style={styles.previewSendBadgeText}>{t('common.send')}</Text>
               </View>
-              {sendingImage && (
+              {sending && (
                 <View style={styles.previewSendingOverlay}>
                   <ActivityIndicator size="small" color="#ffffff" />
                 </View>
               )}
             </TouchableOpacity>
-            {!sendingImage && (
+            {!sending && (
               <TouchableOpacity
                 activeOpacity={0.75}
                 onPress={handleDismissPendingImage}
@@ -410,7 +358,7 @@ export function PromptInputBar({
                   key={cmd}
                   activeOpacity={0.75}
                   onPress={() => handleSelectSlashCommand(cmd)}
-                  onLongPress={() => handleLongPressSlashCommand(cmd)}
+                  onLongPress={() => handleSend(cmd)}
                   style={[
                     styles.slashChip,
                     { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
@@ -440,11 +388,9 @@ export function PromptInputBar({
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleRawMode}
-            disabled={disabled}
             style={[
               styles.rawToggleChip,
               { backgroundColor: `${palette.warning}22`, borderColor: palette.warning },
-              disabled && styles.btnDisabled,
             ]}
             accessibilityLabel="Switch to chat prompt mode"
           >
@@ -513,7 +459,7 @@ export function PromptInputBar({
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleSlash}
-            disabled={disabled}
+            disabled={disabled || sending}
             style={[
               styles.slashBtn,
               { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
@@ -535,7 +481,7 @@ export function PromptInputBar({
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleRawMode}
-            disabled={disabled}
+            disabled={disabled || sending}
             style={[
               styles.rawToggleChip,
               { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
@@ -548,7 +494,7 @@ export function PromptInputBar({
 
           <TouchableOpacity
             activeOpacity={0.75}
-            onPress={() => setAutoSubmit((v) => !v)}
+            onPress={() => promptDrafts.update(sessionKey, { autoSubmit: !autoSubmit })}
             style={[
               styles.modeBtn,
               { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
@@ -568,7 +514,9 @@ export function PromptInputBar({
               void checkClipboardImage();
             }}
             accessibilityLabel={t('terminal.promptPlaceholder')}
-            placeholder={t(width < 440 * fontScale ? 'terminal.promptShort' : 'terminal.promptPlaceholder')}
+            placeholder={disabled
+              ? t('terminal.offlineDraft')
+              : t(width < 440 * fontScale ? 'terminal.promptShort' : 'terminal.promptPlaceholder')}
             placeholderTextColor={palette.textMuted}
             multiline
             maxLength={8000}
@@ -584,45 +532,46 @@ export function PromptInputBar({
             ]}
             autoCapitalize="none"
             autoCorrect={false}
-            editable={!disabled}
           />
-
-          {onSendImage && (
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => void handlePickImage()}
-              disabled={disabled || sendingImage}
-              style={[
-                styles.imagePickerBtn,
-                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                pendingImage && {
-                  backgroundColor: `${palette.accent}22`,
-                  borderColor: palette.accent,
-                },
-                (disabled || sendingImage) && styles.btnDisabled,
-              ]}
-              accessibilityLabel="Pick image from gallery"
-            >
-              <Ionicons
-                name="image-outline"
-                size={18}
-                color={pendingImage ? palette.accent : palette.textMuted}
-              />
-            </TouchableOpacity>
-          )}
 
           <TouchableOpacity
             activeOpacity={0.75}
-            onPress={handleSend}
+            onPress={() => void handlePickImage()}
+            onLongPress={() => void checkClipboardImage(false)}
+            disabled={sending}
+            style={[
+              styles.imagePickerBtn,
+              { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              pendingImage && {
+                backgroundColor: `${palette.accent}22`,
+                borderColor: palette.accent,
+              },
+              sending && styles.btnDisabled,
+            ]}
+            accessibilityLabel={t('terminal.pickImage')}
+            accessibilityHint={t('terminal.pasteImageHint')}
+          >
+            <Ionicons
+              name="image-outline"
+              size={18}
+              color={pendingImage ? palette.accent : palette.textMuted}
+            />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => handleSend()}
             accessibilityLabel={t('common.send')}
-            disabled={disabled || sendingImage}
+            disabled={disabled || sending}
             style={[
               styles.sendBtn,
               { backgroundColor: palette.accent },
-              (disabled || sendingImage) && styles.sendBtnDisabled,
+              (disabled || sending) && styles.sendBtnDisabled,
             ]}
           >
-            <Ionicons name="arrow-up" size={20} color={palette.accentText} />
+            {sending
+              ? <ActivityIndicator size="small" color={palette.accentText} />
+              : <Ionicons name="arrow-up" size={20} color={palette.accentText} />}
           </TouchableOpacity>
         </View>
       )}

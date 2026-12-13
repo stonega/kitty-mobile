@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Modal,
@@ -41,17 +41,10 @@ export function PromptTemplatesSheet({
   const [saving, setSaving] = useState(false);
 
   const refresh = useCallback(async () => {
+    setShowAddForm(false);
     const items = await loadCustomTemplates();
     setCustomTemplates(items);
   }, []);
-
-  useEffect(() => {
-    if (visible) {
-      refresh();
-    } else {
-      setShowAddForm(false);
-    }
-  }, [visible, refresh]);
 
   const handleUseTemplate = (prompt: string, submit: boolean) => {
     if (disabled) return;
@@ -134,6 +127,7 @@ export function PromptTemplatesSheet({
       visible={visible}
       transparent
       animationType="slide"
+      onShow={refresh}
       onRequestClose={onClose}
     >
       <KeyboardAvoidingView

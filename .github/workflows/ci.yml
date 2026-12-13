@@ -50,7 +50,7 @@ jobs:
         run: sh scripts/test-install.sh
 
   mobile:
-    name: Mobile App (TypeScript check)
+    name: Mobile App (TypeScript and tests)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -71,4 +71,7 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: TypeScript typecheck
-        run: npx tsc --noEmit
+        run: bunx tsc --noEmit
+
+      - name: Test prompt drafts and terminal rendering
+        run: bun run test

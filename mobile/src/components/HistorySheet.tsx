@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   FlatList,
   Modal,
@@ -48,12 +48,6 @@ export function HistorySheet({
     setEntries(items);
   }, []);
 
-  useEffect(() => {
-    if (visible) {
-      refresh();
-    }
-  }, [visible, refresh]);
-
   const handleResend = (text: string, submit: boolean) => {
     if (disabled) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -72,6 +66,7 @@ export function HistorySheet({
       visible={visible}
       transparent
       animationType="slide"
+      onShow={refresh}
       onRequestClose={onClose}
     >
       <View style={styles.overlay}>

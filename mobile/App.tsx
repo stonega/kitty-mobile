@@ -3,6 +3,7 @@ import { BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetchServerTheme, resolveBestEndpoint } from './src/lib/api';
+import { promptDrafts } from './src/lib/promptDrafts';
 import { AppThemeContext, getPresetPalette } from './src/lib/appTheme';
 import {
   formatTranslation,
@@ -233,6 +234,16 @@ export default function App() {
           : nextProfiles[0]?.id ?? null;
       const nextActive =
         nextProfiles.find((p) => p.id === resolvedActiveId) ?? nextProfiles[0] ?? null;
+      for (const profile of profiles) {
+        const next = nextProfiles.find((item) => item.id === profile.id);
+        if (!next || next.token !== profile.token || next.url !== profile.url ||
+            next.localUrl !== profile.localUrl || next.remoteUrl !== profile.remoteUrl) {
+          promptDrafts.clearProfile(profile.id);
+        }
+      }
+      setResolvedUrl(null);
+      setActiveRoute(null);
+      setActiveLatencyMs(null);
       setProfiles(nextProfiles);
       if (resolvedActiveId !== activeProfileId) {
         setSelectedOsWindowKey(null);
@@ -240,7 +251,7 @@ export default function App() {
       setActiveProfileId(resolvedActiveId);
       await resolveForProfile(nextActive);
     },
-    [activeProfileId, resolveForProfile]
+    [activeProfileId, profiles, resolveForProfile]
   );
 
   const handleSwitchProfile = useCallback(
@@ -251,6 +262,9 @@ export default function App() {
       if (profileId !== activeProfileId) {
         setSelectedOsWindowKey(null);
       }
+      setResolvedUrl(null);
+      setActiveRoute(null);
+      setActiveLatencyMs(null);
       setActiveProfileId(profileId);
       await resolveForProfile(target);
     },
@@ -374,10 +388,11 @@ export default function App() {
             />
           )}
 
-          {route === 'terminal' && config && selected && (
+          {route === 'terminal' && config && activeProfile && selected && (
             <TerminalScreen
+              key={activeProfile.id}
+              profileId={activeProfile.id}
               config={config}
-              activeRoute={activeRoute}
               onRouteResolved={handleRouteResolved}
               selected={selected}
               terminalTheme={terminalTheme}
@@ -393,6 +408,7 @@ export default function App() {
 
           {route === 'sessions' && (
             <SessionsScreen
+              key={activeProfile?.id}
               config={config}
               activeRoute={activeRoute}
               activeLatencyMs={activeLatencyMs}

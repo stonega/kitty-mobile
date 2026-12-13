@@ -14,7 +14,7 @@ help:
 	@echo "  install-local    Build from local source and install to INSTALL_DIR ($(INSTALL_DIR))"
 	@echo "  uninstall-local  Remove installed binary and user service"
 	@echo "  lint-scripts     Check POSIX shell syntax of scripts/*.sh"
-	@echo "  mobile-check     Run TypeScript typecheck (npx tsc --noEmit) in mobile/"
+	@echo "  mobile-check     Run TypeScript and mobile tests"
 	@echo "  build-apk        Build Android release APK (arm64-v8a by default)"
 
 build-server:
@@ -34,7 +34,7 @@ lint-scripts:
 	sh -n scripts/install.sh scripts/uninstall.sh
 
 mobile-check:
-	cd mobile && npx tsc --noEmit
+	cd mobile && bunx tsc --noEmit && bun run test
 
 build-apk:
 	cd mobile/android && ANDROID_HOME="$(ANDROID_HOME)" ./gradlew assembleRelease -PreactNativeArchitectures=$(ANDROID_ARCHS)

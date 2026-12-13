@@ -53,6 +53,12 @@ Run the command the agent gives you in a private terminal. Keep that terminal op
 
 Keep the pairing QR private. It contains the token that grants access to your terminal. Press `Ctrl+C` in the bridge terminal to stop sharing.
 
+### Resume a draft
+
+You can keep typing while disconnected or switch windows mid-prompt. **Filter → With drafts** shows windows with unsent text or an image. The app keeps drafts in memory until you send them, close the window from the app, change the server connection details, remove the profile or quit the app. Long-press the image button to paste a clipboard image again.
+
+Reconnecting never sends a draft. If a send is unconfirmed, check the desktop terminal before trying again. Kitty may have received the input even if the reply was lost.
+
 ### Run the app with Expo Go
 
 Install [Expo Go](https://expo.dev/go) on your phone. With Git, Node.js and [Bun](https://bun.sh/) installed on your computer, run these commands in a **second terminal**.

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -31,6 +31,7 @@ import {
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
+import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
 import { notifyAgentCompleted } from '../lib/notifications';
 import { KittyLoader } from '../components/KittyLoader';
@@ -83,7 +84,7 @@ interface OsWindowTabItem {
   hasRunning: boolean;
 }
 
-type FilterMode = 'all' | 'pinned' | 'ai' | 'running';
+type FilterMode = 'all' | 'pinned' | 'ai' | 'running' | 'drafts';
 type LaunchMode = 'tab' | 'window' | 'hsplit' | 'vsplit';
 
 const LAUNCH_MODES: {
@@ -139,14 +140,22 @@ export function SessionsScreen({
 }: SessionsScreenProps) {
   const palette = useAppTheme();
   const { t } = useI18n();
+  const drafts = useSyncExternalStore(promptDrafts.subscribe, promptDrafts.snapshot);
+  const profileId = activeProfile?.id ?? '';
+  const hasWindowDraft = useCallback(
+    (socket: string, win: KittyWindow) => hasDraft(drafts.get(draftKey(profileId, socket, win))),
+    [drafts, profileId]
+  );
   const [instances, setInstances] = useState<KittyInstance[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(Boolean(config));
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [refreshTick, setRefreshTick] = useState(1);
   const inFlightRef = useRef(false);
+  const requestIdRef = useRef(0);
+  const mountedRef = useRef(false);
 
   // Pinned windows state (`${socket}::${windowId}`)
   const [pinnedKeys, setPinnedKeys] = useState<string[]>([]);
@@ -305,20 +314,16 @@ export function SessionsScreen({
     });
   }, []);
 
-  const load = useCallback(
+  const fetchWindows = useCallback(
     async (isRefresh = false, silent = false) => {
-      if (!config) return;
-      if (silent && inFlightRef.current) return;
+      if (!config || !mountedRef.current || (silent && inFlightRef.current)) return;
+      const requestId = ++requestIdRef.current;
       inFlightRef.current = true;
-      if (!silent) {
-        if (isRefresh) setRefreshing(true);
-        else setLoading(true);
-        setError(null);
-      }
       try {
         let targetConfig = config;
         if (isRefresh) {
           const resolved = await resolveBestEndpoint(config);
+          if (requestId !== requestIdRef.current) return;
           onRouteResolved?.(resolved.url, resolved.route, resolved.latencyMs ?? null);
           targetConfig = { ...config, url: resolved.url };
         }
@@ -328,6 +333,7 @@ export function SessionsScreen({
         } catch (firstErr) {
           if (!isRefresh && (config.localUrl || config.remoteUrl)) {
             const resolved = await resolveBestEndpoint(config);
+            if (requestId !== requestIdRef.current) return;
             if (resolved.url !== targetConfig.url) {
               onRouteResolved?.(resolved.url, resolved.route, resolved.latencyMs ?? null);
               res = await fetchSessions({ ...config, url: resolved.url });
@@ -338,6 +344,7 @@ export function SessionsScreen({
             throw firstErr;
           }
         }
+        if (requestId !== requestIdRef.current) return;
         const nextInstances = res.instances || [];
 
         const nextRunning = new Map<string, boolean>();
@@ -377,55 +384,61 @@ export function SessionsScreen({
         if (completed) {
           triggerCompletionAlert(completed.title, completed.selected);
         }
-        if (silent) {
-          setError(null);
-        }
+        setError(null);
       } catch (err) {
-        if (!silent) {
+        if (!silent && requestId === requestIdRef.current) {
           setError(err instanceof Error ? err.message : '连接失败');
         }
       } finally {
-        inFlightRef.current = false;
-        if (!silent) {
-          setLoading(false);
-          setRefreshing(false);
+        if (requestId === requestIdRef.current) {
+          inFlightRef.current = false;
+          if (!silent) {
+            setLoading(false);
+            setRefreshing(false);
+          }
         }
       }
     },
     [config, onRouteResolved, triggerCompletionAlert]
   );
 
-  useEffect(() => {
-    setInstances([]);
-    prevRunningRef.current.clear();
-    hasBaselineRef.current = false;
-    setCompletionAlert(null);
-    setSelectMode(false);
-    setSelectedKeys([]);
-    setBroadcastText('');
-    load(false);
-  }, [load]);
+  // SessionsScreen is keyed by profile in App. A route change within the same
+  // profile should keep the current list and the user's selection visible.
+  const load = useCallback((isRefresh: boolean) => {
+    if (isRefresh) setRefreshing(true);
+    else setLoading(true);
+    setError(null);
+    return fetchWindows(isRefresh);
+  }, [fetchWindows]);
 
   useEffect(() => {
-    if (!config || !autoRefresh) {
-      setRefreshTick(0);
-      return;
-    }
-    setRefreshTick(1);
+    mountedRef.current = true;
+    const frame = requestAnimationFrame(() => { void fetchWindows(); });
+    return () => {
+      cancelAnimationFrame(frame);
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+      inFlightRef.current = false;
+    };
+  }, [fetchWindows]);
+
+  useEffect(() => {
+    if (!config || !autoRefresh) return;
     let step = 1;
     const timer = setInterval(() => {
       step = step >= 5 ? 1 : step + 1;
       setRefreshTick(step);
       if (step === 5) {
-        void load(false, true);
+        void fetchWindows(false, true);
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [config, autoRefresh, load]);
+  }, [config, autoRefresh, fetchWindows]);
 
   const counts = useMemo(() => {
     let all = 0;
     let pinned = 0;
+    let drafts = 0;
     let ai = 0;
     let running = 0;
     for (const inst of instances) {
@@ -433,6 +446,7 @@ export function SessionsScreen({
         for (const tab of osw.tabs) {
           for (const win of tab.windows) {
             all += 1;
+            if (hasWindowDraft(inst.socket, win)) drafts += 1;
             if (pinnedSet.has(getWindowKey(inst.socket, win.id))) pinned += 1;
             const b = getWindowBadge(win);
             if (b.isAI) ai += 1;
@@ -441,8 +455,8 @@ export function SessionsScreen({
         }
       }
     }
-    return { all, pinned, ai, running };
-  }, [instances, pinnedSet]);
+    return { all, pinned, drafts, ai, running };
+  }, [instances, pinnedSet, hasWindowDraft]);
 
   const filteredInstances = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -459,6 +473,7 @@ export function SessionsScreen({
                   if (filterMode === 'pinned' && !pinnedSet.has(getWindowKey(inst.socket, win.id))) {
                     return false;
                   }
+                  if (filterMode === 'drafts' && !hasWindowDraft(inst.socket, win)) return false;
                   if (filterMode === 'ai' && !badge.isAI) return false;
                   if (filterMode === 'running' && !badge.isRunning) return false;
                   if (q) {
@@ -488,7 +503,7 @@ export function SessionsScreen({
         return { ...inst, os_windows };
       })
       .filter((inst) => !isFiltering || inst.os_windows.length > 0);
-  }, [instances, searchQuery, filterMode, pinnedSet]);
+  }, [instances, searchQuery, filterMode, pinnedSet, hasWindowDraft]);
 
   const pinnedEntries = useMemo(() => {
     const entries: { inst: KittyInstance; tab: KittyTab; win: KittyWindow; key: string }[] = [];
@@ -635,7 +650,7 @@ export function SessionsScreen({
   const pagerContentWidthRef = useRef<number>(0);
 
   // Custom zero-native-spinner Kitty pull-to-refresh
-  const pullHeight = useRef(new Animated.Value(0)).current;
+  const [pullHeight] = useState(() => new Animated.Value(0));
   const [pullState, setPullState] = useState<'idle' | 'pulling' | 'ready' | 'refreshing'>('idle');
   const pullStateRef = useRef<'idle' | 'pulling' | 'ready' | 'refreshing'>('idle');
   const scrollOffsetYRef = useRef<number>(0);
@@ -649,7 +664,7 @@ export function SessionsScreen({
 
   useEffect(() => {
     if (refreshing) {
-      setPullStateSynced('refreshing');
+      pullStateRef.current = 'refreshing';
       Animated.timing(pullHeight, {
         toValue: 54,
         duration: 160,
@@ -700,7 +715,7 @@ export function SessionsScreen({
     pullTouchStartRef.current = null;
     if (refreshing) return;
     if (pullStateRef.current === 'ready') {
-      setPullStateSynced('refreshing');
+      pullStateRef.current = 'refreshing';
       Animated.timing(pullHeight, {
         toValue: 54,
         duration: 140,
@@ -727,7 +742,7 @@ export function SessionsScreen({
         osPagerRef.current.scrollTo({ x: idx * pageWidth, animated: animatePager });
       }
     },
-    [osWindowItems, pageWidth]
+    [osWindowItems, pageWidth, setSelectedOsWindowKey]
   );
 
   const syncPagerToActiveOsWindow = useCallback(
@@ -744,7 +759,7 @@ export function SessionsScreen({
       syncedPagerTargetRef.current = targetSig;
       osPagerRef.current.scrollTo({ x: idx * pageWidth, animated: false });
     },
-    [homeLayout, filterMode, activeOsWindow?.key, osWindowItems, pageWidth]
+    [homeLayout, filterMode, activeOsWindow, osWindowItems, pageWidth]
   );
 
   useEffect(() => {
@@ -984,6 +999,7 @@ export function SessionsScreen({
         setError(null);
         try {
           await closeWindow(config, socket, win.id);
+          promptDrafts.discard(draftKey(profileId, socket, win));
           showNotice(`已关闭：${displayTitle}`);
           await load(true);
         } catch (err) {
@@ -1025,6 +1041,7 @@ export function SessionsScreen({
         setError(null);
         try {
           await closeTab(config, socket, tab.id);
+          for (const win of tab.windows) promptDrafts.discard(draftKey(profileId, socket, win));
           showNotice(`已关闭标签页：${displayTitle}`);
           await load(true);
         } catch (err) {
@@ -1197,6 +1214,9 @@ export function SessionsScreen({
           </View>
         )}
         <Text style={[styles.cardTitle, { color: palette.text }]} numberOfLines={2}>
+          {hasWindowDraft(inst.socket, win) && (
+            <Text style={{ color: palette.accent }}>{t('terminal.draft')} · </Text>
+          )}
           {win.title || tab.title || `Window #${win.id}`}
         </Text>
 
@@ -1378,6 +1398,9 @@ export function SessionsScreen({
         )}
 
         <Text style={[styles.gridCardTitle, { color: palette.text }]} numberOfLines={2}>
+          {hasWindowDraft(inst.socket, win) && (
+            <Text style={{ color: palette.accent }}>{t('terminal.draft')} · </Text>
+          )}
           {win.title || tab.title || `Window #${win.id}`}
         </Text>
 
@@ -1536,6 +1559,7 @@ export function SessionsScreen({
                   if (Platform.OS !== 'web') {
                     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
                   }
+                  setRefreshTick(1);
                   setAutoRefresh((prev) => !prev);
                 }}
                 style={[
@@ -1688,7 +1712,9 @@ export function SessionsScreen({
                   ? 'AI'
                   : filterMode === 'running'
                     ? 'Running'
-                    : t('sessions.filter');
+                    : filterMode === 'drafts'
+                      ? t('terminal.draft')
+                      : t('sessions.filter');
             return (
               <TouchableOpacity
                 activeOpacity={0.75}
@@ -1796,17 +1822,18 @@ export function SessionsScreen({
             ]}
           >
             <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: palette.text }]}>筛选会话</Text>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>{t('sessions.filterTitle')}</Text>
               <TouchableOpacity onPress={() => setFilterMenuOpen(false)}>
                 <Ionicons name="close" size={20} color={palette.textMuted} />
               </TouchableOpacity>
             </View>
             {(
               [
-                { id: 'all', label: '全部会话 (All)', count: counts.all, icon: 'layers-outline' as const },
-                { id: 'pinned', label: '已置顶 (Pinned)', count: counts.pinned, icon: 'star-outline' as const },
-                { id: 'ai', label: 'AI 代理 (Codex / agy)', count: counts.ai, icon: 'sparkles-outline' as const },
-                { id: 'running', label: '运行中 (Running)', count: counts.running, icon: 'radio-button-on-outline' as const },
+                { id: 'all', label: t('sessions.filterAll'), count: counts.all, icon: 'layers-outline' as const },
+                { id: 'pinned', label: t('sessions.filterPinned'), count: counts.pinned, icon: 'star-outline' as const },
+                { id: 'drafts', label: t('sessions.filterDrafts'), count: counts.drafts, icon: 'create-outline' as const },
+                { id: 'ai', label: t('sessions.filterAI'), count: counts.ai, icon: 'sparkles-outline' as const },
+                { id: 'running', label: t('sessions.filterRunning'), count: counts.running, icon: 'radio-button-on-outline' as const },
               ] as const
             ).map((opt) => {
               const active = filterMode === opt.id;
@@ -2008,18 +2035,18 @@ export function SessionsScreen({
           alignItems: 'center',
           justifyContent: 'center',
           backgroundColor: palette.surface,
-          borderBottomWidth: pullState !== 'idle' ? StyleSheet.hairlineWidth : 0,
+          borderBottomWidth: refreshing || pullState !== 'idle' ? StyleSheet.hairlineWidth : 0,
           borderBottomColor: palette.border,
         }}
       >
-        {pullState !== 'idle' && (
+        {(refreshing || pullState !== 'idle') && (
           <KittyLoader
             size="sm"
             horizontal
             blinkOnly
             eyeColor={palette.surface}
             label={
-              pullState === 'refreshing'
+              refreshing || pullState === 'refreshing'
                 ? '正在刷新 Kitty 会话...'
                 : pullState === 'ready'
                   ? '松开刷新 Kitty 会话'
@@ -2046,7 +2073,7 @@ export function SessionsScreen({
         </View>
       ) : loading && instances.length === 0 ? (
         <View style={styles.center}>
-          <KittyLoader size="lg" label="正在唤醒 Kitty 会话..." />
+          <KittyLoader size="lg" label={t('sessions.waking')} />
         </View>
       ) : homeLayout === 'tabs' && filterMode !== 'pinned' && osWindowItems.length > 0 && instances.length > 0 ? (
         <ScrollView
@@ -2159,9 +2186,9 @@ export function SessionsScreen({
                   isFilteringActive && otherMatchingWindows.length > 0 ? (
                     <View style={styles.center}>
                       <Ionicons name="browsers-outline" size={34} color={palette.textMuted} />
-                      <Text style={[styles.emptyTitle, { color: palette.text }]}>当前窗口没有匹配的会话</Text>
+                      <Text style={[styles.emptyTitle, { color: palette.text }]}>{t('sessions.noMatchInWindow')}</Text>
                       <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
-                        其他窗口中有匹配的会话，点击下方或左右滑动切换：
+                        {t('sessions.otherMatchSwipe')}
                       </Text>
                       <View style={styles.otherWindowJumpRow}>
                         {otherMatchingWindows.map((item) => (
@@ -2183,7 +2210,7 @@ export function SessionsScreen({
                   ) : isFilteringActive ? (
                     <View style={styles.center}>
                       <Ionicons name="filter-outline" size={36} color={palette.textMuted} />
-                      <Text style={[styles.emptyTitle, { color: palette.text }]}>没有匹配的会话</Text>
+                      <Text style={[styles.emptyTitle, { color: palette.text }]}>{t('sessions.noMatch')}</Text>
                       <TouchableOpacity
                         onPress={() => {
                           setSearchQuery('');
@@ -2194,7 +2221,7 @@ export function SessionsScreen({
                           { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
                         ]}
                       >
-                        <Text style={[styles.secondaryBtnText, { color: palette.text }]}>清除筛选</Text>
+                        <Text style={[styles.secondaryBtnText, { color: palette.text }]}>{t('sessions.clearFilter')}</Text>
                       </TouchableOpacity>
                     </View>
                   ) : null
@@ -2348,7 +2375,7 @@ export function SessionsScreen({
                   onPress={() => load(false)}
                   style={[styles.primaryBtn, { backgroundColor: palette.accent }]}
                 >
-                  <Text style={[styles.primaryBtnText, { color: palette.accentText }]}>重试连接</Text>
+                  <Text style={[styles.primaryBtnText, { color: palette.accentText }]}>{t('sessions.retryConnect')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   onPress={onOpenSettings}
@@ -2376,7 +2403,7 @@ export function SessionsScreen({
           {instances.length > 0 && !hasVisibleWindows && (searchQuery.trim() || filterMode !== 'all') && (
             <View style={styles.center}>
               <Ionicons name="filter-outline" size={36} color={palette.textMuted} />
-              <Text style={[styles.emptyTitle, { color: palette.text }]}>没有匹配的会话</Text>
+              <Text style={[styles.emptyTitle, { color: palette.text }]}>{t('sessions.noMatch')}</Text>
               <TouchableOpacity
                 onPress={() => {
                   setSearchQuery('');
@@ -2387,7 +2414,7 @@ export function SessionsScreen({
                   { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
                 ]}
               >
-                <Text style={[styles.secondaryBtnText, { color: palette.text }]}>清除筛选</Text>
+                <Text style={[styles.secondaryBtnText, { color: palette.text }]}>{t('sessions.clearFilter')}</Text>
               </TouchableOpacity>
             </View>
           )}
@@ -2416,158 +2443,6 @@ export function SessionsScreen({
                     )}
                   </View>
                 )
-              ) : activeOsWindow ? (
-                (() => {
-                  const activeTabs = activeOsWindow.filteredOsWindow?.tabs ?? [];
-                  const activeWindows = activeTabs.flatMap((tab) =>
-                    tab.windows.map((win) => ({ tab, win }))
-                  );
-                  const otherMatchingWindows = osWindowItems.filter(
-                    (item) => item.key !== activeOsWindow.key && item.matchingWindowCount > 0
-                  );
-
-                  if (activeTabs.length === 0) {
-                    if (isFilteringActive && otherMatchingWindows.length > 0) {
-                      return (
-                        <View style={styles.center}>
-                          <Ionicons name="browsers-outline" size={34} color={palette.textMuted} />
-                          <Text style={[styles.emptyTitle, { color: palette.text }]}>当前窗口没有匹配的会话</Text>
-                          <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
-                            其他窗口中有匹配的会话，点击下方快速切换：
-                          </Text>
-                          <View style={styles.otherWindowJumpRow}>
-                            {otherMatchingWindows.map((item) => (
-                              <TouchableOpacity
-                                key={item.key}
-                                onPress={() => setSelectedOsWindowKey(item.key)}
-                                style={[
-                                  styles.otherWindowJumpBtn,
-                                  { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}88` },
-                                ]}
-                              >
-                                <Text style={[styles.otherWindowJumpText, { color: palette.accent }]}>
-                                  {item.label} ({item.matchingWindowCount})
-                                </Text>
-                              </TouchableOpacity>
-                            ))}
-                          </View>
-                        </View>
-                      );
-                    }
-                    return null;
-                  }
-
-                  return (
-                    <View style={styles.instanceSection}>
-                      <View style={styles.instanceHeaderRow}>
-                        <View style={styles.activeOsHeaderLeft}>
-                          <Text
-                            style={[styles.instanceHeader, { color: palette.textMuted }]}
-                            numberOfLines={1}
-                          >
-                            {activeOsWindow.label} · {activeTabs.length} TABS
-                          </Text>
-                        </View>
-                        <TouchableOpacity
-                          onPress={() => openLaunchDialog(activeOsWindow.inst)}
-                          style={[
-                            styles.launchTabBtn,
-                            { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
-                          ]}
-                          accessibilityLabel={`New window or tab in ${activeOsWindow.instanceName}`}
-                        >
-                          <Ionicons name="add" size={18} color={palette.accent} />
-                        </TouchableOpacity>
-                      </View>
-
-                      {displayMode === 'grid' ? (
-                        <View style={styles.gridContainer}>
-                          {activeWindows.map(({ tab, win }) =>
-                            renderGridWindowCard(activeOsWindow.inst, tab, win, false, true)
-                          )}
-                        </View>
-                      ) : (
-                        activeTabs.map((tab) => {
-                          if (tab.windows.length > 1) {
-                            const tabBusyKey = `${activeOsWindow.socket}-tab-${tab.id}`;
-                            const isTabBusy = busyWindowKey === tabBusyKey;
-                            return (
-                              <View
-                                key={`tab-${tab.id}`}
-                                style={[
-                                  styles.kittyTabGroup,
-                                  { backgroundColor: palette.bg, borderColor: palette.border },
-                                ]}
-                              >
-                                <View style={styles.kittyTabGroupHeader}>
-                                  <View style={styles.kittyTabGroupTitleRow}>
-                                    <Ionicons name="browsers-outline" size={13} color={palette.accent} />
-                                    <Text
-                                      style={[styles.kittyTabGroupTitle, { color: palette.text }]}
-                                      numberOfLines={1}
-                                    >
-                                      {tab.title || `Tab #${tab.id}`}
-                                    </Text>
-                                    <Text style={[styles.kittyTabGroupMeta, { color: palette.textMuted }]}>
-                                      {tab.windows.length} panes
-                                    </Text>
-                                  </View>
-                                  <View style={styles.kittyTabGroupActions}>
-                                    {isTabBusy ? (
-                                      <ActivityIndicator size="small" color={palette.accent} />
-                                    ) : (
-                                      <>
-                                        <TouchableOpacity
-                                          onPress={() => handleFocusTab(activeOsWindow.socket, tab)}
-                                          style={[
-                                            styles.kittyTabMiniBtn,
-                                            { backgroundColor: palette.surface, borderColor: palette.border },
-                                          ]}
-                                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                                          accessibilityLabel="Focus Tab on Desktop"
-                                        >
-                                          <Ionicons
-                                            name="desktop-outline"
-                                            size={13}
-                                            color={palette.textMuted}
-                                          />
-                                        </TouchableOpacity>
-                                        <TouchableOpacity
-                                          onPress={() => handleCloseTab(activeOsWindow.socket, tab)}
-                                          style={[
-                                            styles.kittyTabMiniBtn,
-                                            { backgroundColor: palette.surface, borderColor: palette.border },
-                                          ]}
-                                          hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
-                                          accessibilityLabel="Close Tab"
-                                        >
-                                          <Ionicons
-                                            name="close-circle-outline"
-                                            size={14}
-                                            color={palette.danger}
-                                          />
-                                        </TouchableOpacity>
-                                      </>
-                                    )}
-                                  </View>
-                                </View>
-                                <View style={styles.kittyTabGroupBody}>
-                                  {tab.windows.map((win) =>
-                                    renderWindowCard(activeOsWindow.inst, tab, win, false, false)
-                                  )}
-                                </View>
-                              </View>
-                            );
-                          }
-
-                          return tab.windows.map((win) =>
-                            renderWindowCard(activeOsWindow.inst, tab, win, false, true)
-                          );
-                        })
-                      )}
-                    </View>
-                  );
-                })()
               ) : null}
             </>
           ) : (

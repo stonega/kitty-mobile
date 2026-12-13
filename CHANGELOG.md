@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - Unreleased
+
+### Added
+
+- Kitty Mobile keeps unsent text, the pending image and the Enter setting for each window in memory. Switch sessions or return to the list without moving the draft. Use **Filter → With drafts** to find it again.
+- The prompt editor stays available while disconnected. A send needs confirmation from the bridge before the app clears the draft and records a submitted prompt in history. An unconfirmed request stays visible for manual review.
+- The desktop installer now offers LAN and Cloudflare setup modes, with English and Chinese quick starts.
+- The mobile app includes four rack-inspired color presets, a session overview strip, themed confirmation dialogs and a language selector with six languages.
+
+### Fixed
+
+- Late connection callbacks no longer change the active terminal after a switch. A repeated clipboard preview stays in its original window. Long-press the image button to paste it into another window.
+- Fresh Android release builds allow HTTP connections to a bridge on trusted Wi-Fi. Terminal colors preserve RGB values in live output and scrollback.
+
 ## [0.12.0] - 2026-12-11
 
 ### Added

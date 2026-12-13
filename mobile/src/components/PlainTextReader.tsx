@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -89,10 +89,6 @@ export function PlainTextReader({
   const [filterOnly, setFilterOnly] = useState(false);
   const [fullScrollbackText, setFullScrollbackText] = useState<string | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
-
-  useEffect(() => {
-    setFullScrollbackText(null);
-  }, [onLoadFullScrollback]);
 
   const plainText = useMemo(
     () => (fullScrollbackText !== null ? stripAnsi(fullScrollbackText) : stripAnsi(ansi)),

@@ -41,8 +41,6 @@ export function TerminalView({
   customTheme,
 }: TerminalViewProps) {
   const webViewRef = useRef<WebView>(null);
-  const onFontSizeChangeRef = useRef(onFontSizeChange);
-  onFontSizeChangeRef.current = onFontSizeChange;
   const [ready, setReady] = useState(false);
 
   const sendPayload = (payload: Record<string, unknown>) => {
@@ -102,7 +100,7 @@ export function TerminalView({
             if (msg.type === 'ready') {
               setReady(true);
             } else if (msg.type === 'fontSizeChange' && typeof msg.size === 'number') {
-              onFontSizeChangeRef.current?.(msg.size);
+              onFontSizeChange?.(msg.size);
             }
           } catch {
             // ignore

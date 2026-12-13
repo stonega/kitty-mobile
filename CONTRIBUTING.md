@@ -6,7 +6,7 @@ Thank you for your interest in contributing to Kitty Mobile! This guide covers l
 
 - **Go** (1.24+ / matching `server/go.mod`) for the desktop daemon (`server/`)
 - **Kitty** terminal with remote control enabled (`allow_remote_control yes` and `listen_on unix:/tmp/kitty`)
-- **Node.js** (20+) and **Bun** (1.x) for the Expo mobile app (`mobile/`)
+- **Node.js** (22.18+ for the TypeScript tests) and **Bun** (1.x) for the Expo mobile app (`mobile/`)
 - **Android SDK** (optional, only needed for local Android APK builds)
 
 ## Repository Layout
@@ -59,8 +59,9 @@ cd mobile
 # Install dependencies
 bun install
 
-# Type-check with TypeScript
-npx tsc --noEmit
+# Type-check and run the draft and terminal tests
+bunx tsc --noEmit
+bun run test
 
 # Start Expo dev server (scan QR in Expo Go)
 bun run start
@@ -98,7 +99,7 @@ make mobile-check
 1. Fork the repository and create a feature branch from `main`.
 2. Keep changes focused and well-tested:
    - Add or update Go unit tests in `server/internal/**` for backend changes.
-   - Ensure `npx tsc --noEmit` passes in `mobile/` for frontend changes.
+   - Run `make mobile-check` from the repository root for frontend changes.
    - Ensure `sh -n scripts/*.sh` passes for installer/script changes.
 3. Run the full local verification checks before opening a PR (matching `.github/workflows/ci.yml`).
 4. Write a clear PR description explaining the motivation and any user-visible changes.

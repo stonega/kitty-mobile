@@ -3,7 +3,7 @@
     "name": "Kitty Mobile",
     "slug": "kitty-mobile",
     "scheme": "kitty-mobile",
-    "version": "0.12.0",
+    "version": "0.13.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -15,14 +15,14 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.stone.kittymobile",
-      "buildNumber": "13",
+      "buildNumber": "14",
       "infoPlist": {
         "NSCameraUsageDescription": "Allow Kitty Mobile to use the camera to scan pairing QR codes."
       }
     },
     "android": {
       "package": "com.stone.kittymobile",
-      "versionCode": 13,
+      "versionCode": 14,
       "adaptiveIcon": {
         "backgroundColor": "#0d1117",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -37,6 +37,12 @@
     "plugins": [
       "expo-secure-store",
       "expo-notifications",
+      [
+        "expo-build-properties",
+        {
+          "android": { "usesCleartextTraffic": true }
+        }
+      ],
       [
         "expo-camera",
         {
