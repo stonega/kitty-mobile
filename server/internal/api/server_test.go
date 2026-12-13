@@ -703,10 +703,11 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 
 	t.Run("POST /api/window/launch", func(t *testing.T) {
 		rr := doReq(http.MethodPost, "/api/window/launch", map[string]any{
-			"socket": fk.socketPath,
-			"cwd":    "/tmp",
-			"title":  "build",
-			"type":   "tab",
+			"socket":           fk.socketPath,
+			"source_window_id": 7,
+			"cwd":              "/tmp/work tree",
+			"title":            "build",
+			"type":             "tab",
 		})
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
@@ -718,6 +719,21 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 		_ = json.Unmarshal(rr.Body.Bytes(), &resp)
 		if !resp.OK || resp.ID != 100 {
 			t.Fatalf("unexpected launch resp: %+v", resp)
+		}
+		fk.mu.Lock()
+		launch := fk.requests[len(fk.requests)-1]
+		fk.mu.Unlock()
+		if launch.Cmd != "launch" || launch.Payload["match"] != "window_id:7" ||
+			launch.Payload["source_window"] != "id:7" || launch.Payload["cwd"] != "/tmp/work tree" {
+			t.Fatalf("unexpected tab target or directory: %+v", launch)
+		}
+
+		rr = doReq(http.MethodPost, "/api/window/launch", map[string]any{
+			"socket":           fk.socketPath,
+			"source_window_id": -1,
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid source window id: got %d, want 400", rr.Code)
 		}
 
 		// Split pane launch with location=hsplit and vsplit

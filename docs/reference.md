@@ -150,7 +150,7 @@ All endpoints except `GET /api/health` require `Authorization: Bearer <token>` (
 | `POST /api/window/clear` | Clear/redraw a Kitty window's terminal screen (`{socket, id}`) |
 | `POST /api/window/focus` | Focus a Kitty window on the desktop (`{socket, id}`) |
 | `POST /api/window/title` | Rename a Kitty window title (`{socket, id, title}`) |
-| `POST /api/window/launch` | Launch a new Kitty `tab` or `window` with optional `title`, `cwd`, and split `location` (`"hsplit"` \| `"vsplit"`) |
+| `POST /api/window/launch` | Launch a Kitty `tab` or `window` with optional `title`, `cwd`, and split `location` (`"hsplit"` \| `"vsplit"`). Set `source_window_id` to a pane ID on the same socket to open in its OS window. |
 | `POST /api/window/close` | Close a Kitty window (`{socket, id}`) |
 | `POST /api/tab/focus` | Focus a Kitty tab on the desktop (`{socket, id}`) |
 | `POST /api/tab/close` | Close a Kitty tab (`{socket, id}`) |

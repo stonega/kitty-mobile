@@ -433,7 +433,7 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 	})
 
 	t.Run("launch window and tab", func(t *testing.T) {
-		id, err := LaunchWindow(ctx, fake.socketPath, "/tmp", "dev", "")
+		id, err := LaunchWindow(ctx, fake.socketPath, LaunchOptions{Cwd: "/tmp", Title: "dev"})
 		if err != nil {
 			t.Fatalf("LaunchWindow default: %v", err)
 		}
@@ -448,7 +448,7 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 			t.Fatalf("window launch should not set tab_title: %+v", req.Payload)
 		}
 
-		tabID, err := LaunchWindow(ctx, fake.socketPath, "/home", "logs", "tab")
+		tabID, err := LaunchWindow(ctx, fake.socketPath, LaunchOptions{Cwd: "/home", Title: "logs", Type: "tab"})
 		if err != nil {
 			t.Fatalf("LaunchWindow tab: %v", err)
 		}
@@ -463,7 +463,7 @@ func TestFakeUnixSocketCommands(t *testing.T) {
 			t.Fatalf("launch without location should omit location key: %+v", req.Payload)
 		}
 
-		splitID, err := LaunchWindow(ctx, fake.socketPath, "/tmp", "pane", "window", "vsplit")
+		splitID, err := LaunchWindow(ctx, fake.socketPath, LaunchOptions{Cwd: "/tmp", Title: "pane", Type: "window", Location: "vsplit"})
 		if err != nil {
 			t.Fatalf("LaunchWindow vsplit: %v", err)
 		}

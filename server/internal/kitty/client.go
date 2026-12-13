@@ -363,28 +363,38 @@ func FocusWindow(ctx context.Context, socketPath string, windowID int) error {
 	return err
 }
 
+type LaunchOptions struct {
+	SourceWindowID int    `json:"source_window_id,omitempty"`
+	Cwd            string `json:"cwd,omitempty"`
+	Title          string `json:"title,omitempty"`
+	Type           string `json:"type,omitempty"`
+	Location       string `json:"location,omitempty"`
+}
+
 // LaunchWindow launches a new Kitty window or tab and returns the created window ID.
-// Optional location (e.g. "hsplit", "vsplit") is passed to Kitty RC when non-empty.
-func LaunchWindow(ctx context.Context, socketPath, cwd, title, launchType string, location ...string) (int, error) {
-	if launchType == "" {
-		launchType = "window"
+func LaunchWindow(ctx context.Context, socketPath string, opts LaunchOptions) (int, error) {
+	if opts.Type == "" {
+		opts.Type = "window"
 	}
 	payload := map[string]any{
-		"type": launchType,
+		"type": opts.Type,
 	}
-	if cwd != "" {
-		payload["cwd"] = cwd
+	if opts.SourceWindowID > 0 {
+		// A socket can host several OS windows. Match the tab containing the selected pane.
+		payload["match"] = fmt.Sprintf("window_id:%d", opts.SourceWindowID)
+		payload["source_window"] = fmt.Sprintf("id:%d", opts.SourceWindowID)
 	}
-	if title != "" {
-		payload["window_title"] = title
-		if launchType == "tab" {
-			payload["tab_title"] = title
+	if opts.Cwd != "" {
+		payload["cwd"] = opts.Cwd
+	}
+	if opts.Title != "" {
+		payload["window_title"] = opts.Title
+		if opts.Type == "tab" {
+			payload["tab_title"] = opts.Title
 		}
 	}
-	if len(location) > 0 {
-		if loc := strings.TrimSpace(location[0]); loc != "" {
-			payload["location"] = loc
-		}
+	if opts.Location != "" {
+		payload["location"] = opts.Location
 	}
 	data, err := SendCommand(ctx, socketPath, "launch", payload)
 	if err != nil {

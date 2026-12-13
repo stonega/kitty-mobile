@@ -680,11 +680,8 @@ func (s *Server) handleSetWindowTitle(w http.ResponseWriter, r *http.Request) {
 }
 
 type launchWindowRequest struct {
-	Socket   string `json:"socket"`
-	Cwd      string `json:"cwd,omitempty"`
-	Title    string `json:"title,omitempty"`
-	Type     string `json:"type,omitempty"`
-	Location string `json:"location,omitempty"`
+	Socket string `json:"socket"`
+	kitty.LaunchOptions
 }
 
 func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
@@ -697,16 +694,17 @@ func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "socket not found or not allowed"})
 		return
 	}
-	launchType := strings.TrimSpace(req.Type)
-	if launchType == "" {
-		launchType = "window"
+	if req.SourceWindowID < 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid source window id"})
+		return
 	}
-	if launchType != "window" && launchType != "tab" {
+	req.Type = strings.TrimSpace(req.Type)
+	if req.Type != "" && req.Type != "window" && req.Type != "tab" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid launch type: must be \"window\" or \"tab\""})
 		return
 	}
-	location := strings.TrimSpace(req.Location)
-	if location != "" && location != "hsplit" && location != "vsplit" {
+	req.Location = strings.TrimSpace(req.Location)
+	if req.Location != "" && req.Location != "hsplit" && req.Location != "vsplit" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid launch location: must be \"hsplit\" or \"vsplit\""})
 		return
 	}
@@ -714,7 +712,7 @@ func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	id, err := kitty.LaunchWindow(ctx, req.Socket, req.Cwd, req.Title, launchType, location)
+	id, err := kitty.LaunchWindow(ctx, req.Socket, req.LaunchOptions)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return

@@ -33,7 +33,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../lib/i18n';
 import { dictation } from '../lib/speechModels';
 import { StatusLed } from '../components/StatusLed';
-import { SegmentedMeter } from '../components/PortMatrixStrip';
+import { SegmentedMeter } from '../components/SegmentedMeter';
 import {
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,

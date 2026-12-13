@@ -181,6 +181,7 @@ export async function fetchServerTheme(cfg: ServerConfig): Promise<TerminalTheme
 }
 
 export interface LaunchWindowOptions {
+  sourceWindowId?: number;
   cwd?: string;
   title?: string;
   type?: 'tab' | 'window';
@@ -212,6 +213,7 @@ export async function launchWindow(
 ): Promise<LaunchWindowResponse> {
   const base = normalizeBaseUrl(cfg.url);
   const payload: Record<string, unknown> = { socket };
+  if (opts.sourceWindowId) payload.source_window_id = opts.sourceWindowId;
   if (opts.cwd) payload.cwd = opts.cwd;
   if (opts.title) payload.title = opts.title;
   if (opts.type) payload.type = opts.type;

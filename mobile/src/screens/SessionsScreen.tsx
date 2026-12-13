@@ -30,6 +30,7 @@ import {
   setWindowTitle,
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
+import { getLaunchTarget } from '../lib/sessionLaunch';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
@@ -37,7 +38,6 @@ import { notifyAgentCompleted } from '../lib/notifications';
 import { KittyLoader } from '../components/KittyLoader';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StatusLed } from '../components/StatusLed';
-import { PortMatrixStrip, type PortMatrixItem } from '../components/PortMatrixStrip';
 import { RackAlertBanner } from '../components/RackAlertBanner';
 import type {
   HomeLayoutMode,
@@ -201,10 +201,11 @@ export function SessionsScreen({
   const [broadcasting, setBroadcasting] = useState(false);
 
   // Custom Launch modal state
-  const [launchTarget, setLaunchTarget] = useState<{ socket: string; name: string } | null>(null);
+  const [launchTarget, setLaunchTarget] = useState<ReturnType<typeof getLaunchTarget> | null>(null);
   const [launchMode, setLaunchMode] = useState<LaunchMode>('tab');
   const [launchTitle, setLaunchTitle] = useState('');
-  const [launchCwd, setLaunchCwd] = useState('');
+  const [customCwd, setCustomCwd] = useState<string | null>(null);
+  const launchCwd = customCwd ?? (launchMode === 'tab' ? launchTarget?.cwd ?? '' : '');
   const [launching, setLaunching] = useState(false);
 
   // Rename Window modal state
@@ -908,11 +909,13 @@ export function SessionsScreen({
     [config, broadcasting, selectedTargets, showNotice]
   );
 
-  const openLaunchDialog = (inst: KittyInstance) => {
-    setLaunchTarget({ socket: inst.socket, name: inst.name });
+  const openLaunchDialog = (inst: KittyInstance, selected?: KittyOSWindow) => {
+    // Classic groups omit pinned and filtered panes, including the active one.
+    const original = instances.find((item) => item.socket === inst.socket) ?? inst;
+    setLaunchTarget(getLaunchTarget(original, selected));
     setLaunchMode('tab');
     setLaunchTitle('');
-    setLaunchCwd('');
+    setCustomCwd(null);
   };
 
   const handleConfirmLaunch = async () => {
@@ -922,6 +925,7 @@ export function SessionsScreen({
     try {
       const modeConfig = LAUNCH_MODES.find((m) => m.id === launchMode) ?? LAUNCH_MODES[0];
       await launchWindow(config, launchTarget.socket, {
+        sourceWindowId: launchTarget.sourceWindowId,
         type: modeConfig.type,
         location: modeConfig.location,
         title: launchTitle.trim() || undefined,
@@ -1061,41 +1065,6 @@ export function SessionsScreen({
   }, [displayMode, onChangeDisplayMode]);
 
   const canQuickSwitch = profiles.length > 1;
-
-  const { portMatrixItems, runningPortCount, aiPortCount } = useMemo(() => {
-    const items: PortMatrixItem[] = [];
-    let runningCount = 0;
-    let aiCount = 0;
-    for (const inst of instances) {
-      for (const osWin of inst.os_windows) {
-        for (const tab of osWin.tabs) {
-          for (const win of tab.windows) {
-            const badge = getWindowBadge(win);
-            const winKey = getWindowKey(inst.socket, win.id);
-            if (badge.isRunning) runningCount += 1;
-            if (badge.isAI) aiCount += 1;
-            items.push({
-              key: winKey,
-              portLabel: String(win.id).padStart(2, '0'),
-              instanceName: instances.length > 1 ? inst.name : undefined,
-              title: win.title || tab.title || `Window #${win.id}`,
-              isRunning: badge.isRunning,
-              isAI: badge.isAI,
-              isPinned: pinnedSet.has(winKey),
-              onPress: () =>
-                onSelectWindow({
-                  socket: inst.socket,
-                  instanceName: inst.name,
-                  tabTitle: tab.title,
-                  window: win,
-                }),
-            });
-          }
-        }
-      }
-    }
-    return { portMatrixItems: items, runningPortCount: runningCount, aiPortCount: aiCount };
-  }, [instances, onSelectWindow, pinnedSet]);
 
   const renderWindowCard = (
     inst: KittyInstance,
@@ -1796,14 +1765,6 @@ export function SessionsScreen({
         </View>
       )}
 
-      {config && instances.length > 0 && !selectMode && (
-        <PortMatrixStrip
-          items={portMatrixItems}
-          runningCount={runningPortCount}
-          aiCount={aiPortCount}
-        />
-      )}
-
       <Modal
         visible={filterMenuOpen}
         transparent
@@ -1979,7 +1940,7 @@ export function SessionsScreen({
           </ScrollView>
           {activeOsWindow && (
             <TouchableOpacity
-              onPress={() => openLaunchDialog(activeOsWindow.inst)}
+              onPress={() => openLaunchDialog(activeOsWindow.inst, activeOsWindow.osWindow)}
               style={[
                 styles.osTabAddBtn,
                 {
@@ -2762,7 +2723,7 @@ export function SessionsScreen({
               <Text style={[styles.modalLabel, { color: palette.text }]}>工作目录 CWD（可选）</Text>
               <TextInput
                 value={launchCwd}
-                onChangeText={setLaunchCwd}
+                onChangeText={setCustomCwd}
                 placeholder="例如：~/projects/my-app"
                 placeholderTextColor={palette.textMuted}
                 autoCapitalize="none"
