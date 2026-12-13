@@ -8,6 +8,8 @@ export interface PendingImage {
   source: 'clipboard' | 'gallery';
 }
 
+export type DeliverPrompt = (text: string, submit: boolean, image: PendingImage | null) => Promise<void>;
+
 export interface PromptDraft {
   text: string;
   image: PendingImage | null;
@@ -90,7 +92,7 @@ export class PromptDrafts {
   async send(
     key: string,
     draft: PromptDraft,
-    deliver: (text: string, submit: boolean, image: PendingImage | null) => Promise<void>,
+    deliver: DeliverPrompt,
     slashCommand?: string
   ) {
     // A double tap can arrive before React has painted the busy state.

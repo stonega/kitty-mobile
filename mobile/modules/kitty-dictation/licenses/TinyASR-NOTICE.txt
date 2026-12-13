@@ -1,0 +1,11 @@
+This application links TinyASR and downloads its language packs on request.
+TinyASR and the model files in the upstream models/ directory are distributed
+under the GNU General Public License, version 3 or later.
+
+Source and models (revision 70ba462fabf7683f1da0252f8223a94396aca4f6)
+https://github.com/dkaraush/tinyasr/tree/70ba462fabf7683f1da0252f8223a94396aca4f6
+
+The upstream project credits Silero VAD (MIT) for voice activity detection
+and YODAS v3 (ESPnet, CC BY 3.0) for the primary training corpus.
+https://github.com/snakers4/silero-vad
+https://huggingface.co/datasets/espnet/yodas3

@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   AppState,
   Image,
+  Keyboard,
   Platform,
   ScrollView,
   StyleSheet,
@@ -16,11 +17,14 @@ import {
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
-import { Ionicons } from '@expo/vector-icons';
+import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { useI18n } from '../lib/i18n';
-import { promptDrafts, type PendingImage } from '../lib/promptDrafts';
+import { promptDrafts, type DeliverPrompt, type PromptDraft } from '../lib/promptDrafts';
 import { RackAlertBanner } from './RackAlertBanner';
+import { DictationScreen } from './DictationScreen';
+import { dictation } from '../lib/speechModels';
+import { MAX_PROMPT } from '../lib/dictation';
 
 const SLASH_COMMANDS = [
   '/compact',
@@ -67,7 +71,8 @@ function parseClipboardImageData(raw: string): {
 
 interface PromptInputBarProps {
   sessionKey: string;
-  onSend: (text: string, submit: boolean, image: PendingImage | null) => Promise<void>;
+  voiceFirst: boolean;
+  onSend: DeliverPrompt;
   onSendRawText: (text: string) => void;
   onSendRawKey: (key: string) => void;
   disabled?: boolean;
@@ -78,6 +83,7 @@ export function PromptInputBar({
   onSendRawText,
   onSendRawKey,
   sessionKey,
+  voiceFirst,
   disabled = false,
 }: PromptInputBarProps) {
   const palette = useAppTheme();
@@ -89,11 +95,29 @@ export function PromptInputBar({
   const setText = (value: string) => promptDrafts.update(sessionKey, { text: value });
   const [slashOpen, setSlashOpen] = useState(false);
   const [rawMode, setRawMode] = useState(false);
+  const [dictating, setDictating] = useState<PromptDraft | null>(null);
+  const [typing, setTyping] = useState(false);
+  // Restored drafts, slash commands and unconfirmed sends stay visible for review.
+  const showVoiceButton = !!dictation && voiceFirst && !typing && !text;
   const [rawState, setRawState] = useState({ value: RAW_SENTINEL, rev: 0 });
   const backspaceFromKeyPressRef = useRef(false);
   const lastKeyPressBackspaceAtRef = useRef(0);
   const checkingClipboardRef = useRef(false);
   const mounted = useRef(false);
+
+  useEffect(() => {
+    if (!voiceFirst || !typing) return;
+    // Android's Back button can hide the IME without blurring the editor.
+    const sub = Keyboard.addListener('keyboardDidHide', () => setTyping(false));
+    return () => sub.remove();
+  }, [voiceFirst, typing]);
+
+  const startDictation = () => {
+    Keyboard.dismiss();
+    setTyping(false);
+    setSlashOpen(false);
+    setDictating(draft);
+  };
 
   const checkClipboardImage = useCallback(async (automatic = true) => {
     if (Platform.OS === 'web' || checkingClipboardRef.current) return;
@@ -260,7 +284,7 @@ export function PromptInputBar({
   };
 
   const handleSend = (command?: string) => {
-    if (disabled || sending) return;
+    if (disabled || sending || dictating) return;
     if (!command && !pendingImage && !text.trim() && !autoSubmit) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     setSlashOpen(false);
@@ -286,6 +310,10 @@ export function PromptInputBar({
 
   return (
     <View style={styles.outerContainer}>
+      {dictating && (
+        <DictationScreen sessionKey={sessionKey} onClose={() => setDictating(null)}
+          completion={disabled || draft !== dictating ? 'draft' : { draft, send: onSend }} />
+      )}
       {draft.failed && (
         <RackAlertBanner
           variant="bar"
@@ -455,7 +483,7 @@ export function PromptInputBar({
           </TouchableOpacity>
         </View>
       ) : (
-        <View style={[styles.container, { backgroundColor: palette.surface }]}>
+        <View style={[styles.container, width < 400 && { gap: 3, paddingHorizontal: 5 }, { backgroundColor: palette.surface }]}>
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleSlash}
@@ -507,32 +535,45 @@ export function PromptInputBar({
             </Text>
           </TouchableOpacity>
 
-          <TextInput
-            value={text}
-            onChangeText={setText}
-            onFocus={() => {
-              void checkClipboardImage();
-            }}
-            accessibilityLabel={t('terminal.promptPlaceholder')}
-            placeholder={disabled
-              ? t('terminal.offlineDraft')
-              : t(width < 440 * fontScale ? 'terminal.promptShort' : 'terminal.promptPlaceholder')}
-            placeholderTextColor={palette.textMuted}
-            multiline
-            maxLength={8000}
-            style={[
-              styles.input,
-              {
-                backgroundColor: palette.recessed,
-                borderColor: palette.border,
-                borderTopColor: palette.bezelDark,
-                borderBottomColor: palette.bezelLight,
-                color: palette.text,
-              },
-            ]}
-            autoCapitalize="none"
-            autoCorrect={false}
-          />
+          {showVoiceButton ? (
+            <TouchableOpacity
+              accessibilityRole="button" accessibilityLabel={t('voice.title')}
+              activeOpacity={0.75} disabled={sending} onPress={startDictation}
+              style={[styles.voiceButton, { backgroundColor: palette.accent }, sending && styles.btnDisabled]}
+            >
+              <Ionicons name="mic" size={23} color={palette.accentText} />
+            </TouchableOpacity>
+          ) : (
+            <TextInput
+              value={text}
+              onChangeText={setText}
+              autoFocus={typing}
+              onFocus={() => {
+                if (voiceFirst) setTyping(true);
+                void checkClipboardImage();
+              }}
+              onBlur={() => setTyping(false)}
+              accessibilityLabel={t('terminal.promptPlaceholder')}
+              placeholder={disabled
+                ? t('terminal.offlineDraft')
+                : t(width < 440 * fontScale ? 'terminal.promptShort' : 'terminal.promptPlaceholder')}
+              placeholderTextColor={palette.textMuted}
+              multiline
+              maxLength={MAX_PROMPT}
+              style={[
+                styles.input,
+                {
+                  backgroundColor: palette.recessed,
+                  borderColor: palette.border,
+                  borderTopColor: palette.bezelDark,
+                  borderBottomColor: palette.bezelLight,
+                  color: palette.text,
+                },
+              ]}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          )}
 
           <TouchableOpacity
             activeOpacity={0.75}
@@ -557,6 +598,24 @@ export function PromptInputBar({
               color={pendingImage ? palette.accent : palette.textMuted}
             />
           </TouchableOpacity>
+
+          {dictation && (
+            <TouchableOpacity
+              accessibilityRole="button"
+              accessibilityLabel={t(showVoiceButton ? 'voice.keyboard' : 'voice.title')}
+              disabled={sending}
+              onPress={showVoiceButton ? () => setTyping(true) : startDictation}
+              style={[
+                styles.imagePickerBtn,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                sending && styles.btnDisabled,
+              ]}
+            >
+              {showVoiceButton
+                ? <MaterialIcons name="keyboard" size={21} color={palette.text} />
+                : <Ionicons name="mic-outline" size={20} color={palette.accent} />}
+            </TouchableOpacity>
+          )}
 
           <TouchableOpacity
             activeOpacity={0.75}
@@ -745,6 +804,15 @@ const styles = StyleSheet.create({
   },
   modeTextActive: {
     color: '#79c0ff',
+  },
+  voiceButton: {
+    flex: 1,
+    height: 38,
+    borderRadius: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderBottomWidth: 2,
+    borderBottomColor: '#0003',
   },
   input: {
     flex: 1,

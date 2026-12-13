@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Native mobile builds support on-device TinyASR dictation with downloadable language packs, a full-screen dot-matrix preview, one-tap sending and offline drafts.
 - Kitty Mobile keeps unsent text, the pending image and the Enter setting for each window in memory. Switch sessions or return to the list without moving the draft. Use **Filter → With drafts** to find it again.
 - The prompt editor stays available while disconnected. A send needs confirmation from the bridge before the app clears the draft and records a submitted prompt in history. An unconfirmed request stays visible for manual review.
 - The desktop installer now offers LAN and Cloudflare setup modes, with English and Chinese quick starts.

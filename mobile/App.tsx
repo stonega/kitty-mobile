@@ -18,12 +18,14 @@ import {
   loadNotificationsEnabled,
   loadTerminalFontSize,
   loadTerminalTheme,
+  loadVoiceFirst,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
   saveKeepAwake,
   saveNotificationsEnabled,
   saveTerminalFontSize,
   saveTerminalTheme,
+  saveVoiceFirst,
   type TerminalThemeId,
 } from './src/lib/promptStore';
 import {
@@ -75,6 +77,7 @@ export default function App() {
   const [terminalTheme, setTerminalTheme] = useState<TerminalThemeId>('kitty-sync');
   const [terminalFontSize, setTerminalFontSize] = useState<number>(DEFAULT_TERMINAL_FONT_SIZE);
   const [keepAwake, setKeepAwake] = useState<boolean>(false);
+  const [voiceFirst, setVoiceFirst] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(true);
   const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
   const [loaded, setLoaded] = useState(false);
@@ -162,6 +165,7 @@ export default function App() {
       loadTerminalTheme(),
       loadTerminalFontSize(),
       loadKeepAwake(),
+      loadVoiceFirst(),
       loadNotificationsEnabled(),
       loadCachedKittyColors(),
     ])
@@ -175,6 +179,7 @@ export default function App() {
           savedTerminalTheme,
           savedFontSize,
           savedKeepAwake,
+          savedVoiceFirst,
           savedNotifications,
           cachedColors,
         ]) => {
@@ -189,6 +194,7 @@ export default function App() {
           setTerminalTheme(savedTerminalTheme);
           setTerminalFontSize(savedFontSize);
           setKeepAwake(savedKeepAwake);
+          setVoiceFirst(savedVoiceFirst);
           setNotificationsEnabled(savedNotifications);
           if (savedNotifications) {
             void ensureNotificationPermission(true);
@@ -311,6 +317,11 @@ export default function App() {
     void saveKeepAwake(enabled).catch(() => {});
   }, []);
 
+  const handleToggleVoiceFirst = useCallback((enabled: boolean) => {
+    setVoiceFirst(enabled);
+    void saveVoiceFirst(enabled).catch(() => {});
+  }, []);
+
   const handleToggleNotifications = useCallback((enabled: boolean) => {
     setNotificationsEnabled(enabled);
     void saveNotificationsEnabled(enabled).catch(() => {});
@@ -381,6 +392,8 @@ export default function App() {
               onChangeTerminalFontSize={handleChangeTerminalFontSize}
               keepAwake={keepAwake}
               onToggleKeepAwake={handleToggleKeepAwake}
+              voiceFirst={voiceFirst}
+              onToggleVoiceFirst={handleToggleVoiceFirst}
               notificationsEnabled={notificationsEnabled}
               onToggleNotifications={handleToggleNotifications}
               kittyColors={kittyColors}
@@ -397,6 +410,7 @@ export default function App() {
               selected={selected}
               terminalTheme={terminalTheme}
               fontSize={terminalFontSize}
+              voiceFirst={voiceFirst}
               onChangeFontSize={handleChangeTerminalFontSize}
               keepAwake={keepAwake}
               notificationsEnabled={notificationsEnabled}

@@ -59,6 +59,16 @@ You can keep typing while disconnected or switch windows mid-prompt. **Filter â†
 
 Reconnecting never sends a draft. If a send is unconfirmed, check the desktop terminal before trying again. Kitty may have received the input even if the reply was lost.
 
+### Dictate a prompt
+
+In a [native build](docs/reference.md#mobile-builds), tap the microphone beside the image button. Choose a language at the top of the screen, download its pack, then tap **Start dictation**. The next time you tap the microphone, a cached pack starts listening immediately. Switch languages before speaking.
+
+Turn on **Voice input by default** in Settings to replace the empty prompt field with a wide microphone button. Tap the keyboard icon to type. Existing text drafts stay visible until sent or cleared.
+
+The button shows download progress and then a live waveform during dictation. When recording begins, Kitty Mobile asks other players to pause. Each player decides whether to resume when recording ends.
+
+The title changes to **Listening** while the dot-matrix display previews your words. When the send icon appears beside the waveform, tap anywhere on the button to send the final text along with the current draft and any attached image. This respects the input bar's Enter setting. While disconnected, the save icon means the button keeps the result as a draft for manual sending. Closing the display or leaving the app cancels dictation. Audio stays on the phone. RAW mode and Expo Go keep keyboard input only.
+
 ### Run the app with Expo Go
 
 Install [Expo Go](https://expo.dev/go) on your phone. With Git, Node.js and [Bun](https://bun.sh/) installed on your computer, run these commands in a **second terminal**.

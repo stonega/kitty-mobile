@@ -124,7 +124,7 @@ test('bridge requests address the exact window and require a positive acknowledg
   await sendWindowImage(cfg, '/tmp/kitty-a', 7, { dataBase64: 'YQ==', caption: 'test', submit: true });
   assert.deepEqual(requests, [
     ['http://localhost:8787/api/window/text', 'POST', 'Bearer test-only',
-      { socket: '/tmp/kitty-a', id: 7, text: 'one\ntwo', submit: false }],
+      { socket: '/tmp/kitty-a', id: 7, text: 'one\ntwo', submit: false, bracketed_paste: 'auto' }],
     ['http://localhost:8787/api/window/image', 'POST', 'Bearer test-only',
       { socket: '/tmp/kitty-a', id: 7, data_base64: 'YQ==', caption: 'test', submit: true }],
   ]);

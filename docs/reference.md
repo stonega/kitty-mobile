@@ -73,6 +73,16 @@ kitty-bridge -addr 127.0.0.1:8787 -public-url https://machine.tailnet.ts.net
 
 ## Mobile builds
 
+### On-device dictation
+
+Native builds need Git and [rustup](https://rustup.rs/) on the build host. The Android Gradle task and the iOS local pod run [the build script](../mobile/modules/kitty-dictation/native/build.sh). The first build fetches the pinned TinyASR source, installs Rust 1.99.1 and the requested targets through rustup if missing, and builds the static library. The iOS build also needs Xcode and CocoaPods. Ensure hosted build workers have rustup on PATH before Gradle or pod installation. Rebuild the native app after changing this module. Expo Go omits the microphone button.
+
+The app downloads only the [selected language pack and shared voice activity detector](../mobile/src/lib/dictation.ts) from the pinned upstream revision on GitHub. Files are verified with SHA-256 before installation in the app cache. Simplified and traditional Chinese share the same model. The first Chinese download is 37.4 MiB including the detector. Clearing the cache or system storage pressure can require another download.
+
+Microphone access is requested when starting dictation. Audio is processed in memory on the phone. **Done & send** waits for the final transcript and sends the combined draft through the same confirmed delivery path as typed prompts. Disconnected sessions, a draft changed during dictation or the ten-minute limit leave the text in the editor for manual sending. Backgrounding the app cancels the session.
+
+**Distribution.** [TinyASR and its model files](https://github.com/dkaraush/tinyasr/tree/70ba462fabf7683f1da0252f8223a94396aca4f6#license) use GPL-3.0-or-later. Native builds include [the license and notices](../mobile/modules/kitty-dictation/licenses). Before distributing a linked build, review the combined application's license, corresponding source and store terms. The repository's MIT notice alone does not cover these dependencies.
+
 **Using EAS Build (`mobile/eas.json`):**
 
 ```sh

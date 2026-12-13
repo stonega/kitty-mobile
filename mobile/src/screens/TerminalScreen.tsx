@@ -95,6 +95,7 @@ interface TerminalScreenProps {
   fontSize: number;
   onChangeFontSize: (size: number) => void;
   keepAwake: boolean;
+  voiceFirst: boolean;
   notificationsEnabled: boolean;
   onKittyColorsUpdate?: (colors: TerminalThemeColors) => void;
   onBack: () => void;
@@ -110,6 +111,7 @@ export function TerminalScreen({
   fontSize,
   onChangeFontSize,
   keepAwake,
+  voiceFirst,
   notificationsEnabled,
   onKittyColorsUpdate,
   onBack,
@@ -1308,6 +1310,7 @@ export function TerminalScreen({
       <View {...inputSwipeResponder.panHandlers}>
         <PromptInputBar
           key={sessionKey}
+          voiceFirst={voiceFirst}
           sessionKey={sessionKey}
           onSend={handleSendPrompt}
           onSendRawText={handleSendRawText}

@@ -433,7 +433,9 @@ export async function sendWindowText(
   text: string,
   submit: boolean
 ): Promise<void> {
-  await postWindowInput(cfg, 'text', { socket, id, text, submit });
+  // Give TUIs like Codex a complete paste event even for one line. The bridge
+  // sends Enter separately when requested, outside the pasted text.
+  await postWindowInput(cfg, 'text', { socket, id, text, submit, bracketed_paste: 'auto' });
 }
 
 export async function sendWindowImage(

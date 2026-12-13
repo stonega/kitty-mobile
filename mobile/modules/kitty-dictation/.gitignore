@@ -1,0 +1,3 @@
+.native/
+android/build/
+ios/TinyASR.xcframework/

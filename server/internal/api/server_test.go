@@ -640,6 +640,40 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("single-line prompt paste and optional Enter", func(t *testing.T) {
+		for _, submit := range []bool{true, false} {
+			fk.mu.Lock()
+			start := len(fk.requests)
+			fk.mu.Unlock()
+			rr := doReq(http.MethodPost, "/api/window/text", map[string]any{
+				"socket":          fk.socketPath,
+				"id":              7,
+				"text":            "检查日志。",
+				"bracketed_paste": "auto",
+				"submit":          submit,
+			})
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+			}
+			fk.mu.Lock()
+			calls := append([]fakeRCRequest(nil), fk.requests[start:]...)
+			fk.mu.Unlock()
+			want := 1
+			if submit {
+				want++
+			}
+			if len(calls) != want || calls[0].Cmd != "send-text" || calls[0].Payload["bracketed_paste"] != "auto" {
+				t.Fatalf("submit=%v: unexpected paste sequence: %+v", submit, calls)
+			}
+			if submit {
+				keys, _ := calls[1].Payload["keys"].([]any)
+				if calls[1].Cmd != "send-key" || len(keys) != 1 || keys[0] != "enter" {
+					t.Fatalf("expected a single Enter after the paste: %+v", calls)
+				}
+			}
+		}
+	})
+
 	t.Run("POST /api/window/key", func(t *testing.T) {
 		rr := doReq(http.MethodPost, "/api/window/key", map[string]any{
 			"socket": fk.socketPath,

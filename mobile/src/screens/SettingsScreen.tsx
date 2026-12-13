@@ -31,6 +31,7 @@ import {
 } from '../lib/appTheme';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../lib/i18n';
+import { dictation } from '../lib/speechModels';
 import { StatusLed } from '../components/StatusLed';
 import { SegmentedMeter } from '../components/PortMatrixStrip';
 import {
@@ -66,6 +67,8 @@ interface SettingsScreenProps {
   onChangeTerminalFontSize: (size: number) => void;
   keepAwake: boolean;
   onToggleKeepAwake: (enabled: boolean) => void;
+  voiceFirst: boolean;
+  onToggleVoiceFirst: (enabled: boolean) => void;
   notificationsEnabled: boolean;
   onToggleNotifications: (enabled: boolean) => void;
   kittyColors: TerminalThemeColors | null;
@@ -131,6 +134,8 @@ export function SettingsScreen({
   onChangeTerminalFontSize,
   keepAwake,
   onToggleKeepAwake,
+  voiceFirst,
+  onToggleVoiceFirst,
   notificationsEnabled,
   onToggleNotifications,
   kittyColors,
@@ -760,6 +765,10 @@ export function SettingsScreen({
           <View style={[styles.toggleGroup, { borderColor: palette.border }]}>
             {([
               { label: t('settings.keepAwakeLabel'), icon: 'bulb-outline', value: keepAwake, onChange: onToggleKeepAwake, color: palette.warning },
+              ...(dictation ? [{
+                label: t('settings.voiceFirst'), icon: 'mic-outline' as const, value: voiceFirst,
+                onChange: onToggleVoiceFirst, color: palette.accent,
+              }] : []),
               { label: t('settings.notificationsLabel'), icon: 'notifications-outline', value: notificationsEnabled, onChange: onToggleNotifications, color: palette.accent },
             ] as const).map(({ label, icon, value, onChange, color }) => (
               <View key={icon} style={styles.toggleRow}>

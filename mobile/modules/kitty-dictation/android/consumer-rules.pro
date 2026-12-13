@@ -1,0 +1,1 @@
+-keepclasseswithmembernames class expo.modules.kittydictation.Engine { native <methods>; }

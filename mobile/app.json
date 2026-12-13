@@ -46,7 +46,8 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "Allow Kitty Mobile to use the camera to scan pairing QR codes."
+          "cameraPermission": "Allow Kitty Mobile to use the camera to scan pairing QR codes.",
+          "microphonePermission": "Allow Kitty Mobile to transcribe speech on this device for terminal input."
         }
       ]
     ]
