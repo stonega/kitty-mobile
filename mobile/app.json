@@ -17,6 +17,8 @@
       "bundleIdentifier": "com.stone.kittymobile",
       "buildNumber": "14",
       "infoPlist": {
+        "NSLocalNetworkUsageDescription": "Connect to your Kitty bridge and development servers on the local network.",
+        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true },
         "NSCameraUsageDescription": "Allow Kitty Mobile to use the camera to scan pairing QR codes."
       }
     },

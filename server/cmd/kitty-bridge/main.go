@@ -222,12 +222,13 @@ func main() {
 		}
 	case <-ctx.Done():
 		log.Printf("received shutdown signal, shutting down...")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		srv.CloseADB(shutdownCtx)
 		if activeTunnel != nil {
 			log.Printf("stopping cloudflare tunnel...")
 			_ = activeTunnel.Stop()
 		}
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
 		_ = httpServer.Shutdown(shutdownCtx)
 	}
 }

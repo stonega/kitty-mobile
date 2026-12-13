@@ -53,6 +53,24 @@ Run the command the agent gives you in a private terminal. Keep that terminal op
 
 Keep the pairing QR private. It contains the token that grants access to your terminal. Press `Ctrl+C` in the bridge terminal to stop sharing.
 
+### Preview a website or Expo project
+
+Update both the desktop bridge and the [native app](docs/reference.md#mobile-builds). Start a development server in Kitty. With **Settings → Development previews** enabled, the foreground app checks every few seconds and shows buttons on the matching session card and in its terminal. The bridge checks local listeners owned by Kitty processes, uses terminal URLs as hints and probes `/` or `/_expo/open`. Detached servers, SSH sessions and containers may not be detected.
+
+- Tap **Preview** to open a local HTTP site, including one bound to `127.0.0.1`. Same-origin HTTP and WebSocket traffic uses the existing bridge. Use relative API paths because other hard-coded localhost ports stay on the phone.
+- For compatible Expo projects, run `bunx expo start --go` in Kitty and install the matching Expo Go on the phone. On Android, **Expo Go** forwards Metro on the same port, including with `--localhost`. On iPhone, use a reachable LAN address or an independent Expo tunnel with `bunx expo start --go --tunnel`. Development builds with custom native modules still require their own client.
+
+### Connect Android debugging over the bridge
+
+Use a native Kitty Mobile build on Android 11 or later. Install Android SDK Platform-Tools on the computer and make `adb` available to the bridge. Use HTTPS outside your trusted LAN. The phone can be on a different Wi-Fi network from the computer. Android may turn off wireless debugging on mobile data alone.
+
+1. Enable **Wireless debugging** in Android Developer options. In Kitty Mobile, open **Settings → Development previews → Remote ADB → Pair device**. Verify the computer address before approving.
+2. Open **Pair device with pairing code** in Android settings. Keep that dialog open and reply to the Kitty notification with the pairing port, a space and the six-digit code. Split-screen entry also works.
+3. If automatic detection fails, enter the separate connection port from **IP address & port** and tap **Connect**. For subsequent sessions, tap **Connect** directly.
+4. Run `adb devices` on the computer. The loopback serial shown in the app should be listed as `device`. It may change on reconnect.
+
+Only pair trusted computers. ADB grants shell, app installation and screenshot access. Stop ADB and Metro individually from the notification or Settings. Each Android relay expires after an hour. Forget the computer in Android's wireless debugging settings to revoke authorization. Running Kitty Mobile itself in Expo Go omits the native relays.
+
 ### Resume a draft
 
 You can keep typing while disconnected or switch windows mid-prompt. **Filter → With drafts** shows windows with unsent text or an image. The app keeps drafts in memory until you send them, close the window from the app, change the server connection details, remove the profile or quit the app. Long-press the image button to paste a clipboard image again.

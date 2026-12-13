@@ -303,3 +303,13 @@ export async function loadCachedKittyColors(): Promise<TerminalThemeColors | nul
 export async function saveCachedKittyColors(colors: TerminalThemeColors): Promise<void> {
   await setItem(KEY_CACHED_KITTY_COLORS, JSON.stringify(colors));
 }
+
+const KEY_DEV_DISCOVERY = 'kitty_mobile_dev_discovery';
+
+export async function loadDevDiscovery(): Promise<boolean> {
+  return (await getItem(KEY_DEV_DISCOVERY)) !== 'off';
+}
+
+export function saveDevDiscovery(enabled: boolean): Promise<void> {
+  return setItem(KEY_DEV_DISCOVERY, enabled ? 'on' : 'off');
+}

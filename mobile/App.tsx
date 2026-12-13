@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
+import { DevProvider } from './src/components/DevPreviews';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetchServerTheme, resolveBestEndpoint } from './src/lib/api';
@@ -375,6 +376,7 @@ export default function App() {
       <SafeAreaProvider>
         <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>
           <StatusBar style={palette.isDark ? 'light' : 'dark'} />
+          <DevProvider config={config} profile={activeProfile?.id}>
           {route === 'settings' && (
             <SettingsScreen
               profiles={profiles}
@@ -443,6 +445,7 @@ export default function App() {
               onOpenSettings={() => setRoute('settings')}
             />
           )}
+          </DevProvider>
         </SafeAreaView>
       </SafeAreaProvider>
     </AppThemeContext.Provider>

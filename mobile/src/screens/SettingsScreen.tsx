@@ -12,6 +12,7 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
+import { DevSettings } from '../components/DevPreviews';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -552,6 +553,7 @@ export function SettingsScreen({
           </View>
         )}
 
+        <DevSettings />
         <View style={[styles.preferences, { borderTopColor: palette.border }]}>
           <View style={styles.appearanceTitle}>
             <Ionicons name="layers-outline" size={16} color={palette.accent} />

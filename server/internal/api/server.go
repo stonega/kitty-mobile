@@ -23,6 +23,7 @@ import (
 	"unicode"
 
 	"github.com/gorilla/websocket"
+	"github.com/stonega/kitty-mobile/server/internal/dev"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
 )
 
@@ -59,6 +60,9 @@ type Server struct {
 	mux             *http.ServeMux
 	startedAt       time.Time
 	activeWSClients atomic.Int64
+	development     dev.Discovery
+	devStreams      chan struct{}
+	adbSessions     adbSessions
 }
 
 func NewServer(cfg Config) *Server {
@@ -75,7 +79,9 @@ func NewServer(cfg Config) *Server {
 		cfg.PongWait = defaultWSPongWait
 	}
 	s := &Server{
-		cfg: cfg,
+		cfg:         cfg,
+		development: dev.Discovery{SocketGlob: cfg.SocketGlob},
+		devStreams:  make(chan struct{}, 64),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
 			WriteBufferSize: 64 * 1024,
@@ -124,6 +130,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/tab/close", s.withAuth(s.handleCloseTab))
 	s.mux.HandleFunc("POST /api/windows/broadcast", s.withAuth(s.handleBroadcast))
 	s.mux.HandleFunc("GET /ws/window", s.withAuth(s.handleWindowWS))
+	s.mux.HandleFunc("GET /api/dev/services", s.devAuth(s.handleDevServices))
+	s.mux.HandleFunc("GET /ws/dev/preview", s.devAuth(s.handlePreview))
+	s.mux.HandleFunc("GET /ws/dev/adb", s.devAuth(s.handleADB))
 }
 
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {

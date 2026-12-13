@@ -16,6 +16,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { DevLinks } from '../components/DevPreviews';
 import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { Ionicons } from '@expo/vector-icons';
@@ -1018,6 +1019,7 @@ export function TerminalScreen({
         />
       )}
 
+      {connected && !scrollbackMode && <DevLinks socket={activeSelected.socket} windowId={activeSelected.window.id} />}
       <Animated.View style={{ flex: 1, transform: [{ translateX: swipeTranslateX }] }}>
         {readerMode ? (
           <PlainTextReader

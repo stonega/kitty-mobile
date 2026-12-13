@@ -1,3 +1,4 @@
+import { devZh, devEn } from './devTranslations';
 import { createContext, useContext } from 'react';
 import type { AppLanguage, SupportedLanguage } from '../types/kitty';
 
@@ -16,6 +17,7 @@ export const LANGUAGE_OPTIONS: {
 ];
 
 const zh = {
+  ...devZh,
   'voice.title': '语音输入',
   'voice.keyboard': '切换到键盘输入',
   'settings.voiceFirst': '默认使用语音输入',
@@ -206,6 +208,7 @@ export type TranslationKey = keyof typeof zh;
 type TranslationMap = Record<TranslationKey, string>;
 
 const en: TranslationMap = {
+  ...devEn,
   'voice.title': 'Voice input',
   'voice.keyboard': 'Switch to keyboard',
   'settings.voiceFirst': 'VOICE INPUT BY DEFAULT',
@@ -387,6 +390,7 @@ const en: TranslationMap = {
 };
 
 const ja: TranslationMap = {
+  ...devEn,
   'voice.title': '音声入力',
   'voice.keyboard': 'キーボード入力に切り替える',
   'settings.voiceFirst': '音声入力を既定にする',
@@ -568,6 +572,7 @@ const ja: TranslationMap = {
 };
 
 const ko: TranslationMap = {
+  ...devEn,
   'voice.title': '음성 입력',
   'voice.keyboard': '키보드 입력으로 전환',
   'settings.voiceFirst': '음성 입력을 기본으로 사용',
@@ -749,6 +754,7 @@ const ko: TranslationMap = {
 };
 
 const de: TranslationMap = {
+  ...devEn,
   'voice.title': 'Spracheingabe',
   'voice.keyboard': 'Zur Tastatur wechseln',
   'settings.voiceFirst': 'SPRACHEINGABE ALS STANDARD',
@@ -930,6 +936,7 @@ const de: TranslationMap = {
 };
 
 const es: TranslationMap = {
+  ...devEn,
   'voice.title': 'Dictado',
   'voice.keyboard': 'Cambiar al teclado',
   'settings.voiceFirst': 'DICTADO POR DEFECTO',
