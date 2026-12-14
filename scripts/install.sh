@@ -50,7 +50,7 @@ usage() {
 Usage: install.sh [options]
 
 Quick start (choose one, foreground pairing requires a terminal):
-  --setup              Configure Kitty, install cloudflared and open the interactive picker
+  --setup              Install cloudflared and run kitty-bridge setup to review Kitty settings and pair
                        LAN and temporary remote access need no account or domain
   --lan                Configure Kitty and start on all interfaces (trusted LAN, port 8787)
   --tailscale          Configure Kitty and start private HTTPS pairing with Tailscale Serve
@@ -629,14 +629,12 @@ install_cloudflared() {
 pairing_steps() {
   if [ "$START_MODE" = setup ]; then
     export PATH="${INSTALL_DIR}:$PATH"
-    log "Run the connection picker in a private terminal. LAN and temporary remote access need no account."
-    printf '  "%s" -tui\n' "$TARGET_BIN"
-    if [ "$KITTY_READY" -eq 0 ]; then
-      log "Resolve the Kitty settings above and open a new Kitty process before pairing."
-    elif [ -t 1 ] && [ -t 2 ] && ( : </dev/tty ) 2>/dev/null; then
+    log "Review Kitty settings and pair your phone in a private terminal."
+    printf '  "%s" setup\n' "$TARGET_BIN"
+    if [ -t 1 ] && [ -t 2 ] && [ "${TERM:-}" != dumb ] && ( : </dev/tty ) 2>/dev/null; then
       # curl | sh consumes stdin. Read keyboard events from the controlling terminal.
       cleanup
-      exec "$TARGET_BIN" -tui </dev/tty
+      exec "$TARGET_BIN" setup </dev/tty
     else
       log "Output is redirected or no terminal is available. Run the command above to start pairing."
     fi
@@ -703,9 +701,8 @@ main() {
       else
         die "Release download failed and 'go' is not installed for source fallback. Install Go or check https://github.com/${REPO}/releases."
       fi
-    elif [ "$START_MODE" = tailscale ] || [ "$START_MODE" = setup ]; then
+    elif [ "$START_MODE" = tailscale ]; then
       REQUIRED_FLAG="-tailscale"
-      if [ "$START_MODE" = setup ]; then REQUIRED_FLAG="-tui"; fi
       if ! "$BUILT_BIN" -help 2>&1 | grep -q "^[[:space:]]*${REQUIRED_FLAG}\$"; then
         if [ "$VERSION" != latest ] || ! command -v go >/dev/null 2>&1; then
           die "This release lacks ${REQUIRED_FLAG}. Use --from-source with Go or a newer release."
@@ -717,6 +714,9 @@ main() {
   fi
 
   [ -n "$BUILT_BIN" ] && [ -f "$BUILT_BIN" ] || die "kitty-bridge binary was not produced."
+  if [ "$START_MODE" = setup ] && ! "$BUILT_BIN" -help 2>&1 | grep -q '^[[:space:]]*-setup$'; then
+    die "This build lacks kitty-bridge setup. Install a release that includes setup or build from updated source with --from-source."
+  fi
 
   mkdir -p "$INSTALL_DIR"
   TARGET_BIN="${INSTALL_DIR}/kitty-bridge"
@@ -730,7 +730,9 @@ main() {
   fi
 
   check_path
-  check_and_configure_kitty
+  if [ "$START_MODE" != setup ]; then
+    check_and_configure_kitty
+  fi
 
   if [ "$INSTALL_SERVICE" -eq 1 ]; then
     install_service "$TARGET_BIN"

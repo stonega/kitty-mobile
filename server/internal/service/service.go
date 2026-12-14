@@ -318,26 +318,84 @@ func installDarwin(cfg Config) (string, error) {
 	return msg.String(), nil
 }
 
+// A foreground-only installation has no user service to manage. In particular,
+// don't contact the user's service manager when operating on a separate home.
+func installed(cfg Config) (bool, error) {
+	var path string
+	switch cfg.OS {
+	case "linux":
+		path = SystemdUnitPath(cfg.ConfigDir)
+	case "darwin":
+		path = LaunchdPlistPath(cfg.HomeDir)
+	default:
+		return false, fmt.Errorf("unsupported operating system %q (supported: linux, darwin)", cfg.OS)
+	}
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("expected a regular service file at %q", path)
+	}
+	return true, nil
+}
+
+// RestartIfRunning picks up a replaced executable without rewriting a user's
+// service, enabling autostart, or starting an inactive Linux service.
+func RestartIfRunning(cfg Config) error {
+	cfg, err := resolveConfig(cfg)
+	if err != nil {
+		return err
+	}
+	if ok, err := installed(cfg); err != nil || !ok {
+		return err
+	}
+	if cfg.OS == "linux" {
+		_, err = cfg.Run("systemctl", "--user", "try-restart", SystemdUnitName)
+	} else {
+		target := fmt.Sprintf("gui/%d/%s", os.Getuid(), LaunchdLabel)
+		if _, err := cfg.Run("launchctl", "print", target); err != nil {
+			return nil // The agent is not loaded.
+		}
+		_, err = cfg.Run("launchctl", "kickstart", "-k", target)
+	}
+	return err
+}
+
 // Uninstall disables/stops and removes the platform user service definition.
 func Uninstall(cfg Config) (string, error) {
 	cfg, err := resolveConfig(cfg)
 	if err != nil {
 		return "", err
 	}
+	if ok, err := installed(cfg); err != nil {
+		return "", err
+	} else if !ok {
+		return "No kitty-bridge user service installed.", nil
+	}
 
 	switch cfg.OS {
 	case "linux":
 		unitPath := SystemdUnitPath(cfg.ConfigDir)
-		_, _ = cfg.Run("systemctl", "--user", "disable", "--now", SystemdUnitName)
+		if _, err := cfg.Run("systemctl", "--user", "disable", "--now", SystemdUnitName); err != nil {
+			return "", fmt.Errorf("stop and disable %s: %w", SystemdUnitName, err)
+		}
 		if err := os.Remove(unitPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("remove systemd unit %s: %w", unitPath, err)
 		}
-		_, _ = cfg.Run("systemctl", "--user", "daemon-reload")
+		if _, err := cfg.Run("systemctl", "--user", "daemon-reload"); err != nil {
+			return "", fmt.Errorf("reload user services: %w", err)
+		}
 		return fmt.Sprintf("Uninstalled %s (%s removed; env/token files preserved)", SystemdUnitName, unitPath), nil
 
 	case "darwin":
 		plistPath := LaunchdPlistPath(cfg.HomeDir)
-		_, _ = cfg.Run("launchctl", "unload", "-w", plistPath)
+		if _, err := cfg.Run("launchctl", "unload", "-w", plistPath); err != nil {
+			return "", fmt.Errorf("unload %s: %w", LaunchdLabel, err)
+		}
 		if err := os.Remove(plistPath); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", fmt.Errorf("remove launchd plist %s: %w", plistPath, err)
 		}

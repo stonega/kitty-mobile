@@ -59,15 +59,27 @@ func main() {
 	enableTailscale := flag.Bool("tailscale", envBool("KITTY_BRIDGE_TAILSCALE", false), "Share a loopback bridge privately over HTTPS with Tailscale Serve")
 	tunnelName := flag.String("tunnel-name", strings.TrimSpace(os.Getenv("KITTY_BRIDGE_TUNNEL_NAME")), "Start a named Cloudflare Tunnel (cloudflared tunnel run <name>)")
 	quick := flag.Bool("quick", false, "Start a temporary public HTTPS tunnel without a Cloudflare account or domain")
-	tui := flag.Bool("tui", true, "Show the connection picker in an interactive terminal (automatic without connection flags)")
 	showQR := flag.Bool("qr", true, "Print pairing QR code on startup")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	printToken := flag.Bool("print-token", false, "Print the current auth token and exit")
 	doRotateToken := flag.Bool("rotate-token", false, "Generate and persist a new auth token, print it, and exit")
 	installService := flag.Bool("install-service", false, "Install and enable kitty-bridge as a user autostart service (systemd/launchd) and exit")
-	uninstallService := flag.Bool("uninstall-service", false, "Disable and remove the kitty-bridge user autostart service and exit")
 	serviceStatus := flag.Bool("service-status", false, "Show kitty-bridge user autostart service status and exit")
-	flag.Parse()
+	maintenance, parseErr := parseMaintenance(flag.CommandLine, os.Args[1:])
+	if parseErr != nil {
+		log.Fatal(parseErr)
+	}
+	setup := maintenance.action == setupCommand
+	if setup && maintenance.dryRun {
+		fmt.Println(setupReport(preview.UsesChinese(), *socketGlob))
+		return
+	}
+	if !setup && maintenance.action != "" {
+		if err := maintenance.run(preview.UsesChinese()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 
 	displayVersion := "v" + strings.TrimPrefix(version, "v")
 	if *showVersion {
@@ -107,15 +119,6 @@ func main() {
 		return
 	}
 
-	if *uninstallService {
-		out, err := service.Uninstall(service.Config{})
-		if err != nil {
-			log.Fatalf("failed to uninstall service: %v", err)
-		}
-		fmt.Println(out)
-		return
-	}
-
 	if *serviceStatus {
 		out, err := service.Status(service.Config{})
 		if err != nil {
@@ -147,7 +150,7 @@ func main() {
 	defer stopSignals()
 
 	addrExplicit := strings.TrimSpace(os.Getenv("KITTY_BRIDGE_ADDR")) != ""
-	tuiExplicit, networkExplicit := false, false
+	networkExplicit := false
 	flag.Visit(func(f *flag.Flag) {
 		switch f.Name {
 		case "addr":
@@ -155,8 +158,6 @@ func main() {
 			networkExplicit = true
 		case "quick", "tailscale", "tunnel", "tunnel-name", "public-url":
 			networkExplicit = true
-		case "tui":
-			tuiExplicit = true
 		}
 	})
 	cfg := bridgeOptions{
@@ -175,12 +176,20 @@ func main() {
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) &&
 		term.IsTerminal(int(os.Stderr.Fd())) && os.Getenv("TERM") != "dumb"
 	configured := networkExplicit || addrExplicit || cfg.tailscale || cfg.cloudflare || cfg.quick || cfg.tunnelName != "" || cfg.publicURL != ""
-	if *tui && tuiExplicit && (!interactive || !*showQR || networkExplicit) {
-		log.Fatal("-tui requires an interactive terminal, QR enabled and no explicit connection flags")
+	if setup && !interactive {
+		log.Fatal("run kitty-bridge setup in an interactive terminal, or use setup --dry-run")
 	}
-	if *tui && interactive && *showQR && (tuiExplicit || !configured) {
-		if err := runTUI(ctx, cfg.api, displayVersion); err != nil {
+	if setup || (interactive && *showQR && !configured) {
+		model, err := runTUI(ctx, cfg.api, displayVersion, setup)
+		if err != nil {
 			log.Fatal(err)
+		}
+		if model != nil && model.maintenance.action != "" {
+			// Restore Ctrl+C before asking for confirmation.
+			stopSignals()
+			if err := model.maintenance.run(model.zh); err != nil {
+				log.Fatal(err)
+			}
 		}
 		return
 	}

@@ -483,14 +483,14 @@ func TestPickerSizeAndErrorSafety(t *testing.T) {
 	if strings.Contains(m.failure, m.base.Token) || strings.Contains(m.failure, "\x1b") {
 		t.Fatal("unsafe diagnostic")
 	}
-	for _, page := range []screen{picker, advanced, editPort, confirmPublic, failed, confirmStop, stopping} {
+	for _, page := range []screen{setupPage, picker, advanced, manageBridge, editPort, confirmPublic, failed, confirmStop, stopping} {
 		m.page = page
 		for _, zh := range []bool{true, false} {
 			m.zh = zh
 			for _, size := range [][2]int{{0, 0}, {42, 14}, {66, 20}, {80, 24}, {118, 39}} {
 				m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 				view := m.View()
-				if !view.AltScreen || lg.Width(view.Content) > max(1, size[0]) || lg.Height(view.Content) > max(1, size[1]) {
+				if view.AltScreen || lg.Width(view.Content) > max(1, size[0]) || lg.Height(view.Content) > max(1, size[1]) {
 					t.Fatalf("overflow %v on page %d (%d×%d)", size, page, lg.Width(view.Content), lg.Height(view.Content))
 				}
 			}

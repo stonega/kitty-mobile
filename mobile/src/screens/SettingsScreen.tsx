@@ -91,7 +91,7 @@ interface SettingsScreenProps {
 
 const DESKTOP_INSTALL_CMD =
   'curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup';
-const DESKTOP_START_CMD = '~/.local/bin/kitty-bridge -tui';
+const DESKTOP_START_CMD = '~/.local/bin/kitty-bridge';
 
 function generateProfileId(): string {
   return `profile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;

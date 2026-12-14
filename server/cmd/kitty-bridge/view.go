@@ -42,7 +42,7 @@ func (m *uiModel) title(c connection) string {
 func (m *uiModel) description(c connection) string {
 	switch c {
 	case lan:
-		return m.t("Trusted Wi-Fi only. Direct HTTP, no account.", "可信局域网内通过 HTTP 直连，免注册。")
+		return m.t("Direct HTTP on trusted Wi-Fi. No account needed.", "可信局域网内通过 HTTP 直连，免注册。")
 	case quickTunnel:
 		return m.t("Public HTTPS. No account or domain. URL changes.", "临时公网地址，免注册、免域名。重启后重新扫码。")
 	case namedTunnel:
@@ -66,9 +66,6 @@ func spread(left, right string, w int) string {
 
 func (m *uiModel) pickerView(w int) string {
 	rows := []string{}
-	if m.height >= 19 {
-		rows = append(rows, strong.Render(m.t("How will your phone connect?", "手机如何连接这台电脑？")), "")
-	}
 	for c := connection(0); c < phoneModes; c++ {
 		name := fmt.Sprintf(" %d  %s ", c+1, m.title(c))
 		line := "   " + strong.Render(name)
@@ -100,26 +97,15 @@ func (m *uiModel) pickerView(w int) string {
 			label = accent.Render(m.t("● Running", "● 已在运行"))
 		}
 		rows = append(rows, spread(line, label, w))
-		if m.height >= 20 && w >= 60 {
-			rows = append(rows, "       "+dim.Render(m.description(c)))
-		}
-		if m.height >= 24 && w >= 64 && c+1 != phoneModes {
-			rows = append(rows, "")
-		}
-	}
-	if m.height >= 15 {
-		rows = append(rows, "")
 	}
 	rows = append(rows, "    "+accent.Render("A")+"  "+strong.Render(m.t("Advanced settings", "高级设置")))
-	if w < 60 || m.height < 20 {
-		rows = append(rows, "", lg.Wrap(m.description(m.mode), w, ""))
-	}
-	if m.height >= 22 && w >= 60 {
+	rows = append(rows, "", m.description(m.mode))
+	if m.height >= 14 && w >= 55 {
 		hint := m.t("No Kitty sockets yet. Open a new Kitty process.", "尚未发现 Kitty 套接字，请打开新的 Kitty 进程。")
 		if m.sockets > 0 {
 			hint = fmt.Sprintf(m.t("Kitty sockets found  %d", "检测到 %d 个 Kitty 套接字"), m.sockets)
 		}
-		rows = append(rows, "", dim.Render(hint))
+		rows = append(rows, dim.Render(hint))
 	}
 	return strings.Join(rows, "\n")
 }
@@ -133,9 +119,19 @@ func (m *uiModel) header(w int) string {
 	return spread(brand, language, w)
 }
 
+var maintenanceChoices = [...]struct{ action, en, zh string }{
+	{reinstall, "Reinstall this build, keep settings", "重装当前版本，保留配置"},
+	{serviceOnly, "Remove the background service only", "仅移除后台服务"},
+	{resetConfig, "Back up and reset settings, keep the program", "备份并重置配置，保留程序"},
+	{uninstall, "Uninstall, keep settings and pairing", "卸载，保留配置和配对"},
+	{purge, "Uninstall and permanently delete settings", "卸载并永久删除配置"},
+}
+
 func (m *uiModel) panel(w int) (string, string) {
 	t := m.t
 	switch m.page {
+	case setupPage:
+		return m.setupPanel()
 	case picker:
 		if w < 60 {
 			return m.pickerView(w), t("↑↓  Enter   P Port   Q Quit", "↑↓  Enter   P 端口   Q 退出")
@@ -148,7 +144,18 @@ func (m *uiModel) panel(w int) (string, string) {
 		if m.lanRunning || m.loopbackRunning {
 			body += "\n\n" + warn.Render(t("A bridge already uses this port. Press P to choose another.", "已有桥接使用此端口。按 P 选择其他端口。"))
 		}
-		return body, t("Enter Start   P Port   Esc Back   Q Quit", "Enter 启动   P 端口   Esc 返回   Q 退出")
+		body += "\n\n" + accent.Render(" M  ") + strong.Render(t("Manage installation", "安装管理"))
+		return body, t("Enter Start   P Port   M Manage   Esc Back   Q Quit", "Enter 启动   P 端口   M 管理   Esc 返回   Q 退出")
+	case manageBridge:
+		rows := []string{strong.Render(t("Manage installation", "安装管理")), ""}
+		for i, item := range maintenanceChoices {
+			label := t(item.en, item.zh)
+			if item.action == purge {
+				label = warn.Render(label)
+			}
+			rows = append(rows, accent.Render(fmt.Sprintf(" %d  ", i+1))+label)
+		}
+		return strings.Join(rows, "\n"), t("1–5 Review   Esc Back   Q Quit", "1–5 查看并确认   Esc 返回   Q 退出")
 	case editPort:
 		hint := t("For a named tunnel, match the port in your ingress rule. Quick Tunnel always uses a free port.", "固定域名需匹配 Cloudflare 配置中的本机端口。临时隧道始终自动选择空闲端口。")
 		if m.mode == localOnly {
@@ -250,12 +257,11 @@ func (m *uiModel) status(w int) string {
 	}
 	elapsed := max(time.Duration(0), m.now.Sub(m.info.started)).Truncate(time.Second)
 	rows := []string{
-		"=^.^=  " + strong.Render("kitty-bridge"),
-		"", accent.Render("● "+t("Running", "运行中")) + "   " + elapsed.String(),
-		strong.Render(m.title(m.mode)), "",
+		"=^.^=  " + strong.Render("kitty-bridge") + "   " + accent.Render("● "+t("Running", "运行中")) + "   " + elapsed.String(),
+		strong.Render(m.title(m.mode)),
 	}
 	if m.info.pair.URL != "" {
-		rows = append(rows, m.info.pair.URL, "", accent.Render(state))
+		rows = append(rows, m.info.pair.URL, accent.Render(state))
 		if !m.hidden {
 			rows = append(rows, t("Settings → Add Server", "设置 → 新增服务器"), t("Scan QR → Test & Add", "扫描二维码 → 测试并添加"), warn.Render(t("Keep this QR private.", "请勿分享此二维码。")))
 		}
@@ -264,7 +270,7 @@ func (m *uiModel) status(w int) string {
 	} else {
 		rows = append(rows, "http://"+m.info.addr, t("Loopback only. No phone QR.", "仅本机可用，不生成配对码。"))
 	}
-	rows = append(rows, "", fmt.Sprintf(t("Kitty sockets  %d", "Kitty 套接字  %d"), m.sockets), fmt.Sprintf(t("Live streams   %d", "终端连接      %d"), m.streams))
+	rows = append(rows, fmt.Sprintf(t("Kitty sockets  %d   Live streams  %d", "Kitty 套接字  %d   终端连接  %d"), m.sockets, m.streams))
 	if m.sockets == 0 {
 		rows = append(rows, dim.Render(t("Open a new Kitty process.", "请打开新的 Kitty 进程。")))
 	}
@@ -298,8 +304,9 @@ func (m *uiModel) liveView(w, h int) string {
 			sw := w - qw - 3
 			if sw >= 27 {
 				details := m.status(sw)
-				if lg.Height(details)+3 <= h {
-					return lg.JoinHorizontal(lg.Center, code, "   ", details+"\n\n"+dim.Render(lg.Wrap(help, sw, "")))
+				details += "\n\n" + dim.Render(lg.Wrap(help, sw, ""))
+				if lg.Height(details) <= h {
+					return lg.JoinHorizontal(lg.Center, code, "   ", details)
 				}
 			}
 			if h >= qh+2 {
@@ -313,7 +320,20 @@ func (m *uiModel) liveView(w, h int) string {
 	return m.status(w) + "\n\n" + dim.Render(lg.Wrap(help, w, ""))
 }
 
+func (m *uiModel) setupFits() bool {
+	w := min(74, max(1, m.width-4))
+	body, help := m.setupPanel()
+	height := lg.Height(lg.Wrap(body, w, "")) + lg.Height(lg.Wrap(help, w, ""))
+	if m.height >= 12 {
+		height += 2
+	}
+	return m.width >= 30 && height <= m.height
+}
+
 func (m *uiModel) View() tea.View {
+	if m.page == exiting {
+		return tea.NewView("")
+	}
 	w, h := max(1, m.width), max(1, m.height)
 	var content string
 	if m.page == online || m.page == pairExisting {
@@ -321,21 +341,18 @@ func (m *uiModel) View() tea.View {
 	} else {
 		width := min(74, max(1, w-4))
 		body, help := m.panel(width)
+		if m.page == setupPage && m.setup.additions != "" && !m.setupFits() {
+			body, help = m.t("Enlarge the terminal to review all changes.", "请放大终端以核对完整改动。"), m.t("Esc Cancel", "Esc 取消")
+		}
 		body = lg.Wrap(body, width, "")
 		foot := lg.Wrap(dim.Render(help), width, "")
 		head := m.header(width) + "\n" + rule(width) + "\n"
-		if h >= 19 {
-			head += "\n"
-			foot = "\n" + rule(width) + "\n" + foot
-		}
 		if h < 12 {
 			head = ""
 		}
-		room := max(1, h-lg.Height(head)-lg.Height(foot))
+		room := max(1, h-strings.Count(head, "\n")-lg.Height(foot))
 		content = head + lg.NewStyle().MaxWidth(width).MaxHeight(room).Render(body) + "\n" + foot
 	}
 	content = lg.NewStyle().MaxWidth(w).MaxHeight(h).Render(content)
-	view := tea.NewView(lg.Place(w, h, lg.Center, lg.Center, content))
-	view.AltScreen = true
-	return view
+	return tea.NewView(content)
 }

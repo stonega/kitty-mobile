@@ -310,6 +310,49 @@ func TestDarwinInstallStatusUninstall(t *testing.T) {
 	}
 }
 
+func TestMaintenanceServiceFailures(t *testing.T) {
+	for _, platform := range []string{"linux", "darwin"} {
+		t.Run(platform, func(t *testing.T) {
+			home := t.TempDir()
+			var commands []string
+			cfg := Config{OS: platform, HomeDir: home, Run: func(name string, args ...string) (string, error) {
+				commands = append(commands, name+" "+strings.Join(args, " "))
+				if name == "launchctl" && args[0] == "print" {
+					return "loaded", nil
+				}
+				return "", os.ErrPermission
+			}}
+			if err := RestartIfRunning(cfg); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Uninstall(cfg); err != nil || len(commands) != 0 {
+				t.Fatalf("contacted service manager without an installed unit %v, %v", commands, err)
+			}
+			path := SystemdUnitPath(filepath.Join(home, ".config"))
+			restart := "systemctl --user try-restart kitty-bridge.service"
+			if platform == "darwin" {
+				path = LaunchdPlistPath(home)
+				restart = "launchctl kickstart -k gui/"
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("custom settings"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := RestartIfRunning(cfg); err == nil || !strings.HasPrefix(commands[len(commands)-1], restart) {
+				t.Fatalf("restart failure ignored %v %v", commands, err)
+			}
+			if _, err := Uninstall(cfg); err == nil {
+				t.Fatal("stop failure ignored")
+			}
+			if got, err := os.ReadFile(path); err != nil || string(got) != "custom settings" {
+				t.Fatal("unit changed after failure")
+			}
+		})
+	}
+}
+
 func TestUnsupportedOS(t *testing.T) {
 	cfg := Config{OS: "plan9", HomeDir: t.TempDir(), ExecutablePath: "/bin/kitty-bridge"}
 	if _, err := Install(cfg); err == nil {

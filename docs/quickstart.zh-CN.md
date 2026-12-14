@@ -1,6 +1,6 @@
 # Kitty Mobile 快速上手
 
-[English](../README.md) · [Tailscale](#tailscale) · [固定域名与已有隧道](../README.md#cloudflare-tunnel) · [参数与卸载](reference.md)
+[English](../README.md) · [Tailscale](#tailscale) · [固定域名与已有隧道](../README.md#cloudflare-tunnel) · [重装与卸载](#重装与卸载) · [参数](reference.md)
 
 电脑需要 Linux 或 macOS（AMD64 或 ARM64）和 [Kitty](https://sw.kovidgoyal.net/kitty/)。手动安装和交给 Agent 二选一。
 
@@ -12,9 +12,12 @@
 curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
 ```
 
-安装器会在修改已有的 `kitty.conf` 前备份文件，安装 `kitty-bridge` 和 `cloudflared`，然后打开连接向导。已经安装过的用户，在自己的终端运行 `~/.local/bin/kitty-bridge` 即可。
+安装脚本会安装 `kitty-bridge` 和 `cloudflared`，然后在当前终端运行 `kitty-bridge setup`。按 **L** 可切换中英文。
 
-用 **↑↓** 或数字选择，按 **Enter** 确认，按 **L** 切换中英文。
+1. 核对向导列出的 `kitty.conf` 改动。按 **Y** 备份已有文件并补齐缺少的设置，按 **S** 跳过，按 **R** 重新检查。如果改了配置，请新开一个 Kitty 进程，在里面运行要共享的会话。
+2. 设置就绪后，按 **Enter** 进入连接菜单。用 **↑↓** 或数字选择，再按 **Enter** 确认。选定连接方式前，向导不会启动桥接。
+
+已安装时，运行 `~/.local/bin/kitty-bridge setup --dry-run` 可以只检查配置，运行 `~/.local/bin/kitty-bridge setup` 可以重新初始化。日常使用直接运行 `~/.local/bin/kitty-bridge` 即可打开连接菜单。
 
 | 选项 | 使用场景 |
 | --- | --- |
@@ -132,6 +135,22 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 看到发送图标时，点按钮任意位置即可结束听写并发送。最终文字会追加到当前输入框，连同已有文字和图片一起发给终端。语音和文字共用输入栏的回车开关。使用 Codex 时，选 **↵** 会在发送后按一次 Enter 提交，选 **Aa** 只会填入文字。
 
 离线时图标会变为软盘，点击只保存草稿，恢复连接后需手动发送。关闭听写界面或切到后台会取消本次听写。录音只在手机内存中处理。RAW 模式和 Expo Go 不显示麦克风。
+
+## 重装与卸载
+
+先关闭单独启动的前台桥接。在电脑终端运行 `kitty-bridge`，按 **A → M** 进入「高级设置 → 安装管理」，也可以直接执行下表中的一条命令。加上 `--dry-run` 可以先查看影响。
+
+| 命令 | 效果 |
+| --- | --- |
+| `kitty-bridge reinstall` | 离线重装当前版本，重启运行中的后台服务。保留配对、配置和自启动设置 |
+| `kitty-bridge -uninstall-service` | 立即停止后台服务并取消自启动，保留程序和配置 |
+| `kitty-bridge reset-config` | 移除后台服务，将配置、令牌、设备密钥和预览授权移入私有备份。程序保留，下次启动需重新配对 |
+| `kitty-bridge uninstall` | 移除后台服务和程序，保留配置和配对 |
+| `kitty-bridge uninstall --purge-config` | 同时永久删除当前桥接配置，需输入 `PURGE` 确认 |
+
+例如 `kitty-bridge uninstall --purge-config --dry-run` 会显示将删除的路径。确认时直接按回车可取消。备份中含有配对凭据，请妥善保管。上述操作会保留 Kitty、Cloudflare 和 Tailscale 的独立配置。
+
+已经卸载程序时，请按[手动安装](#手动安装)重新安装。在源码仓库中也可运行 `make install-local`。程序已删除时仍可使用[独立卸载脚本](reference.md#uninstall)。
 
 ## 下次启动
 

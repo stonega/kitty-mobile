@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Run `kitty-bridge setup` to review Kitty settings, apply missing lines with a backup and pair a phone. Use `setup --dry-run` for a read-only check.
+- Manage the desktop bridge from the CLI or **Advanced settings → Manage installation**. Reinstall the current build, back up and reset settings, or uninstall with an explicit option to delete credentials. Preview changes with `--dry-run`.
+
+### Changed
+
+- The installer runs `kitty-bridge setup` for `--setup`. Run `kitty-bridge` for the inline connection picker. The full-screen picker and `-tui` flag have been removed.
+
 ## [0.13.0] - 2026-12-14
 
 ### Added

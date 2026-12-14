@@ -159,16 +159,6 @@ func (m *approvalModel) View() tea.View {
 	body, fits := m.content()
 	if !fits {
 		body = lg.NewStyle().MaxWidth(w).MaxHeight(h).Render(lg.Wrap(body, w, ""))
-	} else {
-		// Place centers each line separately. Align the fields as one block.
-		width := lg.Width(body)
-		lines := strings.Split(body, "\n")
-		for i, line := range lines {
-			lines[i] = lg.PlaceHorizontal(width, lg.Left, line)
-		}
-		body = strings.Join(lines, "\n")
 	}
-	v := tea.NewView(lg.Place(w, h, lg.Center, lg.Center, body))
-	v.AltScreen = true
-	return v
+	return tea.NewView(body)
 }

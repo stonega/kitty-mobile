@@ -25,7 +25,10 @@ type screen int
 
 const (
 	picker screen = iota
+	setupPage
+	exiting
 	advanced
+	manageBridge
 	editPort
 	confirmPublic
 	starting
@@ -106,6 +109,8 @@ type uiModel struct {
 	zh                       bool
 	width, height            int
 	page                     screen
+	maintenance              maintenanceOptions
+	setup                    setupPlan
 	mode                     connection
 	previousMode             connection
 	hasCF, hasTS             bool
@@ -124,26 +129,32 @@ type uiModel struct {
 	failure                  string
 }
 
-func runTUI(ctx context.Context, base api.Config, version string) error {
+func runTUI(ctx context.Context, base api.Config, version string, setup bool) (*uiModel, error) {
 	model := &uiModel{
 		ctx: ctx, base: base, version: version, port: "8787", width: 80, height: 24,
 		zh: strings.HasPrefix(strings.ToLower(envOr("LC_ALL", envOr("LC_MESSAGES", os.Getenv("LANG")))), "zh"),
 	}
-	// Keep server diagnostics out of the alternate screen. Startup errors
+	if setup {
+		model.page = setupPage
+	}
+	// Keep server diagnostics out of the inline UI. Startup errors
 	// and interactive approval instructions are shown by the model.
 	output := log.Writer()
 	log.SetOutput(io.Discard)
 	defer log.SetOutput(output)
-	p := tea.NewProgram(model, tea.WithContext(ctx), tea.WithoutSignalHandler())
+	p := tea.NewProgram(model, tea.WithoutSignalHandler())
+	// Exit through Update so the final frame also clears a visible pairing QR.
+	stop := context.AfterFunc(ctx, func() { p.Send(exitRequest{}) })
+	defer stop()
 	_, err := p.Run()
 	if model.session != nil {
 		model.session.cancel()
 		<-model.session.done
 	}
 	if ctx.Err() != nil {
-		return nil
+		return nil, nil
 	}
-	return err
+	return model, err
 }
 
 func (m *uiModel) check() {
@@ -167,6 +178,9 @@ func tick() tea.Cmd {
 
 func (m *uiModel) Init() tea.Cmd {
 	m.check()
+	if m.page == setupPage {
+		m.setup = inspectSetup(m.base.SocketGlob)
+	}
 	return tick()
 }
 
@@ -282,8 +296,22 @@ func (m *uiModel) selectionScreen() screen {
 	return picker
 }
 
+type exitRequest struct{}
+
+func (m *uiModel) quit() (tea.Model, tea.Cmd) {
+	m.page = exiting
+	m.qr = ""
+	m.info.pair = pairingPayload{}
+	return m, tea.Quit
+}
+
 func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if m.page == exiting {
+		return m, nil
+	}
 	switch msg := message.(type) {
+	case exitRequest:
+		return m.quit()
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		if m.page == pairExisting || m.page == online {
@@ -336,12 +364,17 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		key := strings.ToLower(msg.String())
 		switch key {
 		case "q", "ctrl+c":
-			return m, tea.Quit
+			return m.quit()
 		case "l":
 			m.zh = !m.zh
 			return m, nil
 		}
 		switch m.page {
+		case setupPage:
+			if key == "esc" {
+				return m.quit()
+			}
+			m.setupKey(key)
 		case picker:
 			switch key {
 			case "up", "k", "shift+tab":
@@ -362,10 +395,12 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				return m, m.choose()
 			case "esc":
-				return m, tea.Quit
+				return m.quit()
 			}
 		case advanced:
 			switch key {
+			case "m":
+				m.page = manageBridge
 			case "enter":
 				return m, m.choose()
 			case "p":
@@ -373,6 +408,14 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				m.draftPort = ""
 			case "esc", "a":
 				m.returnToPicker()
+			}
+		case manageBridge:
+			switch key {
+			case "esc", "m":
+				m.page = advanced
+			case "1", "2", "3", "4", "5":
+				m.maintenance.action = maintenanceChoices[key[0]-'1'].action
+				return m.quit()
 			}
 		case editPort:
 			switch {

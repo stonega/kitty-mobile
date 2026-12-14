@@ -2,7 +2,7 @@
 
 Control your [Kitty](https://sw.kovidgoyal.net/kitty/) terminal sessions from your phone. Check on a running command, reply to a coding agent, or pick up where you left off.
 
-[Manual setup](#manual-setup) · [Agent setup](#agent-setup) · [Tailscale](#tailscale) · [Cloudflare Tunnel](#cloudflare-tunnel) · [中文快速上手](docs/quickstart.zh-CN.md)
+[Manual setup](#manual-setup) · [Agent setup](#agent-setup) · [Tailscale](#tailscale) · [Cloudflare Tunnel](#cloudflare-tunnel) · [Uninstall](#manage-the-bridge) · [中文快速上手](docs/quickstart.zh-CN.md)
 
 ## Quick start
 
@@ -16,7 +16,12 @@ Use your regular account on the computer running Kitty. **No sign-up or domain i
 curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
 ```
 
-The [installer](scripts/install.sh) backs up an existing `kitty.conf` before adding missing settings, installs `kitty-bridge` and `cloudflared`, then opens the connection picker. Already installed? Run `~/.local/bin/kitty-bridge` in a private terminal.
+The [installer](scripts/install.sh) installs `kitty-bridge` and `cloudflared`, then runs `kitty-bridge setup` in your current terminal.
+
+1. Review the proposed changes to `kitty.conf`. Press **Y** to back up an existing file and add the missing settings, **S** to skip or **R** to check again. If you changed the settings, open a new Kitty process for the sessions you want to share.
+2. When Kitty is ready, press **Enter** to choose a connection. No bridge starts until you choose.
+
+Already installed? Run `~/.local/bin/kitty-bridge setup --dry-run` to check settings, `~/.local/bin/kitty-bridge setup` to repeat setup or just `~/.local/bin/kitty-bridge` to open the picker.
 
 | Choose with ↑↓ or 1–4, then Enter | When to use it |
 | --- | --- |
@@ -175,7 +180,7 @@ Use a domain you manage in Cloudflare. Stop any foreground bridge with `Ctrl+C` 
    ```sh
    cloudflared tunnel ingress validate
    cloudflared tunnel route dns kitty-mobile kitty.example.com
-   ~/.local/bin/kitty-bridge -tui
+   ~/.local/bin/kitty-bridge
    ```
 
 4. Choose **3**, press **Enter**, check your hostname and press **Y**. Open `https://kitty.example.com/api/health` with your hostname and look for `"ok":true`. Pair again to save the new address.
@@ -191,6 +196,20 @@ The `--tunnel` installer skips automatic startup if it finds `~/.cloudflared/con
 - **Cloudflared is already running.** Route your chosen hostname to `http://127.0.0.1:8787` in your existing tunnel. Run `~/.local/bin/kitty-bridge -public-url https://kitty.example.com` with your hostname. Add `-addr 0.0.0.0:8787` for direct LAN access on trusted networks.
 
 </details>
+
+## Manage the bridge
+
+Run `kitty-bridge` and press **A → M** for **Manage installation**, or run one command below. Stop any foreground bridges first. Add `--dry-run` to review an action without changing anything.
+
+| Command | Effect |
+| --- | --- |
+| `kitty-bridge reinstall` | Reinstall the current build locally and restart the running service. Keep pairing, settings and autostart preferences. |
+| `kitty-bridge -uninstall-service` | Immediately stop and remove only the background service. |
+| `kitty-bridge reset-config` | Remove autostart and move settings, credentials and preview grants into a private backup. Keep the program and pair again. |
+| `kitty-bridge uninstall` | Remove the background service and program. Keep settings and pairing. |
+| `kitty-bridge uninstall --purge-config` | Also permanently delete the current bridge configuration. Type `PURGE` to confirm. |
+
+To install again after removal, follow [Manual setup](#manual-setup). The [standalone uninstall script](docs/reference.md#uninstall) also works after the binary is gone. Kitty, Cloudflare and Tailscale settings are left alone.
 
 ## Reconnect and troubleshoot
 

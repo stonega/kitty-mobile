@@ -9,7 +9,7 @@ Run `sh scripts/install.sh --help` from a checkout for all options. Without flag
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--install-dir DIR` | `INSTALL_DIR` | `$HOME/.local/bin` | Binary installation directory |
-| `--setup` |  | off | Configure Kitty, install cloudflared if missing and open the interactive connection picker. No tunnel starts until you choose one. |
+| `--setup` |  | off | Install cloudflared if missing and run `kitty-bridge setup`. Without a terminal, print the command and leave Kitty settings unchanged. |
 | `--lan` |  | off | Configure Kitty and start foreground pairing on a trusted LAN |
 | `--tailscale` |  | off | Configure Kitty and pair over private HTTPS through an installed Tailscale client. Connect both devices to one tailnet first. |
 | `--tunnel` |  | off | Add cloudflared and start foreground pairing over LAN and a public Quick Tunnel. Review existing Cloudflare configs manually. |
@@ -27,6 +27,12 @@ Quick start requires terminal output for pairing. For an install-only script, us
 
 ### Uninstall
 
+Run `kitty-bridge uninstall --dry-run` to see the affected paths, then `kitty-bridge uninstall` to remove the installed program and its user service. This keeps the pairing token, device key, preview grants and environment file. To also remove the current configuration directory, run `kitty-bridge uninstall --purge-config` and type `PURGE`. Previous backups remain private and separate.
+
+The default installation directory is `~/.local/bin`. Use `--install-dir DIR` for a custom installation. On Linux, configuration lives under `${XDG_CONFIG_HOME:-$HOME/.config}/kitty-mobile`. On macOS, the native bridge uses `~/Library/Application Support/kitty-mobile`. Stop foreground instances before resetting or purging. The bridge refuses to clear a linked configuration directory or one containing subdirectories.
+
+The standalone script also works after the executable is gone. Its `--purge-config` option removes the entire Unix configuration directory without an interactive prompt.
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/uninstall.sh | sh
 # Also remove ~/.config/kitty-mobile (saved auth token):
@@ -39,7 +45,14 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 
 | Flag | Env Var | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `-tui` | | automatic | Force the interactive connection picker, ignoring inherited network settings. Use `-tui=false` for plain output. |
+| `-reinstall` | | off | Copy the running build into the install directory without downloading a release. Restart an active user service and preserve its options. |
+| `-reset-config` | | off | Remove the user service and move configuration into a private sibling backup. Run `kitty-bridge` to pair again. |
+| `-uninstall` | | off | Remove the user service and installed program, keeping configuration by default. |
+| `-purge-config` | | off | Only valid with `-uninstall`. Permanently remove the current configuration, including credentials and preview grants. |
+| `-install-dir DIR` | | `~/.local/bin` | Select the directory for reinstall or uninstall. |
+| `-dry-run` | | off | Preview setup or a maintenance action without writing files. |
+| `-yes` | | off | Explicitly confirm a maintenance action in a script, including permanent deletion if selected. |
+| `-setup` | | off | Run `kitty-bridge setup` to review Kitty settings and choose a connection. |
 | `-quick` | | off | Temporary Cloudflare HTTPS without an account, domain or existing tunnel config. Uses a free loopback port by default. |
 | `-addr` | `KITTY_BRIDGE_ADDR` | `127.0.0.1:8787` (`0.0.0.0:8787` with `-tunnel`) | HTTP listen address |
 | `-tailscale` | `KITTY_BRIDGE_TAILSCALE` | `false` | Run Tailscale Serve on the same port as the loopback HTTP listener. Use the private HTTPS address as the primary pairing route. |
@@ -58,6 +71,12 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 | `-uninstall-service` |  |  | Stop and remove the autostart background service and exit |
 | `-service-status` |  |  | Print the current autostart background service status and exit |
 
+### Managing the installation
+
+`reinstall`, `reset-config`, `uninstall` and `uninstall-service` also work as subcommands without a leading dash. Choose one at a time. The interactive picker offers these under **A → M**. Review the path, type `yes` to confirm or press Enter to cancel. Permanent deletion requires `PURGE`. Noninteractive use needs `--yes` unless previewing with `--dry-run`. The existing `-uninstall-service` command continues to run immediately.
+
+Reinstalling requires a copy of the executable. From a checkout, run `make build-server` then `./server/bin/kitty-bridge reinstall`. To install a published version, use the [installer](#installer).
+
 ### Device pairing and recovery
 
 The bridge stores an Ed25519 seed in `device.key` beside the token. Keep this file private and preserve it when updating the bridge. Deleting it creates a new device identity on the next start. A different computer should have its own key.
@@ -68,9 +87,13 @@ A v2 JSON QR keeps `url`, `local_url` (when applicable) and `token`. It adds `v`
 
 ### Interactive startup
 
-Keys **1–4** select phone connections. Press **A** to open **Advanced settings → This computer only**. Check the loopback address, optionally change its port with **P**, then press **Enter** to start. This mode runs without a tunnel or pairing QR. Press **Esc** before starting to restore the previous selection.
+Run `kitty-bridge setup` in a private terminal to review `kitty.conf` and pair a phone. To check settings without changing them or opening a listener, use `kitty-bridge setup --dry-run`. From a checkout, run `make build-server` and use `./server/bin/kitty-bridge setup`.
 
-In a terminal, run `kitty-bridge` to [pick a connection](../README.md#manual-setup). No port opens until you choose. With redirected I/O, `TERM=dumb`, `-qr=false`, a connection flag or configured network settings, the bridge keeps its noninteractive behavior. Without network settings it listens on loopback. Service and token commands always bypass the picker. Use `kitty-bridge -tui` on a terminal to make a fresh selection without editing the environment.
+Setup checks `KITTY_CONF` first, then `KITTY_CONFIG_DIRECTORY/kitty.conf`, then `kitty/kitty.conf` under `XDG_CONFIG_HOME` or `~/.config`. Review the proposed `allow_remote_control socket-only` and `listen_on unix:/tmp/kitty` lines. Press **Y** to add missing lines after backing up an existing file. Custom settings may need manual review. Press **R** to check again, **S** to skip the check or **Esc** to exit. After a change, open a new Kitty process for the sessions you want to share. Press **Enter** when ready to pick a connection.
+
+For later starts, run `kitty-bridge` in a terminal to [pick a connection](../README.md#manual-setup). The picker appears inline. No port opens until you choose. With redirected I/O, `TERM=dumb`, `-qr=false`, a connection flag or configured network settings, normal startup runs without a picker. Without network settings it listens on loopback. Service and token commands bypass the picker. Explicit `setup` requires a terminal unless previewing and lets you choose a connection independently of inherited network settings.
+
+Keys **1–4** select phone connections. Press **A** to open **Advanced settings → This computer only**. Check the loopback address, optionally change its port with **P**, then press **Enter** to start. This mode runs without a tunnel or pairing QR. Press **Esc** before starting to restore the previous selection.
 
 Both Cloudflare options listen on loopback and require **Y** before starting. Keep the QR private. It contains the bearer token.
 
