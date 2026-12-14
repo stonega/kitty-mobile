@@ -4,6 +4,7 @@ import {
   StyleSheet,
   Text,
   View,
+  type PressableProps,
   type StyleProp,
   type TextStyle,
   type ViewStyle,
@@ -24,6 +25,7 @@ interface TactileKeyProps {
   busy?: boolean;
   compact?: boolean;
   haptic?: boolean;
+  hitSlop?: PressableProps['hitSlop'];
   accessibilityLabel?: string;
   style?: StyleProp<ViewStyle>;
   textStyle?: StyleProp<TextStyle>;
@@ -40,12 +42,15 @@ export function TactileKey({
   busy = false,
   compact = false,
   haptic = true,
+  hitSlop,
   accessibilityLabel,
   style,
   textStyle,
   children,
 }: TactileKeyProps) {
   const palette = useAppTheme();
+  // Keep the label in layout so a loading indicator doesn't resize the key.
+  const showIndicator = busy && !!children;
 
   const bg =
     tone === 'primary'
@@ -73,6 +78,7 @@ export function TactileKey({
   return (
     <Pressable
       disabled={disabled || busy}
+      hitSlop={hitSlop}
       accessibilityRole="button"
       accessibilityState={{ disabled: disabled || busy, busy }}
       accessibilityLabel={accessibilityLabel ?? label}
@@ -107,15 +113,16 @@ export function TactileKey({
         style,
       ]}
     >
-      <View style={styles.inner}>
+      <View style={[styles.inner, showIndicator && styles.hidden]}>
         {ledTone && <StatusLed tone={ledTone} size={5} />}
         {label ? (
           <Text style={[styles.label, compact && styles.labelCompact, { color: labelColor }, textStyle]}>
             {label}
           </Text>
         ) : null}
-        {children}
+        {!showIndicator && children}
       </View>
+      {showIndicator && <View style={styles.indicator}>{children}</View>}
     </Pressable>
   );
 }
@@ -141,6 +148,12 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: 5,
+  },
+  hidden: {
+    opacity: 0,
+  },
+  indicator: {
+    position: 'absolute',
   },
   label: {
     fontFamily: MONO_FONT,

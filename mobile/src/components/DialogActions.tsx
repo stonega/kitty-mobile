@@ -5,6 +5,9 @@ import { useI18n } from '../lib/i18n';
 import { KittyLoader } from './KittyLoader';
 import { TactileKey } from './TactileKey';
 
+const touchPadding = 4;
+const buttonHitSlop = { top: touchPadding, bottom: touchPadding };
+
 interface DialogActionsProps {
   confirmText: string;
   cancelText?: string;
@@ -36,18 +39,19 @@ export function DialogActions({
         onPress={onCancel}
         disabled={busy}
         haptic={false}
+        hitSlop={buttonHitSlop}
         style={styles.button}
         textStyle={styles.label}
       />
       <TactileKey
-        label={busy ? undefined : confirmText}
-        accessibilityLabel={confirmText}
+        label={confirmText}
         tone={destructive ? 'danger' : 'primary'}
-        ledTone={busy ? undefined : tone}
+        ledTone={tone}
         onPress={onConfirm}
         disabled={confirmDisabled}
         busy={busy}
         haptic={false}
+        hitSlop={buttonHitSlop}
         style={styles.button}
         textStyle={[styles.label, { color }]}
       >
@@ -60,18 +64,22 @@ export function DialogActions({
 const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
-    gap: 10,
-    marginTop: 4,
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    columnGap: 8,
+    rowGap: 12,
+    paddingVertical: touchPadding,
   },
   button: {
-    flex: 1,
-    minHeight: 48,
-    paddingHorizontal: 8,
+    minWidth: 88,
+    flexShrink: 1,
+    minHeight: 40,
+    paddingHorizontal: 12,
   },
   label: {
     flexShrink: 1,
     textAlign: 'center',
-    fontSize: 14,
-    fontWeight: '700',
+    fontSize: 13,
+    fontWeight: '600',
   },
 });
