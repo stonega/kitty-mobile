@@ -115,7 +115,7 @@ Use the same `-addr 127.0.0.1:PORT` when installing if you paired on a custom po
 
 ### On-device dictation
 
-Native builds need Git and [rustup](https://rustup.rs/) on the build host. The Android Gradle task and the iOS local pod run [the build script](../mobile/modules/kitty-dictation/native/build.sh). The first build fetches the pinned TinyASR source, installs Rust 1.99.1 and the requested targets through rustup if missing, and builds the static library. The iOS build also needs Xcode and CocoaPods. Ensure hosted build workers have rustup on PATH before Gradle or pod installation. Rebuild the native app after changing this module. Expo Go omits the microphone button.
+Native builds need Git and [rustup](https://rustup.rs/) on the build host. The Android Gradle task and the iOS local pod run [the build script](../mobile/modules/kitty-dictation/native/build.sh). The first build fetches the pinned TinyASR source, installs Rust 1.99.1 and the requested targets through rustup if missing, and builds the static library. The iOS build also needs Xcode and CocoaPods. The [EAS pre-install hook](../mobile/scripts/eas-pre-install.sh) installs rustup if the worker lacks it. Rebuild the native app after changing this module. Expo Go omits the microphone button.
 
 The app downloads only the [selected language pack and shared voice activity detector](../mobile/src/lib/dictation.ts) from the pinned upstream revision on GitHub. Files are verified with SHA-256 before installation in the app cache. Simplified and traditional Chinese share the same model. The first Chinese download is 37.4 MiB including the detector. Clearing the cache or system storage pressure can require another download.
 
@@ -123,15 +123,35 @@ Microphone access is requested when starting dictation. Audio is processed in me
 
 **Distribution.** [TinyASR and its model files](https://github.com/dkaraush/tinyasr/tree/70ba462fabf7683f1da0252f8223a94396aca4f6#license) use GPL-3.0-or-later. Native builds include [the license and notices](../mobile/modules/kitty-dictation/licenses). Before distributing a linked build, review the combined application's license, corresponding source and store terms. The repository's MIT notice alone does not cover these dependencies.
 
-**Using EAS Build (`mobile/eas.json`):**
+### Publishing a release
+
+The [release workflow](../.github/workflows/release.yml) runs on version tags. Set `expo.version` in [app.json](../mobile/app.json) to match the tag before pushing it. For example, `v1.2.3` and `v1.2.3-rc.1` both require `1.2.3`. [EAS](https://expo.dev/accounts/stonegate/projects/kitty-mobile) increments the Android version code and iOS build number remotely for each production build.
+
+1. Save a dedicated [Expo access token](https://expo.dev/settings/access-tokens) as the [Actions secret](https://github.com/stonega/kitty-mobile/settings/secrets/actions) `EXPO_TOKEN`. Limit access to the account that owns the project.
+2. Push the version tag. After the desktop release succeeds, EAS signs a universal Android APK with the project's keystore. GitHub Actions adds `kitty-mobile-<tag>-android.apk` and its `.sha256` file to the [same release](https://github.com/stonega/kitty-mobile/releases). Keep using the same signing key for updates.
+3. If a mobile job fails, rerun that job in GitHub Actions. The desktop archives and `checksums.txt` stay in place.
+
+**Enable iOS once the app exists in App Store Connect**
+
+Until `submit.production.ios.ascAppId` is set in [eas.json](../mobile/eas.json), tags only build Android for mobile. To enable iOS on subsequent tags, including prereleases, complete these steps.
+
+1. Register `com.stone.kittymobile` and create the app in [App Store Connect](https://appstoreconnect.apple.com/apps).
+2. From `mobile/`, run `bunx eas-cli credentials:configure-build -p ios -e production` for distribution signing. Then run `bunx eas-cli credentials -p ios` and assign an [App Store Connect API key](https://docs.expo.dev/submit/ios/) for EAS Submit.
+3. Copy the numeric Apple ID from **App Information** into `submit.production.ios.ascAppId` as a string and commit the change.
+
+The iOS job builds for the App Store and uploads to App Store Connect. After Apple processes the build, select it in App Store Connect, complete the store listing and submit it for App Review. [EAS Submit](https://docs.expo.dev/deploy/submit-to-app-stores/) makes the build available in TestFlight. Public release requires Apple's review.
+
+### Manual builds
+
+These commands only create builds. They leave GitHub Releases and App Store Connect unchanged.
 
 ```sh
 cd mobile
 # Internal sideloadable Android APK
-npx eas-cli build --platform android --profile preview
+bunx eas-cli build --platform android --profile preview
 
-# Production Android AAB / iOS App Store build
-npx eas-cli build --platform all --profile production
+# Production APK and iOS App Store build
+bunx eas-cli build --platform all --profile production
 ```
 
 **Local Android Release APK (requires Android SDK):**

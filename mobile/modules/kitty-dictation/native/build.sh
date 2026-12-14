@@ -41,12 +41,14 @@ case "$1" in
     for abi do
       case "$abi" in
         arm64-v8a) target=aarch64-linux-android ;;
-        armeabi-v7a) target=armv7-linux-androideabi ;;
+        armeabi-v7a) target=thumbv7neon-linux-androideabi ;;
         x86_64) target=x86_64-linux-android ;;
         x86) target=i686-linux-android ;;
         *) echo "Unsupported ABI $abi" >&2; exit 1 ;;
       esac
       build_rust "$target"
+      # TinyASR uses NEON assembly on ARMv7. The NDK calls the same ABI armv7.
+      if [ "$abi" = armeabi-v7a ]; then target=armv7-linux-androideabi; fi
       mkdir -p "$out/$abi"
       "$ndk"/toolchains/llvm/prebuilt/*/bin/clang --target="${target}24" -shared -O2 -fPIC \
         -I"$source_dir/include" -Iios ios/KittyEngine.c android/jni.c "$lib" \

@@ -2,15 +2,16 @@
   "expo": {
     "name": "Kitty Mobile",
     "slug": "kitty-mobile",
+    "owner": "stonegate",
     "scheme": "kitty-mobile",
     "version": "0.13.0",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#0d1117"
+    "extra": {
+      "eas": {
+        "projectId": "1ac13d31-081d-40c1-8aa8-14acc106379e"
+      }
     },
     "ios": {
       "supportsTablet": true,
@@ -64,7 +65,18 @@
       "expo-video",
       ["expo-audio", { "enableBackgroundPlayback": false, "microphonePermission": "Allow Kitty Mobile to transcribe speech on this device." }],
       "expo-sharing",
-      "expo-image"
+      "expo-image",
+      "expo-font",
+      "expo-asset",
+      "expo-system-ui",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#0d1117"
+        }
+      ]
     ]
   }
 }

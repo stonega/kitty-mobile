@@ -12,6 +12,8 @@ jobs:
   release:
     name: Build and publish release
     runs-on: ubuntu-latest
+    outputs:
+      mobile_platforms: ${{ steps.mobile.outputs.platforms }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -68,3 +70,82 @@ jobs:
           files: |
             dist/kitty-bridge_*.tar.gz
             dist/checksums.txt
+
+      - name: Select mobile platforms
+        id: mobile
+        working-directory: mobile
+        run: |
+          asc_id=$(jq -r '.submit.production.ios.ascAppId // empty' eas.json)
+          if [[ "$asc_id" =~ ^[0-9]+$ ]]; then
+            echo 'platforms=["android","ios"]' >> "$GITHUB_OUTPUT"
+          elif [[ -z "$asc_id" ]]; then
+            echo 'platforms=["android"]' >> "$GITHUB_OUTPUT"
+            echo "::notice::iOS submission is disabled until submit.production.ios.ascAppId is configured."
+          else
+            echo "::error::Expected a numeric Apple ID in submit.production.ios.ascAppId"
+            exit 1
+          fi
+
+  mobile:
+    name: Release mobile app (${{ matrix.platform }})
+    needs: release
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.release.outputs.mobile_platforms) }}
+    defaults:
+      run:
+        working-directory: mobile
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Check release tag
+        run: |
+          version=$(jq -er '.expo.version' app.json)
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+([.-][0-9A-Za-z]+)*)?$ ||
+                "${GITHUB_REF_NAME%%-*}" != "v$version" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match mobile/app.json version $version"
+            exit 1
+          fi
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build signed APK on EAS
+        if: matrix.platform == 'android'
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          : "${EXPO_TOKEN:?Set the EXPO_TOKEN Actions secret before releasing}"
+          bunx eas-cli@28.3.1 build -p android -e production --non-interactive --wait --json > "$RUNNER_TEMP/build.json"
+
+      - name: Attach APK and SHA-256 to the desktop release
+        if: matrix.platform == 'android'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          url=$(jq -er --arg commit "$(git rev-parse HEAD)" --arg version "$(jq -r .expo.version app.json)" '
+            .[0] | select(.status == "FINISHED" and .platform == "ANDROID"
+              and .gitCommitHash == $commit and .appVersion == $version)
+            | .artifacts.applicationArchiveUrl' "$RUNNER_TEMP/build.json")
+          apk="kitty-mobile-$GITHUB_REF_NAME-android.apk"
+          curl --fail --location --retry 3 --output "$apk" "$url"
+          unzip -tq "$apk" AndroidManifest.xml
+          sha256sum "$apk" > "$apk.sha256"
+          gh release upload "$GITHUB_REF_NAME" "$apk" "$apk.sha256" --clobber
+
+      - name: Build and submit to App Store Connect
+        if: matrix.platform == 'ios'
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          : "${EXPO_TOKEN:?Set the EXPO_TOKEN Actions secret before releasing}"
+          bunx eas-cli@28.3.1 build -p ios -e production --auto-submit --non-interactive --wait
