@@ -75,6 +75,10 @@ export type AppLanguage = 'auto' | SupportedLanguage;
 export interface ServerConfig {
   url: string;
   token: string;
+  /** Ed25519 public key pinned by a v2 scan. Independent of profile id and token. */
+  deviceId?: string;
+  remoteUrls?: string[];
+  allowPublic?: boolean;
   localUrls?: string[];
   /** First LAN address, retained for single-address profiles. */
   localUrl?: string;

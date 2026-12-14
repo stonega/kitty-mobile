@@ -13,12 +13,12 @@ type recordedCmd struct {
 }
 
 func TestServicePreviewPolicy(t *testing.T) {
-	check := Config{PreviewPolicy: "auto"}
+	check := Config{PreviewPolicy: "auto", TailscalePort: 8787}
 	args := check.bridgeArgs()
 	unit := RenderSystemdUnit("/bin/kitty-bridge", "/config/env", args)
 	plist := RenderLaunchdPlist("/bin/kitty-bridge", "/home/demo", false, args)
 	for _, content := range []string{unit, plist} {
-		if !strings.Contains(content, "-preview-policy=auto") {
+		if !strings.Contains(content, "-preview-policy=auto") || !strings.Contains(content, "-tailscale") {
 			t.Fatal(content)
 		}
 	}
@@ -320,5 +320,57 @@ func TestUnsupportedOS(t *testing.T) {
 	}
 	if _, err := Status(cfg); err == nil {
 		t.Fatal("expected error for unsupported OS on Status")
+	}
+}
+
+func TestTailscaleServiceOverridesCloudflare(t *testing.T) {
+	for _, platform := range []string{"linux", "darwin"} {
+		t.Run(platform, func(t *testing.T) {
+			home := t.TempDir()
+			configDir := filepath.Join(home, ".config")
+			env := EnvFilePath(configDir)
+			cf := CloudflaredConfigPath(home)
+			for path, content := range map[string]string{env: "KITTY_BRIDGE_TUNNEL=1\n", cf: "tunnel: example\n"} {
+				if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var commands []string
+			_, err := Install(Config{
+				OS: platform, HomeDir: home, ExecutablePath: "/bin/kitty-bridge", TailscalePort: 9876,
+				Run: func(name string, args ...string) (string, error) {
+					commands = append(commands, strings.Join(args, " "))
+					return "", nil
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := LaunchdPlistPath(home)
+			if platform == "linux" {
+				path = SystemdUnitPath(configDir)
+				if commands[len(commands)-1] != "--user restart kitty-bridge.service" {
+					t.Fatalf("did not restart with private settings: %v", commands)
+				}
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), "KITTY_BRIDGE_TUNNEL") {
+				t.Fatalf("auto-enabled Cloudflare in %s", data)
+			}
+			for _, arg := range []string{"-qr=false", "-tailscale", "-addr=127.0.0.1:9876", "-tunnel=false", "-tunnel-name=", "-public-url="} {
+				if !strings.Contains(string(data), arg) {
+					t.Errorf("missing %q in %s", arg, data)
+				}
+			}
+			if saved, err := os.ReadFile(env); err != nil || string(saved) != "KITTY_BRIDGE_TUNNEL=1\n" {
+				t.Errorf("changed existing env: %q, %v", saved, err)
+			}
+		})
 	}
 }

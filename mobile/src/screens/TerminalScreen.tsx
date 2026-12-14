@@ -289,9 +289,14 @@ export function TerminalScreen({
 
       const cfg = configRef.current;
       let targetUrl = cfg.url;
-      if (reResolve) {
-        const resolved = await resolveBestEndpoint(cfg);
+      if (reResolve || cfg.deviceId) {
+        const resolved = await resolveBestEndpoint(cfg).catch(() => null);
         if (seq !== connectSeqRef.current) return;
+        if (!resolved) {
+          setErrorMsg(translate('terminal.wsError'));
+          reconnectTimer.current = setTimeout(() => { void connectWindow(true); }, 1800);
+          return;
+        }
         targetUrl = resolved.url;
         activeUrlRef.current = resolved.url;
         onRouteResolvedRef.current?.(resolved.url, resolved.route);
@@ -398,7 +403,7 @@ export function TerminalScreen({
       wsRef.current = null;
       ws?.close();
     };
-  }, [connect, config.localUrls, config.localUrl, config.remoteUrl, config.token]);
+  }, [connect, config.deviceId, config.localUrls, config.localUrl, config.remoteUrl, config.token]);
 
   const sendWS = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;

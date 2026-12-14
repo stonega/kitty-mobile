@@ -60,6 +60,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer ws.Close()
+	defer context.AfterFunc(r.Context(), func() { _ = ws.Close() })()
 	s.pipe(ws, upstream, nil)
 }
 

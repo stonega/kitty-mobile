@@ -6,6 +6,7 @@ import type {
   TerminalThemeColors,
 } from '../types/kitty';
 import { getServerUrls } from './serverProfiles.ts';
+import { resolveDevice, type VerifiedRoutes } from './deviceRoutes.ts';
 export { isLanUrl } from './serverProfiles.ts';
 
 function normalizeBaseUrl(url: string): string {
@@ -19,6 +20,7 @@ export interface ResolvedEndpoint {
   url: string;
   route: RouteType;
   latencyMs?: number;
+  verified?: VerifiedRoutes;
 }
 
 function probeEndpoints(
@@ -52,6 +54,7 @@ function probeEndpoints(
 }
 
 export async function resolveBestEndpoint(cfg: ServerConfig): Promise<ResolvedEndpoint> {
+  if (cfg.deviceId) return resolveDevice(cfg);
   const { localUrls, remoteUrl } = getServerUrls(cfg);
   const lan = await probeEndpoints(localUrls, LAN_PROBE_TIMEOUT_MS);
   if (lan) return { ...lan, route: 'lan' };

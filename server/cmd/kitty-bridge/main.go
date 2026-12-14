@@ -10,29 +10,31 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
-	"time"
 
 	"github.com/mdp/qrterminal/v3"
 	"github.com/stonega/kitty-mobile/server/internal/api"
-	"github.com/stonega/kitty-mobile/server/internal/kitty"
 	"github.com/stonega/kitty-mobile/server/internal/preview"
 	"github.com/stonega/kitty-mobile/server/internal/service"
-	"github.com/stonega/kitty-mobile/server/internal/tunnel"
+	"golang.org/x/term"
 )
 
 var version = "0.13.0"
 
 type pairingPayload struct {
-	URL      string `json:"url"`
-	LocalURL string `json:"local_url,omitempty"`
-	Token    string `json:"token"`
+	Version   int      `json:"v,omitempty"`
+	DeviceID  string   `json:"device_id,omitempty"`
+	Name      string   `json:"name,omitempty"`
+	Endpoints []string `json:"endpoints,omitempty"`
+	URL       string   `json:"url"`
+	LocalURL  string   `json:"local_url,omitempty"`
+	Token     string   `json:"token"`
 }
 
 func main() {
@@ -52,9 +54,12 @@ func main() {
 	addr := flag.String("addr", envOr("KITTY_BRIDGE_ADDR", "127.0.0.1:8787"), "HTTP listen address")
 	token := flag.String("token", os.Getenv("KITTY_BRIDGE_TOKEN"), "Bearer auth token (persisted in ~/.config/kitty-mobile/token if omitted)")
 	socketGlob := flag.String("socket-glob", envOr("KITTY_SOCKET_GLOB", "/tmp/kitty-*"), "Glob pattern for Kitty Unix sockets")
-	publicURL := flag.String("public-url", os.Getenv("KITTY_BRIDGE_PUBLIC_URL"), "Public URL (e.g. https://kitty.example.com) for pairing QR code")
+	publicURL := flag.String("public-url", os.Getenv("KITTY_BRIDGE_PUBLIC_URL"), "Remote URL (e.g. https://kitty.example.com) for pairing QR code")
 	enableTunnel := flag.Bool("tunnel", envBool("KITTY_BRIDGE_TUNNEL", false), "Start a Cloudflare Tunnel (auto-detects ~/.cloudflared/config.yml or uses trycloudflare.com quick tunnel)")
+	enableTailscale := flag.Bool("tailscale", envBool("KITTY_BRIDGE_TAILSCALE", false), "Share a loopback bridge privately over HTTPS with Tailscale Serve")
 	tunnelName := flag.String("tunnel-name", strings.TrimSpace(os.Getenv("KITTY_BRIDGE_TUNNEL_NAME")), "Start a named Cloudflare Tunnel (cloudflared tunnel run <name>)")
+	quick := flag.Bool("quick", false, "Start a temporary public HTTPS tunnel without a Cloudflare account or domain")
+	tui := flag.Bool("tui", true, "Show the connection picker in an interactive terminal (automatic without connection flags)")
 	showQR := flag.Bool("qr", true, "Print pairing QR code on startup")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	printToken := flag.Bool("print-token", false, "Print the current auth token and exit")
@@ -75,12 +80,25 @@ func main() {
 		log.Fatal("-preview-policy must be manual, ask or auto")
 	}
 	if *installService {
+		if *quick {
+			log.Fatal("-quick is temporary. Start it in the foreground to scan the new QR.")
+		}
 		cfg := service.Config{}
 		flag.Visit(func(f *flag.Flag) {
 			if f.Name == "preview-policy" {
 				cfg.PreviewPolicy = *previewPolicy
 			}
 		})
+		if *enableTailscale {
+			port, err := tailscalePort(*addr, *enableTunnel, *tunnelName, *publicURL)
+			if err != nil {
+				log.Fatal(err)
+			}
+			if port == 0 {
+				log.Fatal("choose a fixed port for the Tailscale service")
+			}
+			cfg.TailscalePort = port
+		}
 		out, err := service.Install(cfg)
 		if err != nil {
 			log.Fatalf("failed to install service: %v", err)
@@ -125,113 +143,56 @@ func main() {
 		return
 	}
 
-	addrExplicit := strings.TrimSpace(os.Getenv("KITTY_BRIDGE_ADDR")) != ""
-	flag.Visit(func(f *flag.Flag) {
-		if f.Name == "addr" {
-			addrExplicit = true
-		}
-	})
-	listenAddr := resolveListenAddr(*addr, addrExplicit, *enableTunnel, *tunnelName)
-
-	resolvedToken, err := loadOrCreateToken(*token)
-	if err != nil {
-		log.Fatalf("failed to initialize auth token: %v", err)
-	}
-
-	access := preview.AccessConfig{Policy: policy, Confirm: confirmPreview}
-	if p, err := tokenFilePath(); err == nil {
-		access.GrantFile = preview.GrantFile(filepath.Dir(p), resolvedToken)
-	}
-	srv := api.NewServer(api.Config{
-		PreviewRoots:  previewRoots,
-		PreviewAccess: access,
-		Token:         resolvedToken,
-		SocketGlob:    *socketGlob,
-		Version:       version,
-	})
-
-	httpServer := &http.Server{
-		Addr:              listenAddr,
-		Handler:           srv,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
-
-	ln, err := net.Listen("tcp", listenAddr)
-	if err != nil {
-		log.Fatalf("failed to listen on %s: %v", listenAddr, err)
-	}
-	listenAddr = ln.Addr().String()
-
-	// Print startup info & discovered sockets
-	sockets, _ := kitty.DiscoverSockets(*socketGlob)
-	log.Printf("kitty-bridge %s listening on http://%s", displayVersion, listenAddr)
-	log.Printf("discovered %d kitty socket(s) matching %s", len(sockets), *socketGlob)
-	if len(sockets) == 0 {
-		log.Print("No Kitty sessions yet. Check allow_remote_control and listen_on in kitty.conf, then open a new Kitty process and refresh the app.")
-	}
-	for _, s := range sockets {
-		log.Printf("  - %s", s)
-	}
-
-	errCh := make(chan error, 1)
-	go func() {
-		if err := httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
-		}
-		close(errCh)
-	}()
-
-	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	defer stopSignals()
 
-	var activeTunnel *tunnel.Tunnel
-	trimmedTunnelName, resolvedPublicURL, autoDetectedTunnel := resolveTunnelConfig(
-		*enableTunnel,
-		*tunnelName,
-		*publicURL,
-		tunnel.DetectCloudflaredConfig,
-	)
-	if autoDetectedTunnel {
-		log.Printf("detected configured cloudflare named tunnel %q (%s) from ~/.cloudflared/config.yml", trimmedTunnelName, resolvedPublicURL)
+	addrExplicit := strings.TrimSpace(os.Getenv("KITTY_BRIDGE_ADDR")) != ""
+	tuiExplicit, networkExplicit := false, false
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "addr":
+			addrExplicit = true
+			networkExplicit = true
+		case "quick", "tailscale", "tunnel", "tunnel-name", "public-url":
+			networkExplicit = true
+		case "tui":
+			tuiExplicit = true
+		}
+	})
+	cfg := bridgeOptions{
+		api: api.Config{
+			PreviewRoots:  previewRoots,
+			PreviewAccess: preview.AccessConfig{Policy: policy, Confirm: confirmPreview},
+			Token:         *token, SocketGlob: *socketGlob, Version: version,
+		},
+		addr:      resolveListenAddr(*addr, addrExplicit, *enableTunnel, *tunnelName),
+		tailscale: *enableTailscale, cloudflare: *enableTunnel, quick: *quick,
+		tunnelName: *tunnelName, publicURL: *publicURL,
 	}
-	if trimmedTunnelName != "" {
-		log.Printf("starting cloudflare named tunnel %q...", trimmedTunnelName)
-		t, err := tunnel.StartNamedTunnel(ctx, trimmedTunnelName)
-		if err != nil {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = httpServer.Shutdown(shutdownCtx)
-			cancel()
-			log.Fatalf("failed to start named tunnel %q: %v", trimmedTunnelName, err)
-		}
-		activeTunnel = t
-		log.Printf("cloudflare named tunnel %q started", trimmedTunnelName)
-	} else if *enableTunnel {
-		_, localPort, _ := net.SplitHostPort(listenAddr)
-		log.Printf("starting cloudflare quick tunnel for http://127.0.0.1:%s...", localPort)
-		t, err := tunnel.StartQuickTunnel(ctx, localPort)
-		if err != nil {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			_ = httpServer.Shutdown(shutdownCtx)
-			cancel()
-			log.Fatalf("failed to start cloudflare quick tunnel: %v", err)
-		}
-		activeTunnel = t
-		log.Printf("cloudflare quick tunnel live: %s", activeTunnel.URL)
-		if resolvedPublicURL == "" {
-			resolvedPublicURL = activeTunnel.URL
-		}
+	if cfg.quick && !addrExplicit {
+		cfg.addr = "127.0.0.1:0"
 	}
-	defer func() {
-		if activeTunnel != nil {
-			_ = activeTunnel.Stop()
+	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) &&
+		term.IsTerminal(int(os.Stderr.Fd())) && os.Getenv("TERM") != "dumb"
+	configured := networkExplicit || addrExplicit || cfg.tailscale || cfg.cloudflare || cfg.quick || cfg.tunnelName != "" || cfg.publicURL != ""
+	if *tui && tuiExplicit && (!interactive || !*showQR || networkExplicit) {
+		log.Fatal("-tui requires an interactive terminal, QR enabled and no explicit connection flags")
+	}
+	if *tui && interactive && *showQR && (tuiExplicit || !configured) {
+		if err := runTUI(ctx, cfg.api, displayVersion); err != nil {
+			log.Fatal(err)
 		}
-	}()
-
-	host, port, _ := net.SplitHostPort(listenAddr)
-	if *showQR && isLoopbackHost(host) && resolvedPublicURL == "" {
-		log.Printf("Local access only. For phone pairing, restart with -addr 0.0.0.0:%s on a trusted LAN or provide -public-url for an existing tunnel.", port)
-	} else if *showQR {
-		pair := buildPairingPayload(listenAddr, resolvedPublicURL, resolvedToken, getOutboundIP)
+		return
+	}
+	err := runBridge(ctx, cfg, os.Stderr, func(info bridgeInfo) {
+		if !*showQR {
+			return
+		}
+		if info.pair.URL == "" {
+			log.Print("No phone pairing address. Run kitty-bridge interactively to choose a connection or use -quick for temporary public HTTPS.")
+			return
+		}
+		pair := info.pair
 		payload, _ := json.Marshal(pair)
 		if pair.LocalURL != "" && pair.LocalURL != pair.URL {
 			fmt.Printf("\nScan this QR code in Kitty Mobile app (%s | LAN: %s):\n\n", pair.URL, pair.LocalURL)
@@ -240,27 +201,21 @@ func main() {
 		}
 		qrterminal.GenerateHalfBlock(string(payload), qrterminal.L, os.Stdout)
 		fmt.Println("This QR code contains your access token. Keep it private.")
+	})
+	if err != nil && ctx.Err() == nil {
+		log.Fatal(err)
 	}
+}
 
-	select {
-	case err := <-errCh:
-		if activeTunnel != nil {
-			_ = activeTunnel.Stop()
-		}
-		if err != nil {
-			log.Fatalf("server error: %v", err)
-		}
-	case <-ctx.Done():
-		log.Printf("received shutdown signal, shutting down...")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		srv.CloseADB(shutdownCtx)
-		if activeTunnel != nil {
-			log.Printf("stopping cloudflare tunnel...")
-			_ = activeTunnel.Stop()
-		}
-		_ = httpServer.Shutdown(shutdownCtx)
+func tailscalePort(addr string, enableTunnel bool, tunnelName, publicURL string) (uint16, error) {
+	if enableTunnel || strings.TrimSpace(tunnelName) != "" || strings.TrimSpace(publicURL) != "" {
+		return 0, errors.New("-tailscale cannot be combined with -tunnel, -tunnel-name or -public-url (check KITTY_BRIDGE_* settings)")
 	}
+	ap, err := netip.ParseAddrPort(addr)
+	if err != nil || ap.Addr().String() != "127.0.0.1" {
+		return 0, errors.New("-tailscale requires -addr 127.0.0.1:PORT (check KITTY_BRIDGE_ADDR)")
+	}
+	return ap.Port(), nil
 }
 
 func resolveListenAddr(addr string, addrExplicit bool, enableTunnel bool, tunnelName string) string {
@@ -402,24 +357,38 @@ func rotateToken() (string, error) {
 	return t, nil
 }
 
-func loadOrCreateToken(explicit string) (string, error) {
+func existingToken(explicit string) string {
 	if strings.TrimSpace(explicit) != "" {
-		return strings.TrimSpace(explicit), nil
+		return strings.TrimSpace(explicit)
+	}
+	tokenPath, err := tokenFilePath()
+	if err != nil {
+		return ""
+	}
+	b, err := os.ReadFile(tokenPath)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+func loadOrCreateToken(explicit string) (string, error) {
+	if token := existingToken(explicit); token != "" {
+		return token, nil
 	}
 	tokenPath, err := tokenFilePath()
 	if err != nil {
 		return generateToken()
 	}
-	if b, err := os.ReadFile(tokenPath); err == nil {
-		if t := strings.TrimSpace(string(b)); t != "" {
-			return t, nil
-		}
-	}
 	t, err := generateToken()
 	if err != nil {
 		return "", err
 	}
-	_ = saveToken(tokenPath, t)
+	if err := createOnce(tokenPath, []byte(t+"\n")); err == nil {
+		if persisted := existingToken(""); persisted != "" {
+			return persisted, nil
+		}
+	}
 	return t, nil
 }
 

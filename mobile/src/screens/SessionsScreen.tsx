@@ -2020,16 +2020,20 @@ export function SessionsScreen({
       {!config ? (
         <View style={styles.center}>
           <Ionicons name="terminal-outline" size={48} color={palette.accent} />
-          <Text style={[styles.emptyTitle, { color: palette.text }]}>{t('sessions.connectTitle')}</Text>
+          <Text style={[styles.emptyTitle, { color: palette.text }]}>
+            {activeProfile?.deviceId ? activeProfile.name : t('sessions.connectTitle')}
+          </Text>
           <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
-            {t('sessions.connectDesc')}
+            {t(activeProfile?.deviceId ? 'settings.deviceOffline' : 'sessions.connectDesc')}
           </Text>
           <TouchableOpacity
             onPress={onOpenSettings}
             style={[styles.primaryBtn, { backgroundColor: palette.accent }]}
           >
             <Ionicons name="add-circle-outline" size={18} color={palette.accentText} />
-            <Text style={[styles.primaryBtnText, { color: palette.accentText }]}>{t('sessions.connectBtn')}</Text>
+            <Text style={[styles.primaryBtnText, { color: palette.accentText }]}>
+              {t(activeProfile?.deviceId ? 'settings.title' : 'sessions.connectBtn')}
+            </Text>
           </TouchableOpacity>
         </View>
       ) : loading && instances.length === 0 ? (

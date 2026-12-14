@@ -30,13 +30,20 @@ type Config struct {
 	ExecutablePath string
 	Run            Runner
 	OverwriteEnv   bool
+	TailscalePort  uint16 // Zero keeps the default service configuration.
 	PreviewPolicy  string
 }
 
+// Pin the private mode in the service definition, preserving any existing
+// env file while overriding its LAN and Cloudflare settings.
 func (cfg Config) bridgeArgs() []string {
 	args := []string{"-qr=false"}
 	if cfg.PreviewPolicy != "" {
 		args = append(args, "-preview-policy="+cfg.PreviewPolicy)
+	}
+	if cfg.TailscalePort != 0 {
+		args = append(args, "-tailscale", fmt.Sprintf("-addr=127.0.0.1:%d", cfg.TailscalePort),
+			"-tunnel=false", "-tunnel-name=", "-public-url=")
 	}
 	return args
 }
@@ -231,6 +238,9 @@ func Install(cfg Config) (string, error) {
 func installLinux(cfg Config) (string, error) {
 	envPath := EnvFilePath(cfg.ConfigDir)
 	cfPath := CloudflaredConfigPath(cfg.HomeDir)
+	if cfg.TailscalePort != 0 {
+		cfPath = ""
+	}
 	createdEnv, tunnelAuto, err := EnsureEnvFile(envPath, cfPath, cfg.OverwriteEnv)
 	if err != nil {
 		return "", err
@@ -248,7 +258,14 @@ func installLinux(cfg Config) (string, error) {
 	if out, err := cfg.Run("systemctl", "--user", "daemon-reload"); err != nil {
 		return "", fmt.Errorf("systemctl --user daemon-reload failed: %w (%s)", err, out)
 	}
-	if out, err := cfg.Run("systemctl", "--user", "enable", "--now", SystemdUnitName); err != nil {
+	if cfg.TailscalePort != 0 {
+		// enable --now alone leaves an already running public tunnel in place.
+		for _, action := range []string{"enable", "restart"} {
+			if out, err := cfg.Run("systemctl", "--user", action, SystemdUnitName); err != nil {
+				return "", fmt.Errorf("systemctl --user %s %s failed: %w (%s)", action, SystemdUnitName, err, out)
+			}
+		}
+	} else if out, err := cfg.Run("systemctl", "--user", "enable", "--now", SystemdUnitName); err != nil {
 		return "", fmt.Errorf("systemctl --user enable --now %s failed: %w (%s)", SystemdUnitName, err, out)
 	}
 
@@ -270,7 +287,7 @@ func installLinux(cfg Config) (string, error) {
 
 func installDarwin(cfg Config) (string, error) {
 	cfPath := CloudflaredConfigPath(cfg.HomeDir)
-	hasCF := fileExists(cfPath)
+	hasCF := cfg.TailscalePort == 0 && fileExists(cfPath)
 
 	plistPath := LaunchdPlistPath(cfg.HomeDir)
 	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {

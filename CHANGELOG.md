@@ -5,16 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.13.0] - Unreleased
+## [0.13.0] - 2026-12-14
 
 ### Added
 
+- Pair one computer across multiple bridge addresses. An updated app verifies the device key, syncs live routes, and can replace unreachable addresses by rescanning a new QR without losing the saved device name.
 - Tap terminal paths to preview Markdown, code, images, video and other supported files in the app. Request read-only access from the phone, approve in an isolated Kitty window and manage grants in Settings. The bridge also supports fixed directories and optional automatic access under the live Kitty working directory.
 - Open PDFs and other unsupported files with a system viewer using a temporary local copy. If no viewer is available, save or share the copy.
 - Native mobile builds support on-device TinyASR dictation with downloadable language packs, a full-screen dot-matrix preview, one-tap sending and offline drafts.
 - Kitty Mobile keeps unsent text, the pending image and the Enter setting for each window in memory. Switch sessions or return to the list without moving the draft. Use **Filter → With drafts** to find it again.
 - The prompt editor stays available while disconnected. A send needs confirmation from the bridge before the app clears the draft and records a submitted prompt in history. An unconfirmed request stays visible for manual review.
-- The desktop installer now offers LAN and Cloudflare setup modes, with English and Chinese quick starts.
+- Run `kitty-bridge` in a terminal or install with `--setup` to choose a connection, scan a QR and monitor the bridge in English or Chinese. Same Wi-Fi and Cloudflare Quick Tunnel (`-quick`) require no account or domain. A separate Cloudflare Named Tunnel option checks the local port and asks you to confirm the fixed hostname.
+- Existing Tailscale users can pair over private HTTPS with `-tailscale` and enable autostart with `-install-service -tailscale`.
 - The mobile app includes four rack-inspired color presets, a session overview strip, themed confirmation dialogs and a language selector with six languages.
 
 ### Fixed

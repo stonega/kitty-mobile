@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 var (
@@ -27,7 +29,7 @@ var (
 	}
 )
 
-// Tunnel represents a running cloudflared tunnel subprocess.
+// Tunnel represents a running tunnel subprocess.
 type Tunnel struct {
 	URL string
 
@@ -37,7 +39,12 @@ type Tunnel struct {
 	stopOnce sync.Once
 }
 
-// Stop gracefully terminates the cloudflared process and waits for it to exit.
+// Done closes when the tunnel subprocess exits.
+func (t *Tunnel) Done() <-chan struct{} {
+	return t.done
+}
+
+// Stop terminates the tunnel process and waits for it to exit.
 func (t *Tunnel) Stop() error {
 	if t == nil {
 		return nil
@@ -73,95 +80,93 @@ func FindCloudflared() (string, error) {
 	return "", errors.New("cloudflared binary not found in PATH or ~/.local/bin/cloudflared")
 }
 
-// DetectCloudflaredConfig parses a cloudflared YAML config file (such as
-// ~/.cloudflared/config.yml) using a lightweight line-based parser and extracts
-// the top-level `tunnel:` value and the first `hostname:` entry under `ingress:`.
-func DetectCloudflaredConfig(path string) (tunnelRef string, hostname string, ok bool) {
-	path = strings.TrimSpace(path)
-	if path == "" {
-		return "", "", false
+type cloudflaredConfig struct {
+	Tunnel  string
+	Ingress []struct {
+		Hostname string
+		Path     string
+		Service  string
 	}
-	if path == "~" || strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil || home == "" {
-			return "", "", false
-		}
-		if path == "~" {
-			path = home
-		} else {
-			path = filepath.Join(home, path[2:])
-		}
-	}
-
-	f, err := os.Open(path)
-	if err != nil {
-		return "", "", false
-	}
-	defer f.Close()
-
-	inIngress := false
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		rawLine := sc.Text()
-		trimmed := strings.TrimSpace(rawLine)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-
-		// Top-level key (no leading whitespace and not a YAML sequence item).
-		if rawLine[0] != ' ' && rawLine[0] != '\t' && rawLine[0] != '-' {
-			if strings.HasPrefix(trimmed, "ingress:") {
-				inIngress = true
-				continue
-			}
-			inIngress = false
-			if val, found := parseYAMLScalarField(trimmed, "tunnel"); found && tunnelRef == "" {
-				tunnelRef = val
-			}
-			continue
-		}
-
-		if inIngress && hostname == "" {
-			itemLine := trimmed
-			if strings.HasPrefix(itemLine, "-") {
-				itemLine = strings.TrimSpace(strings.TrimPrefix(itemLine, "-"))
-			}
-			if val, found := parseYAMLScalarField(itemLine, "hostname"); found {
-				hostname = val
-			}
-		}
-	}
-
-	if tunnelRef == "" || hostname == "" {
-		return "", "", false
-	}
-	return tunnelRef, hostname, true
 }
 
-func parseYAMLScalarField(line, key string) (string, bool) {
-	prefix := key + ":"
-	if !strings.HasPrefix(line, prefix) {
-		return "", false
-	}
-	val := strings.TrimSpace(strings.TrimPrefix(line, prefix))
-	if val == "" {
-		return "", false
-	}
-	if val[0] == '"' || val[0] == '\'' {
-		quote := val[0]
-		if end := strings.IndexByte(val[1:], quote); end >= 0 {
-			val = val[1 : 1+end]
-		} else {
-			val = strings.Trim(val, `"'`)
+func readCloudflaredConfig(path string) (cloudflaredConfig, error) {
+	if strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return cloudflaredConfig{}, err
 		}
-	} else if idx := strings.Index(val, " #"); idx >= 0 {
-		val = strings.TrimSpace(val[:idx])
+		path = filepath.Join(home, path[2:])
 	}
-	val = strings.TrimSpace(val)
-	if val == "" {
-		return "", false
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return cloudflaredConfig{}, err
 	}
-	return val, true
+	var cfg cloudflaredConfig
+	err = yaml.Unmarshal(data, &cfg)
+	return cfg, err
+}
+
+// DetectCloudflaredConfig preserves the first-hostname behavior of -tunnel.
+func DetectCloudflaredConfig(path string) (tunnelRef string, hostname string, ok bool) {
+	cfg, err := readCloudflaredConfig(strings.TrimSpace(path))
+	if err == nil && cfg.Tunnel != "" {
+		for _, rule := range cfg.Ingress {
+			if rule.Hostname != "" {
+				return cfg.Tunnel, rule.Hostname, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// NamedRoute pins the picker to the same config file and hostname the user reviewed.
+type NamedRoute struct {
+	ConfigPath string
+	Name       string
+	Hostname   string
+}
+
+var hostnamePattern = regexp.MustCompile(`^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+// FindNamedRoute selects a concrete hostname pointing at the bridge's HTTP
+// listener. An unrelated first ingress must never receive a phone's token.
+func FindNamedRoute(port string) NamedRoute {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return NamedRoute{}
+	}
+	for _, file := range []string{"config.yml", "config.yaml"} {
+		path := filepath.Join(home, ".cloudflared", file)
+		cfg, err := readCloudflaredConfig(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil || cfg.Tunnel == "" || strings.HasPrefix(cfg.Tunnel, "-") {
+			break
+		}
+		for i, rule := range cfg.Ingress {
+			host := strings.ToLower(rule.Hostname)
+			origin := strings.TrimSuffix(rule.Service, "/")
+			if rule.Path != "" || len(host) > 253 || !hostnamePattern.MatchString(host) ||
+				(origin != "http://127.0.0.1:"+port && origin != "http://localhost:"+port) {
+				continue
+			}
+			// Cloudflared uses the first match. Avoid ambiguous path or wildcard routes.
+			shadowed := false
+			for _, prior := range cfg.Ingress[:i] {
+				h := strings.ToLower(prior.Hostname)
+				if h == "" || h == "*" || h == host || (strings.HasPrefix(h, "*.") && strings.HasSuffix(host, h[1:])) {
+					shadowed = true
+					break
+				}
+			}
+			if !shadowed {
+				return NamedRoute{ConfigPath: path, Name: cfg.Tunnel, Hostname: host}
+			}
+		}
+		break
+	}
+	return NamedRoute{}
 }
 
 func isProxyEnvKey(key string) bool {
@@ -226,9 +231,15 @@ func StartQuickTunnel(ctx context.Context, localPort string) (*Tunnel, error) {
 func startQuickTunnelOnce(ctx context.Context, bin, localPort string, env []string) (*Tunnel, error) {
 	runCtx, cancel := context.WithCancel(ctx)
 	targetURL := fmt.Sprintf("http://127.0.0.1:%s", localPort)
-	cmd := exec.CommandContext(runCtx, bin, "tunnel", "--url", targetURL, "--no-autoupdate")
-	if env != nil {
-		cmd.Env = env
+	// A Quick Tunnel must never reuse a named tunnel's ingress or credentials.
+	cmd := exec.CommandContext(runCtx, bin, "tunnel", "--config", os.DevNull, "--url", targetURL, "--no-autoupdate")
+	if env == nil {
+		env = os.Environ()
+	}
+	for _, entry := range env {
+		if !strings.HasPrefix(entry, "TUNNEL_") {
+			cmd.Env = append(cmd.Env, entry)
+		}
 	}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -339,6 +350,14 @@ func startQuickTunnelOnce(ctx context.Context, bin, localPort string, env []stri
 // StartNamedTunnel launches a pre-configured named Cloudflare Tunnel via
 // `cloudflared tunnel --no-autoupdate run <name>`.
 func StartNamedTunnel(ctx context.Context, name string) (*Tunnel, error) {
+	return startNamedTunnel(ctx, name, "")
+}
+
+func (r NamedRoute) Start(ctx context.Context) (*Tunnel, error) {
+	return startNamedTunnel(ctx, r.Name, r.ConfigPath)
+}
+
+func startNamedTunnel(ctx context.Context, name, configPath string) (*Tunnel, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, errors.New("tunnel name is required")
@@ -350,7 +369,11 @@ func StartNamedTunnel(ctx context.Context, name string) (*Tunnel, error) {
 	}
 
 	runCtx, cancel := context.WithCancel(ctx)
-	cmd := exec.CommandContext(runCtx, bin, "tunnel", "--no-autoupdate", "run", name)
+	args := []string{"tunnel"}
+	if configPath != "" {
+		args = append(args, "--config", configPath)
+	}
+	cmd := exec.CommandContext(runCtx, bin, append(args, "--no-autoupdate", "run", name)...)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	cmd.Cancel = func() error {

@@ -27,6 +27,7 @@ import {
 } from '../lib/api';
 import {
   applyPairingQr,
+  isTailnet,
   getServerUrls,
   normalizeServerConfig,
   serverDraft,
@@ -89,8 +90,8 @@ interface SettingsScreenProps {
 }
 
 const DESKTOP_INSTALL_CMD =
-  'curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --with-cloudflared --configure-kitty';
-const DESKTOP_START_CMD = 'kitty-bridge -tunnel';
+  'curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup';
+const DESKTOP_START_CMD = '~/.local/bin/kitty-bridge -tui';
 
 function generateProfileId(): string {
   return `profile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -153,7 +154,7 @@ export function SettingsScreen({
   const [editorOpen, setEditorOpen] = useState(profiles.length === 0);
   const [setupGuideOpen, setSetupGuideOpen] = useState(profiles.length === 0);
   const [manualInputOpen, setManualInputOpen] = useState(profiles.length > 0);
-  const [copiedCmd, setCopiedCmd] = useState<'install' | 'start' | null>(null);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
   const [autoCapture, setAutoCapture] = useState(false);
@@ -238,12 +239,12 @@ export function SettingsScreen({
     setEditorOpen(true);
   };
 
-  const handleCopyCommand = async (key: 'install' | 'start', text: string) => {
+  const handleCopyCommand = async (text: string) => {
     await Clipboard.setStringAsync(text);
     Haptics.selectionAsync().catch(() => {});
-    setCopiedCmd(key);
+    setCopiedCmd(text);
     setTimeout(() => {
-      setCopiedCmd((curr) => (curr === key ? null : curr));
+      setCopiedCmd((curr) => (curr === text ? null : curr));
     }, 1800);
   };
 
@@ -298,7 +299,7 @@ export function SettingsScreen({
     setScannerOpen(false);
     try {
       const { merged, ...next } = applyPairingQr(data, profiles, draft);
-      if (!next.name) next.name = deriveNameFromUrl(next.remoteUrl || next.localUrls[0]);
+      if (!next.name && !next.deviceId) next.name = deriveNameFromUrl(next.remoteUrl || next.localUrls[0]);
       setDraft(next);
       setManualInputOpen(true);
       setSetupGuideOpen(false);
@@ -317,16 +318,24 @@ export function SettingsScreen({
       setStatusMsg({ ok: false, text: t('settings.urlRequired') });
       return;
     }
+    if (candidate.deviceId && !candidate.allowPublic && !candidate.localUrls?.length &&
+        !candidate.remoteUrls?.some(isTailnet)) {
+      setStatusMsg({ ok: false, text: t('settings.publicRequired') });
+      return;
+    }
     setTesting(true);
     setStatusMsg(null);
     try {
-      const resolved = await resolveBestEndpoint(candidate);
+      const resolved = await resolveBestEndpoint(candidate).catch(err => {
+        if (candidate.deviceId) throw new Error(t('settings.deviceOffline'));
+        throw err;
+      });
       if (resolved.latencyMs === undefined) await checkHealth(resolved.url);
       const sessions = await fetchSessions({ url: resolved.url, token: candidate.token });
       const profile: ServerProfile = {
         id: editingId ?? generateProfileId(),
-        name: name.trim() || deriveNameFromUrl(candidate.url),
-        ...candidate,
+        name: name.trim() || resolved.verified?.name || deriveNameFromUrl(candidate.url),
+        ...(resolved.verified?.config ?? candidate),
       };
       const nextProfiles = editingId
         ? profiles.map((p) => p.id === editingId ? profile : p)
@@ -443,11 +452,11 @@ export function SettingsScreen({
                             </View>
                           )}
                         </View>
-                        {remote ? (
-                          <Text style={[styles.profileUrl, { color: palette.textMuted }]} numberOfLines={1}>
-                            {remote}
+                        {(profile.remoteUrls ?? (remote ? [remote] : [])).map(address => (
+                          <Text key={address} style={[styles.profileUrl, { color: palette.textMuted }]} numberOfLines={1}>
+                            {isTailnet(address) ? 'Tailscale · ' : ''}{address}
                           </Text>
-                        ) : null}
+                        ))}
                         {locals.map((url) => (
                           <Text key={url} style={[styles.profileLocalUrl, { color: palette.success }]} numberOfLines={1}>
                             LAN · {url}
@@ -1017,93 +1026,46 @@ export function SettingsScreen({
 
             {setupGuideOpen && (
               <View style={styles.setupGuideBody}>
-                <View style={styles.setupStep}>
-                  <Text style={[styles.setupStepTitle, { color: palette.text }]}>
-                    {t('settings.setupStep1')}
-                  </Text>
-                  <View
-                    style={[
-                      styles.codeBox,
-                      { backgroundColor: palette.surface, borderColor: palette.border },
-                    ]}
-                  >
-                    <Text
-                      selectable
-                      style={[styles.codeText, { color: palette.text }]}
-                      numberOfLines={2}
-                    >
-                      {DESKTOP_INSTALL_CMD}
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => handleCopyCommand('install', DESKTOP_INSTALL_CMD)}
-                      style={[
-                        styles.copyMiniBtn,
-                        { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                      ]}
-                    >
-                      <Ionicons
-                        name={copiedCmd === 'install' ? 'checkmark' : 'copy-outline'}
-                        size={13}
-                        color={copiedCmd === 'install' ? palette.success : palette.textMuted}
-                      />
-                      <Text
-                        style={[
-                          styles.copyMiniText,
-                          { color: copiedCmd === 'install' ? palette.success : palette.textMuted },
-                        ]}
-                      >
-                        {copiedCmd === 'install' ? t('common.copied') : t('common.copy')}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                  <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>
-                    {t('settings.setupStep1Hint')}
-                  </Text>
-                </View>
-
-                <View style={styles.setupStep}>
-                  <Text style={[styles.setupStepTitle, { color: palette.text }]}>
-                    {t('settings.setupStep2')}
-                  </Text>
-                  <View
-                    style={[
-                      styles.codeBox,
-                      { backgroundColor: palette.surface, borderColor: palette.border },
-                    ]}
-                  >
-                    <Text selectable style={[styles.codeText, { color: palette.text }]}>
-                      {DESKTOP_START_CMD}
-                    </Text>
-                    <TouchableOpacity
-                      onPress={() => handleCopyCommand('start', DESKTOP_START_CMD)}
-                      style={[
-                        styles.copyMiniBtn,
-                        { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                      ]}
-                    >
-                      <Ionicons
-                        name={copiedCmd === 'start' ? 'checkmark' : 'copy-outline'}
-                        size={13}
-                        color={copiedCmd === 'start' ? palette.success : palette.textMuted}
-                      />
-                      <Text
-                        style={[
-                          styles.copyMiniText,
-                          { color: copiedCmd === 'start' ? palette.success : palette.textMuted },
-                        ]}
-                      >
-                        {copiedCmd === 'start' ? t('common.copied') : t('common.copy')}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                  <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>
-                    {t('settings.setupStep2Hint')}
-                  </Text>
-                </View>
-
-                <Text style={[styles.setupStepTitle, { color: palette.text }]}>
-                  {t('settings.setupStep3')}
+                <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>
+                  {t('settings.setupOptions')}
                 </Text>
+                {[
+                  {
+                    title: t('settings.setupStep1'),
+                    command: DESKTOP_INSTALL_CMD,
+                    hint: t('settings.setupStep2'),
+                  },
+                  {
+                    title: t('settings.setupRestart'),
+                    command: DESKTOP_START_CMD,
+                  },
+                ].map(({ title, command, hint }) => {
+                  const copied = copiedCmd === command;
+                  const copyColor = copied ? palette.success : palette.textMuted;
+                  return (
+                    <View key={command} style={styles.setupStep}>
+                      <Text style={[styles.setupStepTitle, { color: palette.text }]}>{title}</Text>
+                      <View style={[styles.codeBox, { backgroundColor: palette.surface, borderColor: palette.border }]}>
+                        <Text selectable style={[styles.codeText, { color: palette.text }]}>
+                          {command}
+                        </Text>
+                        <TouchableOpacity
+                          onPress={() => handleCopyCommand(command)}
+                          style={[
+                            styles.copyMiniBtn,
+                            { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                          ]}
+                        >
+                          <Ionicons name={copied ? 'checkmark' : 'copy-outline'} size={13} color={copyColor} />
+                          <Text style={[styles.copyMiniText, { color: copyColor }]}>
+                            {copied ? t('common.copied') : t('common.copy')}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                      {hint && <Text style={[styles.setupStepHint, { color: palette.textMuted }]}>{hint}</Text>}
+                    </View>
+                  );
+                })}
               </View>
             )}
           </View>
@@ -1125,6 +1087,25 @@ export function SettingsScreen({
                 />
               </View>
 
+              {draft.deviceId ? (
+                <View style={styles.field}>
+                  <Text style={[styles.label, { color: palette.text }]}>
+                    {t('settings.deviceRoutes')} · {draft.deviceId.slice(0, 12)}
+                  </Text>
+                  {[...localUrls, ...(draft.remoteUrls ?? [])].map(address => (
+                    <Text key={address} selectable style={[styles.hint, { color: palette.text }]}>
+                      {isTailnet(address) ? 'Tailscale · ' : ''}{address}
+                    </Text>
+                  ))}
+                  <View style={styles.lanRow}>
+                    <Text style={[styles.label, { flex: 1, color: palette.text }]}>{t('settings.allowPublic')}</Text>
+                    <Switch value={draft.allowPublic === true}
+                      onValueChange={allowPublic => setDraft({ ...draft, allowPublic })} />
+                  </View>
+                  <Text style={[styles.hint, { color: palette.textMuted }]}>{t('settings.deviceRecovery')}</Text>
+                </View>
+              ) : (
+              <>
               <View style={styles.field}>
                 <Text style={[styles.label, { color: palette.text }]}>{t('settings.remoteUrlLabel')}</Text>
                 <TextInput
@@ -1191,6 +1172,8 @@ export function SettingsScreen({
                   {t('settings.urlHint')}
                 </Text>
               </View>
+              </>
+              )}
 
               <View style={styles.field}>
                 <Text style={[styles.label, { color: palette.text }]}>Auth Token</Text>

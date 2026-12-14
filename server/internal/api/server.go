@@ -48,6 +48,7 @@ var ansiEscapeRe = regexp.MustCompile(
 )
 
 type Config struct {
+	Connections   http.Handler
 	PreviewRoots  []string
 	PreviewAccess preview.AccessConfig
 	Token         string
@@ -64,6 +65,7 @@ type Server struct {
 	mux             *http.ServeMux
 	startedAt       time.Time
 	activeWSClients atomic.Int64
+	authenticated   atomic.Bool
 	development     dev.Discovery
 	devStreams      chan struct{}
 	adbSessions     adbSessions
@@ -119,6 +121,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerRoutes() {
+	if s.cfg.Connections != nil {
+		s.mux.Handle("POST /api/connections", s.cfg.Connections)
+	}
 	s.mux.HandleFunc("POST /api/preview/open", s.devAuth(s.openPreviewFile))
 	s.mux.HandleFunc("GET /api/preview/access", s.devAuth(s.previewAccess))
 	s.mux.HandleFunc("POST /api/preview/requests", s.devAuth(s.requestPreviewAccess))
@@ -153,6 +158,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /ws/dev/adb", s.devAuth(s.handleADB))
 }
 
+// ConnectionStats reports whether a client authenticated during this run and
+// the current number of open terminal streams. Health probes never count.
+func (s *Server) ConnectionStats() (bool, int64) {
+	return s.authenticated.Load(), s.activeWSClients.Load()
+}
+
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.cfg.Token != "" {
@@ -162,6 +173,7 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 		}
+		s.authenticated.Store(true)
 		next(w, r)
 	}
 }

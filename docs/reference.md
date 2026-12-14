@@ -1,6 +1,6 @@
 # Kitty Mobile reference
 
-[Quick start](../README.md) · [Cloudflare Tunnel](../README.md#cloudflare-tunnel) · [API](#api-overview)
+[Quick start](../README.md) · [Tailscale Serve](#tailscale-serve) · [Cloudflare Tunnel](../README.md#cloudflare-tunnel) · [API](#api-overview)
 
 ## Installer
 
@@ -9,7 +9,9 @@ Run `sh scripts/install.sh --help` from a checkout for all options. Without flag
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--install-dir DIR` | `INSTALL_DIR` | `$HOME/.local/bin` | Binary installation directory |
+| `--setup` |  | off | Configure Kitty, install cloudflared if missing and open the interactive connection picker. No tunnel starts until you choose one. |
 | `--lan` |  | off | Configure Kitty and start foreground pairing on a trusted LAN |
+| `--tailscale` |  | off | Configure Kitty and pair over private HTTPS through an installed Tailscale client. Connect both devices to one tailnet first. |
 | `--tunnel` |  | off | Add cloudflared and start foreground pairing over LAN and a public Quick Tunnel. Review existing Cloudflare configs manually. |
 | `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.12.0`) |
 | `--repo OWNER/REPO` | `KITTY_MOBILE_REPO` | `stonega/kitty-mobile` | GitHub repository for releases/source |
@@ -37,15 +39,18 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 
 | Flag | Env Var | Default | Description |
 | :--- | :--- | :--- | :--- |
+| `-tui` | | automatic | Force the interactive connection picker, ignoring inherited network settings. Use `-tui=false` for plain output. |
+| `-quick` | | off | Temporary Cloudflare HTTPS without an account, domain or existing tunnel config. Uses a free loopback port by default. |
 | `-addr` | `KITTY_BRIDGE_ADDR` | `127.0.0.1:8787` (`0.0.0.0:8787` with `-tunnel`) | HTTP listen address |
+| `-tailscale` | `KITTY_BRIDGE_TAILSCALE` | `false` | Run Tailscale Serve on the same port as the loopback HTTP listener. Use the private HTTPS address as the primary pairing route. |
 | `-tunnel` | `KITTY_BRIDGE_TUNNEL` | `false` | Smart Cloudflare Tunnel mode: auto-detects `~/.cloudflared/config.yml` named tunnel or falls back to a Quick Tunnel (`trycloudflare.com`, with automatic proxy-bypass retry on HTTP 429) and emits a dual-URL QR code |
 | `-tunnel-name` | `KITTY_BRIDGE_TUNNEL_NAME` |  | Automatically start a managed named Cloudflare Tunnel (`cloudflared tunnel run <name>`) |
 | `-token` | `KITTY_BRIDGE_TOKEN` | auto-generated | Bearer auth token (persisted in `~/.config/kitty-mobile/token`) |
 | `-socket-glob` | `KITTY_SOCKET_GLOB` | `/tmp/kitty-*` | Glob pattern of allowed Kitty Unix sockets |
-| `-public-url` | `KITTY_BRIDGE_PUBLIC_URL` | auto-detected tunnel or LAN URL | Public HTTPS URL embedded in the pairing QR code |
-| `-qr` |  | `true` | Print a pairing QR code when reachable from a phone (`url`, `local_url`, and `token`) |
 | `-preview-policy` | `KITTY_PREVIEW_POLICY` | `ask` | `ask` requires desktop approval for new paths. `auto` adds the live Kitty working directory. `manual` accepts only configured roots. The explicit flag also works with `-install-service` |
 | `-preview-root` | `KITTY_PREVIEW_ROOTS` | none | Repeat for each preapproved project folder. The environment variable accepts colon-separated paths |
+| `-public-url` | `KITTY_BRIDGE_PUBLIC_URL` | auto-detected tunnel or LAN URL | Remote URL for a separately managed HTTPS proxy or tunnel |
+| `-qr` |  | `true` | Print a pairing QR code when reachable from a phone (`url`, `local_url`, and `token`) |
 | `-version` |  |  | Print `kitty-bridge` version (e.g. `v0.12.0`) and exit |
 | `-print-token` |  |  | Print the current persisted auth token and exit |
 | `-rotate-token` |  |  | Generate and persist a new auth token, print it, and exit |
@@ -53,25 +58,58 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 | `-uninstall-service` |  |  | Stop and remove the autostart background service and exit |
 | `-service-status` |  |  | Print the current autostart background service status and exit |
 
+### Device pairing and recovery
+
+The bridge stores an Ed25519 seed in `device.key` beside the token. Keep this file private and preserve it when updating the bridge. Deleting it creates a new device identity on the next start. A different computer should have its own key.
+
+A v2 JSON QR keeps `url`, `local_url` (when applicable) and `token`. It adds `v`, `device_id` (public key), `name` and any additional live origins in `endpoints`. On small terminals, the compact `km2:` QR contains the key, credential and one starting URL. The app fetches the signed list through that URL. Press **V** on the pairing screen to switch between a device code and the earlier single-route code.
+
+[Rescan to recover](../README.md#use-one-computer-on-several-networks) if all saved addresses are offline. Keep the original device key when rotating credentials. Restart all bridge processes after rotation. Only processes with the same token contribute to the same address list.
+
+### Interactive startup
+
+Keys **1–4** select phone connections. Press **A** to open **Advanced settings → This computer only**. Check the loopback address, optionally change its port with **P**, then press **Enter** to start. This mode runs without a tunnel or pairing QR. Press **Esc** before starting to restore the previous selection.
+
+In a terminal, run `kitty-bridge` to [pick a connection](../README.md#manual-setup). No port opens until you choose. With redirected I/O, `TERM=dumb`, `-qr=false`, a connection flag or configured network settings, the bridge keeps its noninteractive behavior. Without network settings it listens on loopback. Service and token commands always bypass the picker. Use `kitty-bridge -tui` on a terminal to make a fresh selection without editing the environment.
+
+Both Cloudflare options listen on loopback and require **Y** before starting. Keep the QR private. It contains the bearer token.
+
+- **2 · Quick Tunnel** uses `-quick` and bypasses named tunnel settings. Scan again after each restart.
+- **3 · Named Tunnel** checks `~/.cloudflared/config.yml`, or `config.yaml` if the first file is absent. It looks for an explicit hostname without a path restriction that routes to `http://127.0.0.1:PORT` or `http://localhost:PORT`. The default port is 8787. Review the hostname before confirming. The entire configured tunnel starts. Missing or unmatched configuration never starts a Quick Tunnel. Press **R** to check again after editing your configuration.
+
+When this version of the bridge is already running, choose **1** for its LAN address or **3** for its configured named tunnel. Select a row marked **Running**, press **Enter**, then press **P** to reveal the QR for that route. The picker checks per-user locks for a matching listener or named tunnel, port and token. A loopback-only bridge cannot be used for direct Wi-Fi pairing. This pairing view closes after one minute. Press **Esc** to return or **Q** to quit while leaving the existing service running.
+
+The older `-tunnel` mode retains its LAN listener and named tunnel detection.
+
 ### Background service
 
-Pair in the foreground first. Stop that process with Ctrl+C before installing the user service.
+Pair in the foreground first. Stop that process with Ctrl+C before installing the user service. For Tailscale, use [the private service command below](#tailscale-serve).
 
 ```sh
 ~/.local/bin/kitty-bridge -install-service
 ~/.local/bin/kitty-bridge -service-status
 ```
 
-Check `~/.config/kitty-mobile/env` before enabling autostart. The built-in installer can enable tunnels when it finds `~/.cloudflared/config.yml`. Foreground flags do not carry over. For LAN access on a trusted network set `KITTY_BRIDGE_ADDR=0.0.0.0:8787` and `KITTY_BRIDGE_TUNNEL=0` in that file, leaving the tunnel name and public URL unset. Reinstall the service after changes. Use `~/.local/bin/kitty-bridge -uninstall-service` to remove it.
+The built-in installer can enable tunnels when it finds `~/.cloudflared/config.yml`. Foreground flags do not carry over automatically. On Linux, check `~/.config/kitty-mobile/env` before enabling autostart. For LAN access on a trusted network set `KITTY_BRIDGE_ADDR=0.0.0.0:8787` and `KITTY_BRIDGE_TUNNEL=0` in that file, leaving the tunnel name, Tailscale and public URL unset. Restart the service after changes. Use `~/.local/bin/kitty-bridge -uninstall-service` to remove it.
 
 ### Tailscale Serve
 
-If your desktop and phone are on the same Tailnet (and your phone does not need a separate proxy VPN):
+Follow the [Tailscale quick start](../README.md#tailscale). The bridge runs [foreground Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) with `--https=8787` targeting `http://127.0.0.1:8787`. It checks the local node name and existing port mappings before starting. It never invokes Funnel, resets Serve or changes Tailscale permissions. Stop any independent public proxies that point at the same local port.
+
+- **Permissions**. Use a current Tailscale CLI. On Linux your account needs [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission) to manage Serve. On macOS the bridge also checks the [bundled CLI](https://tailscale.com/docs/reference/tailscale-cli?tab=macos).
+- **Connection**. Check `tailscale status`, MagicDNS, HTTPS and tailnet access rules for TCP port 8787. On the phone open the printed HTTPS address followed by `/api/health`. The pairing QR still contains a secret. Keep it private.
+- **Port conflict**. Inspect `tailscale serve status`. Run `kitty-bridge -tailscale -addr 127.0.0.1:9876` to change both ports, then scan the new QR. Use only a loopback IPv4 listener. Clear any `-tunnel`, `-tunnel-name` and `-public-url` flags and their environment equivalents.
+- **Keep an existing bridge running.** If the background service uses 8787, select **4** and press **P** in the menu or on the Tailscale error screen. Type a free port such as `9876`, press **Enter** to apply, then **Enter** again to start. Leave that terminal open for Tailscale. The background bridge and its existing routes stay active. Installing a Tailscale service would replace the existing user service.
+- **Existing Serve proxy**. If a separate Serve process already forwards to this bridge, leave it running. Supply its actual URL with `kitty-bridge -addr 127.0.0.1:8787 -public-url https://machine.example.ts.net`.
+
+For **private autostart**, first finish HTTPS approval and pair in the foreground. Stop that foreground bridge, then run the following as your desktop user.
 
 ```sh
-tailscale serve --bg 8787
-kitty-bridge -addr 127.0.0.1:8787 -public-url https://machine.tailnet.ts.net
+~/.local/bin/kitty-bridge -install-service -tailscale
+~/.local/bin/kitty-bridge -service-status
 ```
+
+Use the same `-addr 127.0.0.1:PORT` when installing if you paired on a custom port. The generated systemd or launchd service explicitly selects Tailscale and disables Cloudflare, preserving any existing environment file. Tailscale must be connected for Serve to start.
 
 ## Mobile builds
 
@@ -132,11 +170,13 @@ For a local Android build with the native project generated in `mobile/android`,
 
 ## API Overview
 
-All endpoints except `GET /api/health` require `Authorization: Bearer <token>` (or `?token=<token>` for WebSocket connections).
+The health check is public. Device discovery uses a token proof and signed reply. All other endpoints require `Authorization: Bearer <token>` (or `?token=<token>` for WebSocket connections).
 
 | Method & Path | Description |
 | :--- | :--- |
 | `GET /api/health` | Unauthenticated liveness check (`{ok: true}`) |
+| `POST /api/connections` | Verify an origin-bound, nonce-based token proof and return the device-signed live address list. This request does not send the bearer credential. |
+| `GET /api/sessions` | Discover running Kitty instances, tabs, and windows (with per-window `preview_line` output snippets), plus top-level `server_version` and `active_ws_clients` |
 | `POST /api/preview/open` | Resolve `{socket,id,pid,cwd,path,parent?}`. Returns file metadata and a short-lived ID, or 403 `access_required` with candidate scopes. Opening a path never starts a desktop prompt |
 | `GET /api/preview/access` | List policy, desktop roots, grants and the pending request for this bridge |
 | `POST /api/preview/requests` | Submit `{kind,path,persistent}` with kind `file` or `directory`. Returns 202 for a pending request or 200 for an existing matching grant. New grants and upgrades require local desktop approval |
@@ -145,7 +185,6 @@ All endpoints except `GET /api/health` require `Authorization: Bearer <token>` (
 | `DELETE /api/preview/grants/{id}` | Revoke an approved grant and invalidate subsequent reads through its handles |
 | `GET /api/preview/{id}` | Read the file, with HEAD and Range support. Add `?view=summary` for Office or archive listings |
 | `DELETE /api/preview/{id}` | Release the preview ID. The desktop file stays unchanged |
-| `GET /api/sessions` | Discover running Kitty instances, tabs, and windows (with per-window `preview_line` output snippets), plus top-level `server_version` and `active_ws_clients` |
 | `GET /api/metrics` | Daemon metrics: `{version, uptime_sec, active_ws_clients, discovered_sockets, timestamp}` |
 | `GET /api/theme` | Fetch the active desktop Kitty window's live color palette (`{colors, socket, window_id}`, including `active_tab_background`, `active_tab_foreground`, and `active_border_color`) for app-wide theme syncing |
 | `GET /api/window/text` | Fetch current terminal screen contents for a window (`socket`, `id`) |
@@ -178,8 +217,8 @@ All clients with the same token can request ordinary files under shared director
 
 File IDs expire after 15 minutes of inactivity or when evicted. Applications should release them when closing a view. Revocation blocks new reads through the grant. It cannot retract bytes already delivered, stop an in-flight transfer or override another permission covering the same path.
 
-- The bridge defaults to loopback. Both quick start modes and the default tunnel mode listen on all interfaces. Only use plain HTTP on a trusted network.
+- Noninteractive startup defaults to loopback. Tailscale and `-quick` keep a loopback listener. LAN and `-tunnel` default to all interfaces. Only use plain HTTP on a trusted network.
 - A public tunnel provides HTTPS and WSS to the tunnel provider. Keep the pairing QR and token private. Run `kitty-bridge -rotate-token` in a private terminal, restart the bridge and pair again if a generated token leaks.
-- **Bearer token authentication**: Every API and WebSocket endpoint (except `GET /api/health`) requires a 192-bit random hex token checked via `crypto/subtle.ConstantTimeCompare`. Tokens are persisted at `~/.config/kitty-mobile/token` with `0600` file permissions (`0700` directory) and can be rotated anytime with `kitty-bridge -rotate-token`.
+- **Bearer token authentication**: Every endpoint except `GET /api/health` and `POST /api/connections` requires a 192-bit random hex token checked via `crypto/subtle.ConstantTimeCompare`. Tokens are persisted at `~/.config/kitty-mobile/token` with `0600` file permissions (`0700` directory) and can be rotated anytime with `kitty-bridge -rotate-token`.
 - **Mobile credential storage**: Server profiles (URLs and tokens) are stored on-device using `expo-secure-store` (Android Keystore / iOS Keychain), with automatic migration from v0.1.0 single-server settings.
 - **Socket allowlist enforcement**: Incoming requests specifying a `socket` path are strictly validated against the live sockets discovered by `KITTY_SOCKET_GLOB` (default `/tmp/kitty-*`), preventing arbitrary Unix socket access.

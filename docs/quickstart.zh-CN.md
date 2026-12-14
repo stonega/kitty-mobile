@@ -1,35 +1,58 @@
 # Kitty Mobile 快速上手
 
-[English](../README.md) · [固定域名与已有隧道](../README.md#cloudflare-tunnel) · [参数与卸载](reference.md)
+[English](../README.md) · [Tailscale](#tailscale) · [固定域名与已有隧道](../README.md#cloudflare-tunnel) · [参数与卸载](reference.md)
 
-电脑需要 Linux 或 macOS（AMD64 或 ARM64）和 [Kitty](https://sw.kovidgoyal.net/kitty/)。先把手机和电脑接入同一个可信 Wi-Fi。手动安装和交给 Agent 二选一。
+电脑需要 Linux 或 macOS（AMD64 或 ARM64）和 [Kitty](https://sw.kovidgoyal.net/kitty/)。手动安装和交给 Agent 二选一。
 
 ## 手动安装
 
-用自己的账号在电脑上运行下面一条命令，无需 `sudo`。
-
-**只在同一局域网使用**
+在运行 Kitty 的电脑上用普通用户执行以下命令。**局域网和临时跨网访问都无需注册账号或购买域名。**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --lan
+curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
 ```
 
-**还需要通过 4G/5G 访问**
+安装器会在修改已有的 `kitty.conf` 前备份文件，安装 `kitty-bridge` 和 `cloudflared`，然后打开连接向导。已经安装过的用户，在自己的终端运行 `~/.local/bin/kitty-bridge` 即可。
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --tunnel
-```
+用 **↑↓** 或数字选择，按 **Enter** 确认，按 **L** 切换中英文。
 
-安装器会在修改已有的 `kitty.conf` 前备份文件，并在终端启动 `kitty-bridge`。如果发现配置冲突或已有 Cloudflare 隧道配置，请先按提示检查。两种模式都会在所有网络接口监听 `8787` 端口，局域网连接使用明文 HTTP，请勿在路由器上开放此端口。
+| 选项 | 使用场景 |
+| --- | --- |
+| **1 · 同一 Wi-Fi** | 可信局域网内通过 HTTP 直连。桥接会监听所有网络接口，请勿在路由器上开放此端口。 |
+| **2 · Cloudflare 临时隧道** | 用手机流量或其他 Wi-Fi 时选这个。按 **Y** 确认后，Cloudflare 提供临时公网 HTTPS 地址，手机无需额外安装 VPN。如果地址变化且其他连接都不可用，请重新扫码更新。 |
+| **3 · Cloudflare 固定域名** | 已有域名并[配置好命名隧道](../README.md#cloudflare-tunnel)时选这个。核对域名后按 **Y** 启动。域名和令牌不变时，重启后无需重新配对。 |
+| **4 · Tailscale** | 已有 Tailscale 账号、需要固定私网地址时选这个。两端先安装并接入同一个私网。 |
+
+选择后按下方步骤[扫码配对](#手机配对)。首次验证令牌成功后，二维码会自动隐藏。按 **P** 可再次显示或隐藏，按 **M** 确认停止共享并重新选择，按 **Q** 退出。选择界面里的 **P** 用于更改端口，**R** 用于重新检查环境。
+
+使用本机客户端或自行管理代理时，按 **A** 打开**高级设置 → 仅限本机**。按 **P** 可修改端口，按 **Enter** 启动，按 **Esc** 返回。此模式只监听本机回环地址，不生成手机配对码。
+
+[临时隧道](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)使用空闲的本机端口，跳过已有的 Cloudflare 隧道配置。任何知道公网地址的人都能访问该服务，控制终端仍需令牌。请勿分享二维码。只用局域网时，也可把安装参数改成 `--lan`，跳过 cloudflared 的安装。
+
+固定域名模式会读取 `~/.cloudflared/config.yml` 或 `config.yaml`，查找指向 `http://127.0.0.1:8787` 或 `http://localhost:8787` 的域名。按 **P** 可以改成配置中使用的端口。未找到匹配项时，向导会提示如何设置，保留当前配置。确认启动后，命名隧道里的所有转发规则都会生效。
+
+如果后台已经运行新版桥接，菜单会标出「已在运行」。选择 **1** 通过局域网配对，或选择 **3** 通过已配置的固定域名配对。按 **Enter**，再按 **P** 显示对应的配对码。这个页面一分钟后自动关闭，按 **Esc** 返回或按 **Q** 退出都会保留后台服务。仅监听本机的桥接无法用于局域网直连。
+
+## Tailscale
+
+1. 如果之前有其他隧道转发到 `8787`，请先停掉这些转发。已安装桥接时，直接运行 `~/.local/bin/kitty-bridge -tailscale`。也可以在向导中选择 **4**。
+2. 首次使用 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 时，按提示启用 [MagicDNS 和 HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates)，可能需要管理员批准。证书公开日志会记录设备完整域名，服务只对私网内有权限的设备开放。Linux 若提示权限不足，请检查 [Tailscale 操作员权限](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)，用普通用户运行桥接。
+3. 按下方步骤[扫码配对](#手机配对)。二维码里的地址类似 `https://laptop.example.ts.net:8787`。保持两端 Tailscale 在线，关闭手机 Wi-Fi 并刷新会话，看到 `REMOTE` 即可。按 `Ctrl+C` 会同时停止桥接和本次转发。设备域名和端口不变时，重启后无需重新扫码。
+
+- **从 Cloudflare 切换**时，在设置里编辑原服务器，再扫 Tailscale 二维码。确认 Tailscale 地址后点**测试并更新**。如果不希望回退到公网，请关闭「允许通过公网地址连接」。
+- **需要开机自启**时，先完成配对并按 `Ctrl+C`，再运行 `~/.local/bin/kitty-bridge -install-service -tailscale`。查看[后台服务和自定义端口说明](reference.md#tailscale-serve)。
+- **手机需要一直运行其他 VPN** 时，可以选择 Cloudflare。手机通常[只能同时启用一个 VPN](https://tailscale.com/docs/reference/faq/other-vpns)。
+- **旧版桥接没有 `-tailscale`** 时，另开终端运行 `tailscale serve --https=8787 8787`，再用 `~/.local/bin/kitty-bridge -addr 127.0.0.1:8787 -public-url https://laptop.example.ts.net:8787` 配对，请把示例地址换成 Serve 输出的完整地址。
 
 ## 交给 Agent
 
-把下面这段发给运行在电脑上的编程 Agent。需要外网访问时，把「仅局域网」改成「局域网和 Cloudflare Tunnel」。
+把下面这段发给运行在电脑上的编程 Agent。需要远程访问时，把「仅局域网」改成「Tailscale」或「局域网和 Cloudflare Tunnel」。
 
 ```text
 请在这台电脑上安装 https://github.com/stonega/kitty-mobile，仅局域网。
 阅读 scripts/install.sh，检查系统和 Kitty 配置，用 --configure-kitty 安装。
-只有我要求外网访问时才加 --with-cloudflared。保留现有设置和会话，遇到冲突请说明。
+只有我要求 Cloudflare 时才加 --with-cloudflared。选 Tailscale 时检查其 CLI，配对命令用 kitty-bridge -tailscale。
+保留现有设置和会话，遇到冲突请说明。
 用 ~/.local/bin/kitty-bridge -version 验证安装。不要启动服务或隧道，不要读取令牌或展示二维码。
 最后告诉我是否要打开新的 Kitty 进程，并给出我在自己终端运行的配对命令。
 ```
@@ -53,9 +76,11 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 
 ## 在家和公司连接同一台电脑
 
-在**设置**里编辑已有服务器，点**添加局域网地址**，填入另一处的地址，例如 `http://10.0.0.3:8787`。也可以在换网络后重新扫码。只要二维码里的外网隧道地址相同，应用就会打开已有服务器，补上新的内网地址。重复地址只保留一条。检查列表后点**测试并更新**。
+新版手机端和桥接按设备身份保存连接。同一用户配置下使用相同令牌的桥接进程会共享可用地址。手机在前台使用当前设备时，每 30 秒检查一次地址变化，编辑设置期间暂停。连接优先使用局域网，其次是 Tailscale，最后才会尝试已允许的公网地址。首次扫描公网地址时默认允许公网连接，可在编辑页关闭。
 
-连接时会同时检查所有内网地址，优先直连最先响应的地址。如果内网都不可用，应用会尝试已配置的外网隧道。
+**所有旧地址都失效时**，在电脑上打开新配对码，在手机的**设置 → 新增服务器**中扫码。已有同一设备时，点**测试并更新**即可保留原记录和自定义名称，即使地址、端口和令牌全部变化也可以恢复。手机上没有这台电脑时，点**测试并添加**。测试失败不会覆盖原记录。
+
+小终端会显示精简码，手机验证电脑身份后会取回完整地址列表。旧版 App 可在配对界面按 **V** 切换到旧版码。旧记录仍可手动维护局域网地址。新版 App 扫描设备码时，如果只有一条旧记录的令牌匹配，会提示更新这条记录。
 
 ## 在终端里点开电脑上的文件
 
@@ -110,6 +135,10 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 
 ## 下次启动
 
+运行 `~/.local/bin/kitty-bridge` 重新选择。想跳过向导时可以直接指定连接方式。
+
+- 临时跨网访问运行 `~/.local/bin/kitty-bridge -quick`，免注册。若所有旧地址失效，请重新扫码。
 - 局域网运行 `~/.local/bin/kitty-bridge -addr 0.0.0.0:8787`。
-- 外网运行 `~/.local/bin/kitty-bridge -tunnel`。如果尚未配置隧道，程序会创建临时公网地址，无需账号或域名。地址变化后重新扫码。关闭手机 Wi-Fi 并刷新会话，出现 `REMOTE` 即表示通过外网连接。
+- Tailscale 运行 `~/.local/bin/kitty-bridge -tailscale`，保持两端 Tailscale 在线。
+- Cloudflare 运行 `~/.local/bin/kitty-bridge -tunnel`。如果尚未配置隧道，程序会创建临时公网地址，无需账号或域名。地址变化后重新扫码。
 - 需要固定域名时，按 [Cloudflare Tunnel 配置指南](../README.md#cloudflare-tunnel) 把域名指向 `http://127.0.0.1:8787`。

@@ -111,6 +111,7 @@ func TestStartQuickTunnelFromLocalBinAndStop(t *testing.T) {
 	argsFile := filepath.Join(homeDir, "args.txt")
 
 	script := `#!/bin/sh
+[ -z "$TUNNEL_TOKEN" ] || exit 1
 echo "$@" > "` + argsFile + `"
 echo "2026-04-01T00:00:00Z INF +----------------------------------------------------------------+" >&2
 echo "2026-04-01T00:00:00Z INF |  https://unit-test-123.trycloudflare.com                    |" >&2
@@ -122,6 +123,7 @@ while true; do sleep 1; done
 
 	t.Setenv("PATH", emptyPath)
 	t.Setenv("HOME", homeDir)
+	t.Setenv("TUNNEL_TOKEN", "do-not-inherit")
 
 	tun, err := StartQuickTunnel(context.Background(), "8787")
 	if err != nil {
@@ -138,7 +140,7 @@ while true; do sleep 1; done
 		t.Fatalf("read args file: %v", err)
 	}
 	gotArgs := strings.TrimSpace(string(gotArgsBytes))
-	wantArgs := "tunnel --url http://127.0.0.1:8787 --no-autoupdate"
+	wantArgs := "tunnel --config /dev/null --url http://127.0.0.1:8787 --no-autoupdate"
 	if gotArgs != wantArgs {
 		t.Fatalf("cloudflared args = %q, want %q", gotArgs, wantArgs)
 	}
@@ -225,6 +227,40 @@ while true; do sleep 1; done
 
 	if err := tun.Stop(); err != nil {
 		t.Fatalf("Stop() error = %v", err)
+	}
+}
+
+func TestFindNamedRoute(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	dir = filepath.Join(dir, ".cloudflared")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yaml")
+	for _, tc := range []struct{ name, rules, want string }{
+		{"service first", "- service: 'http://localhost:8787'\n  hostname: KITTY.example.com", "kitty.example.com"},
+		{"wrong port", "- hostname: wrong.test\n  service: http://127.0.0.1:8788", ""},
+		{"other machine", "- hostname: wrong.test\n  service: http://other:8787", ""},
+		{"wildcard", "- hostname: '*.example.com'\n  service: http://localhost:8787", ""},
+		{"invalid hostname", "- hostname: user@other.test\n  service: http://localhost:8787", ""},
+		{"path rule", "- hostname: part.test\n  path: /sub\n  service: http://localhost:8787", ""},
+		{"earlier wildcard", "- hostname: '*.test'\n  service: http://localhost:80\n- hostname: other.test\n  service: http://localhost:8787", ""},
+		{"broken YAML", "- hostname: [broken\n  service: http://localhost:8787", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte("tunnel: my-tunnel\ningress:\n"+tc.rules+"\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got := FindNamedRoute("8787")
+			want := NamedRoute{}
+			if tc.want != "" {
+				want = NamedRoute{ConfigPath: path, Name: "my-tunnel", Hostname: tc.want}
+			}
+			if got != want {
+				t.Fatalf("route = %+v, want %+v", got, want)
+			}
+		})
 	}
 }
 

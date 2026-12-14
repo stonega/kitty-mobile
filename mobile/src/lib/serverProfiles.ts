@@ -1,4 +1,6 @@
 import type { ServerConfig, ServerProfile } from '../types/kitty';
+import { toByteArray } from 'base64-js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 
 export function isLanUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -16,6 +18,8 @@ export function isLanUrl(url: string): boolean {
   if (!hostname) return false;
   if (hostname === 'localhost' || hostname === '::1' || hostname === '[::1]') return true;
   if (hostname.endsWith('.local')) return true;
+  // A DNS name such as 10.example.ts.net can start with a private IP prefix.
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(hostname)) return false;
   if (hostname.startsWith('127.')) return true;
   if (hostname.startsWith('10.')) return true;
   if (hostname.startsWith('192.168.')) return true;
@@ -65,6 +69,9 @@ export function getServerUrls(cfg: Partial<ServerConfig>) {
 }
 
 export function normalizeServerConfig(cfg: Partial<ServerConfig>): ServerConfig {
+  if (cfg.deviceId) {
+    return deviceConfig(cfg, [...(cfg.localUrls ?? []), ...(cfg.remoteUrls ?? []), cfg.remoteUrl ?? '']);
+  }
   const { remoteUrl, localUrls } = getServerUrls(cfg);
   return {
     url: remoteUrl || localUrls[0] || '',
@@ -81,6 +88,9 @@ interface ServerDraft {
   remoteUrl: string;
   localUrls: string[];
   token: string;
+  deviceId?: string;
+  remoteUrls?: string[];
+  allowPublic?: boolean;
 }
 
 export function serverDraft(profile: ServerProfile | null): ServerDraft {
@@ -89,11 +99,81 @@ export function serverDraft(profile: ServerProfile | null): ServerDraft {
     name: profile?.name ?? '',
     token: profile?.token ?? '',
     ...getServerUrls(profile ?? {}),
+    ...(profile?.deviceId && {
+      deviceId: profile.deviceId,
+      remoteUrls: profile.remoteUrls,
+      allowPublic: profile.allowPublic,
+    }),
   };
 }
 
+const quickTunnel = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
+export const isTailnet = (url: string) => /^https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?$/i.test(url);
+
+// Device routes are origins only. Never probe an intent, a URL containing
+// credentials, a loopback service on the phone, or a cleartext public address.
+export function deviceOrigin(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw || raw.length > 512) return '';
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password || u.search || u.hash || u.pathname !== '/' ||
+        /^(localhost|127\..*|\[::1\]|0\.0\.0\.0)$/i.test(u.hostname)) return '';
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLanUrl(raw))) return '';
+    return u.origin;
+  } catch {
+    return '';
+  }
+}
+
+export function deviceConfig(cfg: Partial<ServerConfig>, addresses: unknown[]): ServerConfig {
+  if (!cfg.deviceId || !/^[a-f0-9]{64}$/.test(cfg.deviceId) || !cfg.token || addresses.length > 20) {
+    throw new Error('Invalid device pairing');
+  }
+  const urls = [...new Set(addresses.map(deviceOrigin).filter(Boolean))];
+  const localUrls = urls.filter(isLanUrl);
+  const priority = (url: string) => isTailnet(url) ? 0 : quickTunnel.test(url) ? 2 : 1;
+  const remoteUrls = urls.filter(url => !isLanUrl(url)).sort((a, b) => priority(a) - priority(b));
+  return {
+    deviceId: cfg.deviceId, token: cfg.token, allowPublic: cfg.allowPublic === true,
+    url: localUrls[0] || remoteUrls[0] || '',
+    localUrl: localUrls[0], localUrls, remoteUrl: remoteUrls[0], remoteUrls,
+  };
+}
+
+function parsePairing(data: string) {
+  if (!data.startsWith('km2:')) return JSON.parse(data);
+  const match = /^km2:([A-Za-z0-9_-]{75}):(.+)$/.exec(data);
+  if (!match) throw new Error('Invalid compact QR');
+  const bytes = toByteArray(match[1].replace(/-/g, '+').replace(/_/g, '/') + '=');
+  return { v: 2, device_id: bytesToHex(bytes.slice(0, 32)), token: bytesToHex(bytes.slice(32)), url: match[2] };
+}
+
 export function applyPairingQr(data: string, profiles: ServerProfile[], draft: ServerDraft) {
-  const qr = JSON.parse(data);
+  const qr = parsePairing(data);
+  if (qr.v === 2 || qr.device_id !== undefined) {
+    const deviceId = trimmed(qr.device_id);
+    const token = trimmed(qr.token);
+    const primary = deviceOrigin(qr.url);
+    if (qr.v !== 2 || !primary || !token || !/^[0-9a-f]{64}$/.test(deviceId) ||
+        (qr.endpoints !== undefined && !Array.isArray(qr.endpoints))) throw new Error('Invalid pairing QR');
+    const matches = profiles.filter(p => p.deviceId === deviceId);
+    // A legacy installation can migrate even if its old addresses are offline.
+    const legacy = profiles.filter(p => !p.deviceId && p.token === token);
+    const prior = matches.find(p => p.id === draft.id) ?? matches[0] ?? (legacy.length === 1 ? legacy[0] : undefined);
+    const base = prior && prior.id === draft.id ? draft : prior;
+    const allowPublic = base?.allowPublic ?? (!isLanUrl(primary) && !isTailnet(primary));
+    const config = deviceConfig({ deviceId, token, allowPublic }, [primary, qr.local_url, ...(qr.endpoints ?? [])]);
+    return {
+      id: prior?.id ?? null,
+      name: base?.name || (!draft.id && draft.name) || trimmed(qr.name),
+      token, deviceId, allowPublic,
+      localUrls: config.localUrls!, remoteUrls: config.remoteUrls!, remoteUrl: config.remoteUrl ?? '',
+      merged: Boolean(prior),
+    };
+  }
+  // Legacy QR codes cannot downgrade a pinned identity or redirect its token.
+  if (draft.deviceId || qr.v !== undefined) throw new Error('Invalid pairing QR');
+  profiles = profiles.filter(p => !p.deviceId);
   const url = normalizeUrl(qr.url);
   const remoteUrl = isLanUrl(url) ? '' : url;
   const scanned = uniqueLocalUrls(remoteUrl ? [qr.local_url] : [qr.local_url, url]);
@@ -107,6 +187,16 @@ export function applyPairingQr(data: string, profiles: ServerProfile[], draft: S
     return !saved.remoteUrl && token && profile.token === token &&
       scanned.some((local) => saved.localUrls.includes(local));
   });
+  // Quick Tunnel hostnames change on restart. Only reuse an unambiguous
+  // remote-only profile when the QR proves it has the same bridge token.
+  if (!matches.length && !draft.id && token && !scanned.length && quickTunnel.test(remoteUrl)) {
+    const prior = profiles.filter((profile) => {
+      if (profile.token !== token) return false;
+      const saved = getServerUrls(profile);
+      return !saved.localUrls.length && quickTunnel.test(saved.remoteUrl);
+    });
+    if (prior.length === 1) matches.push(prior[0]);
+  }
   const matching = matches.find((profile) => profile.id === draft.id)
     ?? matches.find((profile) => profile.token === token)
     ?? matches[0];
@@ -116,7 +206,10 @@ export function applyPairingQr(data: string, profiles: ServerProfile[], draft: S
       (draft.id && token && token === draft.token.trim());
   const base = sameDraft ? draft : matching;
   const previous = base ? getServerUrls(base) : null;
-  const localUrls = previous?.localUrls ?? [];
+  // Stale LAN addresses would take priority over a new remote-only bridge.
+  const remoteOnly = previous?.remoteUrl !== remoteUrl && !scanned.length &&
+    (quickTunnel.test(remoteUrl) || /^https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?$/i.test(remoteUrl));
+  const localUrls = remoteOnly ? [] : previous?.localUrls ?? [];
   // A QR without a token must never redirect a saved credential to a new host.
   const addsAddress = scanned.some((local) => !localUrls.includes(local));
   return {

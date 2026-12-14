@@ -1,7 +1,9 @@
 #!/bin/sh
 # kitty-mobile desktop installer (POSIX sh)
 # Usage:
+#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
 #   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --lan
+#   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --tailscale
 #   curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --tunnel
 
 set -eu
@@ -48,7 +50,11 @@ usage() {
 Usage: install.sh [options]
 
 Quick start (choose one, foreground pairing requires a terminal):
+  --setup              Configure Kitty, install cloudflared and open the interactive picker
+                       LAN and temporary remote access need no account or domain
   --lan                Configure Kitty and start on all interfaces (trusted LAN, port 8787)
+  --tailscale          Configure Kitty and start private HTTPS pairing with Tailscale Serve
+                       Connect the computer and phone to the same tailnet first
   --tunnel             Also install cloudflared and start a public Quick Tunnel + LAN
                        Existing Cloudflare configs require manual review before startup
 
@@ -85,11 +91,11 @@ trap cleanup EXIT INT TERM
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --lan|--tunnel)
-      [ -z "$START_MODE" ] || die "Choose one quick start mode: --lan or --tunnel."
+    --setup|--lan|--tailscale|--tunnel)
+      [ -z "$START_MODE" ] || die "Choose one quick start mode: --setup, --lan, --tailscale or --tunnel."
       START_MODE="${1#--}"
       CONFIGURE_KITTY=1
-      if [ "$START_MODE" = tunnel ]; then
+      if [ "$START_MODE" = tunnel ] || [ "$START_MODE" = setup ]; then
         WITH_CLOUDFLARED=1
       fi
       shift
@@ -163,7 +169,14 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -n "$START_MODE" ] && [ "$INSTALL_SERVICE" -eq 1 ]; then
-  die "Use --lan or --tunnel for foreground pairing. Install --service separately after pairing."
+  die "Use a quick start mode for foreground pairing. Install --service separately after pairing."
+fi
+
+if [ "$START_MODE" = tailscale ]; then
+  WITH_CLOUDFLARED=0
+  if ! command -v tailscale >/dev/null 2>&1 && [ ! -x /Applications/Tailscale.app/Contents/MacOS/Tailscale ]; then
+    die "Install Tailscale on both devices (https://tailscale.com/download), connect to the same tailnet, then retry --tailscale."
+  fi
 fi
 
 if [ -n "$SOURCE_DIR" ]; then
@@ -614,8 +627,29 @@ install_cloudflared() {
 }
 
 pairing_steps() {
+  if [ "$START_MODE" = setup ]; then
+    export PATH="${INSTALL_DIR}:$PATH"
+    log "Run the connection picker in a private terminal. LAN and temporary remote access need no account."
+    printf '  "%s" -tui\n' "$TARGET_BIN"
+    if [ "$KITTY_READY" -eq 0 ]; then
+      log "Resolve the Kitty settings above and open a new Kitty process before pairing."
+    elif [ -t 1 ] && [ -t 2 ] && ( : </dev/tty ) 2>/dev/null; then
+      # curl | sh consumes stdin. Read keyboard events from the controlling terminal.
+      cleanup
+      exec "$TARGET_BIN" -tui </dev/tty
+    else
+      log "Output is redirected or no terminal is available. Run the command above to start pairing."
+    fi
+    return
+  fi
   set -- -addr 0.0.0.0:8787
-  if [ "$WITH_CLOUDFLARED" -eq 1 ] && [ "$START_MODE" != lan ]; then
+  if [ "$START_MODE" = tailscale ]; then
+    set -- -addr 127.0.0.1:8787 -tailscale
+    if [ -n "${KITTY_BRIDGE_TUNNEL:-}${KITTY_BRIDGE_TUNNEL_NAME:-}${KITTY_BRIDGE_PUBLIC_URL:-}" ]; then
+      set -- "$@" -tunnel=false -tunnel-name= -public-url=
+    fi
+    log "Keep Tailscale connected on both devices. Approve HTTPS if prompted. The Serve address is private to your tailnet."
+  elif [ "$WITH_CLOUDFLARED" -eq 1 ] && [ "$START_MODE" != lan ]; then
     export PATH="${INSTALL_DIR}:$PATH"
     set -- "$@" -tunnel
     if [ -f "$HOME/.cloudflared/config.yml" ] || [ -f "$HOME/.cloudflared/config.yaml" ]; then
@@ -632,13 +666,16 @@ pairing_steps() {
     # Also override inherited tunnel settings in the printed restart command.
     set -- "$@" -tunnel=false -tunnel-name= -public-url=
   fi
+  if [ "$START_MODE" != tailscale ] && [ -n "${KITTY_BRIDGE_TAILSCALE:-}" ]; then
+    set -- "$@" -tailscale=false
+  fi
 
   if [ "$KITTY_READY" -eq 0 ]; then
     log "Resolve the Kitty settings above and open a new Kitty process before pairing."
   elif [ -n "$START_MODE" ] && { [ ! -t 1 ] || [ ! -t 2 ]; }; then
     log "Output is redirected. Run the command below in a private terminal to display the pairing QR."
   fi
-  log "On a trusted network, start or restart the bridge with:"
+  log "Start or restart the bridge with:"
   printf '  "%s" %s\n' "$TARGET_BIN" "$*"
   log "In Kitty Mobile, open Settings > Add Server > Scan kitty-bridge Pairing QR, then tap Test & Add. Keep the QR private."
   if [ -n "$START_MODE" ] && [ "$KITTY_READY" -eq 1 ] && [ -t 1 ] && [ -t 2 ]; then
@@ -665,6 +702,16 @@ main() {
         build_from_source
       else
         die "Release download failed and 'go' is not installed for source fallback. Install Go or check https://github.com/${REPO}/releases."
+      fi
+    elif [ "$START_MODE" = tailscale ] || [ "$START_MODE" = setup ]; then
+      REQUIRED_FLAG="-tailscale"
+      if [ "$START_MODE" = setup ]; then REQUIRED_FLAG="-tui"; fi
+      if ! "$BUILT_BIN" -help 2>&1 | grep -q "^[[:space:]]*${REQUIRED_FLAG}\$"; then
+        if [ "$VERSION" != latest ] || ! command -v go >/dev/null 2>&1; then
+          die "This release lacks ${REQUIRED_FLAG}. Use --from-source with Go or a newer release."
+        fi
+        log "This release predates ${REQUIRED_FLAG}. Building the latest bridge from source with Go."
+        build_from_source
       fi
     fi
   fi

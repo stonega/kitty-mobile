@@ -207,3 +207,24 @@ func TestResolveTunnelConfig(t *testing.T) {
 		}
 	})
 }
+
+func TestTailscalePort(t *testing.T) {
+	if port, err := tailscalePort("127.0.0.1:9999", false, "", ""); err != nil || port != 9999 {
+		t.Fatalf("wrong port %d: %v", port, err)
+	}
+	for _, tc := range []struct {
+		addr            string
+		tunnel          bool
+		name, publicURL string
+	}{
+		{"0.0.0.0:8787", false, "", ""},
+		{"[::]:8787", false, "", ""},
+		{"127.0.0.1:8787", true, "", ""},
+		{"127.0.0.1:8787", false, "cloudflare", ""},
+		{"127.0.0.1:8787", false, "", "https://old.example.com"},
+	} {
+		if _, err := tailscalePort(tc.addr, tc.tunnel, tc.name, tc.publicURL); err == nil {
+			t.Errorf("accepted conflicting Tailscale settings: %+v", tc)
+		}
+	}
+}

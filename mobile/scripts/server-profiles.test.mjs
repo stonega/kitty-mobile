@@ -13,6 +13,54 @@ const tunnel = 'https://kitty.example.com';
 const profile = { id: 'laptop', name: 'Laptop', url: tunnel, localUrl: home, token: 'test' };
 const qr = (local_url, url = tunnel, token = 'test') => JSON.stringify({ url, local_url, token });
 
+test('rescan a new Quick Tunnel hostname only into a unique remote-only profile with the same token', () => {
+  const old = { ...profile, url: 'https://old.trycloudflare.com', localUrl: undefined };
+  const url = 'https://fresh-start.trycloudflare.com';
+  const scan = (profiles, token = 'test') => applyPairingQr(qr(undefined, url, token), profiles, serverDraft(null));
+  const updated = scan([old]);
+  assert.equal(updated.id, old.id);
+  assert.equal(updated.name, old.name);
+  assert.equal(updated.remoteUrl, url);
+  assert.deepEqual(updated.localUrls, []);
+  assert.equal(scan([old], '').id, null);
+  assert.equal(scan([old], 'another').id, null);
+  assert.equal(scan([old, { ...old, id: 'other' }]).id, null);
+  assert.equal(scan([{ ...old, localUrl: home }]).id, null);
+  assert.equal(scan([{ ...old, url: 'https://old.trycloudflare.com.example.com' }]).id, null);
+  const edited = applyPairingQr(qr(undefined, url), [profile], serverDraft(profile));
+  assert.deepEqual(edited.localUrls, []);
+});
+
+test('a Tailscale Serve QR pairs and reconnects over HTTPS without a LAN address', async (t) => {
+  const url = 'https://laptop.example.ts.net:8787';
+  const draft = applyPairingQr(qr(undefined, url), [], serverDraft(null));
+  const saved = { ...normalizeServerConfig(draft), id: 'tail', name: 'Laptop' };
+  assert.equal(saved.remoteUrl, url);
+  assert.deepEqual(saved.localUrls, []);
+  const scan = applyPairingQr(qr(undefined, url + '/', 'rotated'), [saved], serverDraft(null));
+  assert.equal(scan.id, saved.id);
+  assert.equal(scan.token, 'rotated');
+  const probes = [];
+  t.mock.method(globalThis, 'fetch', async (address) => {
+    probes.push(address);
+    return Response.json({ ok: true });
+  });
+  const resolved = await resolveBestEndpoint(saved);
+  assert.deepEqual(probes, [url + '/api/health']);
+  assert.equal(resolved.route, 'remote');
+  assert.equal(resolved.url, url);
+});
+
+test('switching a profile to Serve drops stale LAN probes and keeps the saved identity', () => {
+  const url = 'https://10.example.ts.net:8787';
+  const next = applyPairingQr(qr(undefined, url), [profile], serverDraft(profile));
+  assert.equal(next.id, profile.id);
+  assert.equal(next.name, profile.name);
+  assert.equal(next.remoteUrl, url);
+  assert.deepEqual(next.localUrls, []);
+  assert.deepEqual(serverDraft(profile).localUrls, [home]);
+});
+
 test('manual LAN entries are normalized, deduplicated and removable across saves', () => {
   const draft = serverDraft(profile);
   assert.deepEqual(draft.localUrls, [home]);

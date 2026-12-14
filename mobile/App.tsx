@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
+import { AppState, BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
 import { DevProvider } from './src/components/DevPreviews';
 import { cleanPreviewCopies } from './src/lib/preview/transfers';
 import { StatusBar } from 'expo-status-bar';
@@ -99,11 +99,11 @@ export default function App() {
       setActiveLatencyMs(null);
       return null;
     }
-    const res = await resolveBestEndpoint(profile);
+    const res = await resolveBestEndpoint(profile).catch(() => null);
     if (seq === resolveSeqRef.current) {
-      setResolvedUrl(res.url);
-      setActiveRoute(res.route);
-      setActiveLatencyMs(typeof res.latencyMs === 'number' ? res.latencyMs : null);
+      setResolvedUrl(res?.url ?? null);
+      setActiveRoute(res?.route ?? null);
+      setActiveLatencyMs(res?.latencyMs ?? null);
     }
     return res;
   }, []);
@@ -225,15 +225,52 @@ export default function App() {
   }, [profiles, activeProfileId]);
 
   const config = useMemo<ServerConfig | null>(() => {
-    if (!activeProfile) return null;
+    if (!activeProfile || (activeProfile.deviceId && !resolvedUrl)) return null;
     return {
       ...activeProfile,
       url: resolvedUrl || activeProfile.url,
     };
   }, [activeProfile, resolvedUrl]);
 
+  // Only update the active device from a verified snapshot. Never overwrite a
+  // draft being edited in Settings or discard addresses on a failed probe.
+  useEffect(() => {
+    if (!loaded || !activeProfile?.deviceId || route === 'settings') return;
+    let cancelled = false;
+    let busy = false;
+    const sync = async () => {
+      if (busy || cancelled || AppState.currentState !== 'active') return;
+      busy = true;
+      const seq = resolveSeqRef.current;
+      try {
+        const result = await resolveBestEndpoint(activeProfile);
+        if (cancelled || seq !== resolveSeqRef.current || !result.verified) return;
+        const snapshot = result.verified.config;
+        if (route !== 'terminal') {
+          handleRouteResolved(result.url, result.route, result.latencyMs);
+        }
+        if (JSON.stringify(snapshot.localUrls) === JSON.stringify(activeProfile.localUrls) &&
+            JSON.stringify(snapshot.remoteUrls) === JSON.stringify(activeProfile.remoteUrls)) return;
+        const next = profiles.map(p => p.id === activeProfile.id ? { ...p, ...snapshot } : p);
+        await saveServerProfiles(next, activeProfile.id);
+        if (!cancelled && seq === resolveSeqRef.current) setProfiles(next);
+      } catch {
+        // Offline. Retain the pinned key so a rescan can restore this profile.
+      } finally {
+        busy = false;
+      }
+    };
+    void sync();
+    const timer = setInterval(sync, 30000);
+    const sub = AppState.addEventListener('change', state => {
+      if (state === 'active') void sync();
+    });
+    return () => { cancelled = true; clearInterval(timer); sub.remove(); };
+  }, [activeProfile, loaded, profiles, route, handleRouteResolved]);
+
   const handleSaveProfiles = useCallback(
     async (nextProfiles: ServerProfile[], nextActiveId: string | null) => {
+      resolveSeqRef.current++;
       await saveServerProfiles(nextProfiles, nextActiveId);
       const resolvedActiveId =
         nextActiveId && nextProfiles.some((p) => p.id === nextActiveId)
@@ -243,9 +280,10 @@ export default function App() {
         nextProfiles.find((p) => p.id === resolvedActiveId) ?? nextProfiles[0] ?? null;
       for (const profile of profiles) {
         const next = nextProfiles.find((item) => item.id === profile.id);
-        if (!next || next.token !== profile.token || next.url !== profile.url ||
+        const sameDevice = profile.deviceId && next?.deviceId === profile.deviceId;
+        if (!next || next.token !== profile.token || (!sameDevice && (next.url !== profile.url ||
             next.remoteUrl !== profile.remoteUrl ||
-            JSON.stringify(next.localUrls) !== JSON.stringify(profile.localUrls)) {
+            JSON.stringify(next.localUrls) !== JSON.stringify(profile.localUrls)))) {
           promptDrafts.clearProfile(profile.id);
         }
       }
@@ -266,6 +304,7 @@ export default function App() {
     async (profileId: string) => {
       const target = profiles.find((p) => p.id === profileId);
       if (!target) return;
+      resolveSeqRef.current++;
       await saveServerProfiles(profiles, profileId);
       if (profileId !== activeProfileId) {
         setSelectedOsWindowKey(null);
