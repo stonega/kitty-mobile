@@ -7,10 +7,10 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/gorilla/websocket v1.5.3
-	github.com/mdp/qrterminal/v3 v3.2.1
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/sys v0.47.0
 	golang.org/x/term v0.13.0
+	rsc.io/qr v0.2.0
 )
 
 require (
@@ -28,5 +28,4 @@ require (
 	github.com/rivo/uniseg v0.4.7 // indirect
 	github.com/xo/terminfo v1.0.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
-	rsc.io/qr v0.2.0 // indirect
 )

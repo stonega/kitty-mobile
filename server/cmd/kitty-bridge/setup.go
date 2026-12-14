@@ -200,6 +200,8 @@ func (m *uiModel) setupKey(key string) {
 			return
 		}
 		m.setup = setupPlan{}
+		m.setupRemote = true
+		m.mode = quickTunnel
 		m.page = picker
 		m.check()
 	}
@@ -239,7 +241,7 @@ func (m *uiModel) setupPanel() (string, string) {
 		if m.sockets == 0 || p.applied {
 			lines = append(lines, t("Open a new Kitty process for the sessions you want to share.", "请新开一个 Kitty 进程，用它运行要共享的会话。"))
 		}
-		lines = append(lines, t("Choose a connection next, then scan the QR in Kitty Mobile.", "下一步选择连接方式，再用 Kitty Mobile 扫码。"))
+		lines = append(lines, t("Choose remote access or skip it to pair on the same Wi-Fi.", "下一步选择远程连接，或跳过远程连接，仅在同一 Wi-Fi 下配对。"))
 		help = t("Enter Continue   R Recheck   Esc Cancel", "Enter 继续   R 重新检查   Esc 取消")
 	}
 	return strings.Join(lines, "\n"), help

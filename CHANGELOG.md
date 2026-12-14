@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Setup offers three optional remote connections or same-Wi-Fi pairing. It shows a kitty-branded QR automatically once the bridge is ready.
+
+## [0.14.0] - 2026-12-14
+
 ### Added
 
 - Run `kitty-bridge setup` to review Kitty settings, apply missing lines with a backup and pair a phone. Use `setup --dry-run` for a read-only check.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -18,7 +17,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/mdp/qrterminal/v3"
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/preview"
 	"github.com/stonega/kitty-mobile/server/internal/service"
@@ -202,13 +200,13 @@ func main() {
 			return
 		}
 		pair := info.pair
-		payload, _ := json.Marshal(pair)
 		if pair.LocalURL != "" && pair.LocalURL != pair.URL {
 			fmt.Printf("\nScan this QR code in Kitty Mobile app (%s | LAN: %s):\n\n", pair.URL, pair.LocalURL)
 		} else {
 			fmt.Printf("\nScan this QR code in Kitty Mobile app (%s):\n\n", pair.URL)
 		}
-		qrterminal.GenerateHalfBlock(string(payload), qrterminal.L, os.Stdout)
+		w, h, _ := term.GetSize(int(os.Stdout.Fd()))
+		fmt.Println(pairingQR(pair, w, h))
 		fmt.Println("This QR code contains your access token. Keep it private.")
 	})
 	if err != nil && ctx.Err() == nil {

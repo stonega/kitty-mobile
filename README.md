@@ -19,20 +19,21 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 The [installer](scripts/install.sh) installs `kitty-bridge` and `cloudflared`, then runs `kitty-bridge setup` in your current terminal.
 
 1. Review the proposed changes to `kitty.conf`. Press **Y** to back up an existing file and add the missing settings, **S** to skip or **R** to check again. If you changed the settings, open a new Kitty process for the sessions you want to share.
-2. When Kitty is ready, press **Enter** to choose a connection. No bridge starts until you choose.
+2. When Kitty is ready, press **Enter**. Choose **one optional remote connection** with **1–3** and press **Enter**, or press **S** for same-Wi-Fi access only. Confirm a new public tunnel with **Y**.
+3. Keep the terminal open. The pairing QR with `=^.^=` in the middle appears automatically when the connection is ready, including when setup can reuse a running bridge. [Scan it with your phone](#pair-your-phone).
 
 Already installed? Run `~/.local/bin/kitty-bridge setup --dry-run` to check settings, `~/.local/bin/kitty-bridge setup` to repeat setup or just `~/.local/bin/kitty-bridge` to open the picker.
 
-| Choose with ↑↓ or 1–4, then Enter | When to use it |
-| --- | --- |
-| **1 · Same Wi-Fi** | Direct HTTP on a trusted network. The bridge listens on all interfaces. Keep the port closed on your router. |
-| **2 · Cloudflare · Quick Tunnel** | A temporary [Cloudflare Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) over public HTTPS. No account, domain or phone VPN. Press **Y** to publish. Scan again if the address changes and no other route works. |
-| **3 · Cloudflare · Named Tunnel** | A [fixed hostname](#cloudflare-tunnel) on your own domain. Check the detected HTTPS address and press **Y** to start your configured tunnel. |
-| **4 · Tailscale** | Private HTTPS for [existing Tailscale users](#tailscale). Connect both devices to the same tailnet first. |
+| Connection | `setup` | Regular picker | When to use it |
+| --- | --- | --- | --- |
+| Cloudflare · Quick Tunnel | **1** | **2** | Temporary [public HTTPS](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) without an account, domain or phone VPN. Scan again if the address changes and no other route works. |
+| Cloudflare · Named Tunnel | **2** | **3** | A [fixed hostname](#cloudflare-tunnel) on your own domain. Check the detected address before starting your configured tunnel. |
+| Tailscale | **3** | **4** | Private HTTPS for [existing Tailscale users](#tailscale). Connect both devices to the same tailnet first. |
+| Same Wi-Fi | **S** (skip remote) | **1** | Direct HTTP on a trusted network. The bridge listens on all interfaces. Keep the port closed on your router. |
 
 Press **L** for English or Chinese, **P** to change ports in the picker and **R** to recheck prerequisites. During pairing, **P** hides or reveals the QR. It hides automatically after the first authenticated request. **M** stops sharing after confirmation and returns to the picker. **Q** quits. Keep the terminal open while connected.
 
-For a local client or a proxy you manage, press **A** for **Advanced settings → This computer only**. Press **Enter** to listen on loopback without a phone QR, or **Esc** to go back.
+For a local client or a proxy you manage, press **A** in the regular picker for **Advanced settings → This computer only**. Press **Enter** to listen on loopback without a phone QR, or **Esc** to go back.
 
 For a direct start without the picker see [installer and CLI flags](docs/reference.md#installer). Use `--lan` to install without downloading cloudflared.
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,6 +88,75 @@ func TestSetupNewAndExistingConfig(t *testing.T) {
 			strings.Count(string(got), "listen_on unix:/tmp/kitty\n") != 1 || strings.Count(string(got), "# Added") != 1 {
 			t.Fatalf("config after rerun: %q, %v", got, err)
 		}
+	}
+}
+
+func TestSetupRemoteChoices(t *testing.T) {
+	m := setupModel(t, filepath.Join(t.TempDir(), "kitty.conf"))
+	press(m, 's') // Skip editing Kitty, without opening a listener.
+	view := m.View().Content
+	for _, label := range []string{"1  Cloudflare · Quick", "2  Cloudflare · Named", "3  Tailscale", "S  Skip remote"} {
+		if !strings.Contains(view, label) {
+			t.Fatalf("missing %q in %s", label, view)
+		}
+	}
+	if m.session != nil || !m.setupRemote || strings.Contains(view, "Advanced settings") {
+		t.Fatal("setup should ask for one optional remote route")
+	}
+	press(m, tea.KeyUp)
+	if m.mode != lan {
+		t.Fatal("skip must be keyboard-selectable")
+	}
+	for i, want := range []connection{quickTunnel, namedTunnel, tailnet} {
+		press(m, '1'+rune(i))
+		if m.mode != want || m.session != nil {
+			t.Fatalf("wrong setup selection %d", i+1)
+		}
+	}
+	press(m, '2')
+	press(m, tea.KeyEnter)
+	if m.page != failed || m.session != nil {
+		t.Fatal("missing named configuration must not start another connection")
+	}
+	press(m, tea.KeyEsc)
+	press(m, '1')
+	press(m, tea.KeyEnter)
+	press(m, tea.KeyEnter)
+	if m.page != confirmPublic || m.session != nil || !m.setupRemote {
+		t.Fatal("a public tunnel still requires confirmation")
+	}
+	press(m, tea.KeyEsc)
+	press(m, tea.KeyEsc)
+	if m.page != setupPage || m.session != nil {
+		t.Fatal("expected to return to Kitty settings")
+	}
+}
+
+func TestSetupSkipRemoteAndPairRunningBridge(t *testing.T) {
+	m := setupModel(t, filepath.Join(t.TempDir(), "kitty.conf"))
+	press(m, 'y')
+	press(m, tea.KeyEnter)
+	m.port = "0"
+	advance(t, m, press(m, 's'))
+	if m.page != online || m.mode != lan || m.setupRemote || m.hidden || m.options().quick || m.options().tailscale {
+		t.Fatal("skipping remote access must start only Wi-Fi pairing")
+	}
+	if m.info.pair.URL != "" && !strings.Contains(m.qr, "=^.^=") {
+		t.Fatal("missing kitty QR")
+	}
+	_, port, err := net.SplitHostPort(m.info.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := &uiModel{base: m.base, page: setupPage, port: port, width: 80, height: 24}
+	other.Init()
+	press(other, tea.KeyEnter)
+	press(other, 's')
+	if other.page != pairExisting || other.hidden || other.session != nil || other.setupRemote {
+		t.Fatal("expected the existing listener's pairing view without pressing P")
+	}
+	if other.info.pair.URL != "" && !strings.Contains(other.View().Content, "=^.^=") {
+		t.Fatal("existing bridge QR should be visible")
 	}
 }
 

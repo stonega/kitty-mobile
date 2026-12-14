@@ -66,8 +66,15 @@ func spread(left, right string, w int) string {
 
 func (m *uiModel) pickerView(w int) string {
 	rows := []string{}
-	for c := connection(0); c < phoneModes; c++ {
-		name := fmt.Sprintf(" %d  %s ", c+1, m.title(c))
+	if m.setupRemote {
+		rows = append(rows, strong.Render(m.t("Choose one remote connection (optional)", "选择一种远程连接方式（可选）")))
+	}
+	for i, c := range m.pickerChoices() {
+		key, title := fmt.Sprint(i+1), m.title(c)
+		if m.setupRemote && c == lan {
+			key, title = "S", m.t("Skip remote · Same Wi-Fi only", "跳过远程连接 · 仅同一 Wi-Fi")
+		}
+		name := fmt.Sprintf(" %s  %s ", key, title)
 		line := "   " + strong.Render(name)
 		if c == m.mode {
 			line = accent.Render(" › ") + badge.Render(name)
@@ -98,7 +105,11 @@ func (m *uiModel) pickerView(w int) string {
 		}
 		rows = append(rows, spread(line, label, w))
 	}
-	rows = append(rows, "    "+accent.Render("A")+"  "+strong.Render(m.t("Advanced settings", "高级设置")))
+	if m.setupRemote {
+		rows = append(rows, dim.Render(m.t("S starts HTTP on all interfaces. Use trusted Wi-Fi only.", "按 S 会在所有网络接口开启 HTTP，仅限可信 Wi-Fi。")))
+	} else {
+		rows = append(rows, "    "+accent.Render("A")+"  "+strong.Render(m.t("Advanced settings", "高级设置")))
+	}
 	rows = append(rows, "", m.description(m.mode))
 	if m.height >= 14 && w >= 55 {
 		hint := m.t("No Kitty sockets yet. Open a new Kitty process.", "尚未发现 Kitty 套接字，请打开新的 Kitty 进程。")
@@ -133,6 +144,9 @@ func (m *uiModel) panel(w int) (string, string) {
 	case setupPage:
 		return m.setupPanel()
 	case picker:
+		if m.setupRemote {
+			return m.pickerView(w), t("↑↓ / 1–3 Select   Enter Start   S Wi-Fi   P Port   R Check   Esc Back", "↑↓ / 1–3 选择   Enter 启动   S 局域网   P 端口   R 检查   Esc 返回")
+		}
 		if w < 60 {
 			return m.pickerView(w), t("↑↓  Enter   P Port   Q Quit", "↑↓  Enter   P 端口   Q 退出")
 		}
@@ -213,7 +227,7 @@ func (m *uiModel) panel(w int) (string, string) {
 		case m.mode == namedTunnel && m.named.Name == "":
 			hint = t("No matching named tunnel. In ~/.cloudflared/config.yml, set tunnel and map a hostname to ", "未找到匹配的命名隧道。请在 ~/.cloudflared/config.yml 中设置 tunnel，并将域名指向 ") +
 				"http://127.0.0.1:" + m.port + "\n\n" +
-				t("Press Esc then P for a different port, or choose 2 for a temporary URL without an account.", "按 Esc 返回，按 P 修改端口，或选 2 免注册使用临时地址。") +
+				t("Press Esc then P for a different port, or choose Quick Tunnel for a temporary URL.", "按 Esc 返回，按 P 修改端口，或选择临时隧道获取免注册的临时地址。") +
 				"\nhttps://github.com/stonega/kitty-mobile#cloudflare-tunnel"
 		case m.mode == lan && m.loopbackRunning && strings.Contains(m.failure, "address already in use"):
 			hint = t("kitty-bridge is running on port "+m.port+" for local access only. Press Esc then P to choose a separate Wi-Fi port.", "kitty-bridge 正在使用端口 "+m.port+"，仅监听本机。按 Esc 返回，按 P 为局域网连接另选端口。")
@@ -226,7 +240,7 @@ func (m *uiModel) panel(w int) (string, string) {
 		case m.mode == quickTunnel && !m.hasCF:
 			hint = t("Install cloudflared, then retry. No Cloudflare account is needed.", "先安装 cloudflared，再重试。无需注册 Cloudflare 账号。") + "\nhttps://github.com/cloudflare/cloudflared/releases"
 		case m.mode == tailnet:
-			hint = t("Both devices need the same tailnet. For remote access without an account, go back and choose 2.", "两端需要接入同一 Tailscale 私网。想免注册跨网访问，请返回选择 2。")
+			hint = t("Both devices need the same tailnet. For remote access without an account, go back and choose Quick Tunnel.", "两端需要接入同一 Tailscale 私网。想免注册跨网访问，请返回选择临时隧道。")
 		}
 		return warn.Render(t("Could not connect", "连接失败")) + "   " + m.title(m.mode) + "\n\n" + hint + "\n\n" + dim.Render(m.failure), help
 	}

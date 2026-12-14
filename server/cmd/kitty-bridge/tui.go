@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"io"
 	"log"
@@ -15,7 +14,6 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/mdp/qrterminal/v3"
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
@@ -111,6 +109,7 @@ type uiModel struct {
 	page                     screen
 	maintenance              maintenanceOptions
 	setup                    setupPlan
+	setupRemote              bool
 	mode                     connection
 	previousMode             connection
 	hasCF, hasTS             bool
@@ -242,6 +241,13 @@ func (m *uiModel) activeRoute(mode connection, token string) (url, lock string) 
 	return "", ""
 }
 
+func (m *uiModel) pickerChoices() [phoneModes]connection {
+	if m.setupRemote {
+		return [phoneModes]connection{quickTunnel, namedTunnel, tailnet, lan}
+	}
+	return [phoneModes]connection{lan, quickTunnel, namedTunnel, tailnet}
+}
+
 func (m *uiModel) choose() tea.Cmd {
 	m.legacyQR = false
 	if m.mode == namedTunnel {
@@ -252,7 +258,9 @@ func (m *uiModel) choose() tea.Cmd {
 		if url, lock := m.activeRoute(m.mode, token); lock != "" {
 			m.page = pairExisting
 			m.pairLock = lock
-			m.hidden = true
+			// Setup ends with a visible QR even when reusing a running bridge.
+			m.hidden = !m.setupRemote
+			m.setupRemote = false
 			m.info = bridgeInfo{pair: pairingPayload{URL: url, Token: token}, started: time.Now()}
 			m.info.device, _ = openDevice(token)
 			m.updateQR()
@@ -342,6 +350,7 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tick()
 	case bridgeInfo:
 		if m.page == starting {
+			m.setupRemote = false
 			m.page = online
 			m.info = msg
 			m.now = msg.started
@@ -382,8 +391,18 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			case "down", "j", "tab":
 				m.mode = (m.mode + 1) % phoneModes
 			case "1", "2", "3", "4":
-				m.mode = connection(key[0] - '1')
+				if key != "4" || !m.setupRemote {
+					m.mode = m.pickerChoices()[key[0]-'1']
+				}
+			case "s":
+				if m.setupRemote {
+					m.mode = lan
+					return m, m.choose()
+				}
 			case "a":
+				if m.setupRemote {
+					break
+				}
 				m.previousMode = m.mode
 				m.mode = localOnly
 				m.page = advanced
@@ -395,6 +414,12 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				return m, m.choose()
 			case "esc":
+				if m.setupRemote {
+					m.setupRemote = false
+					m.page = setupPage
+					m.setup = inspectSetup(m.base.SocketGlob)
+					break
+				}
 				return m.quit()
 			}
 		case advanced:
@@ -529,22 +554,5 @@ func (m *uiModel) updateQR() {
 	if m.legacyQR {
 		pair = pairingPayload{URL: pair.URL, LocalURL: pair.LocalURL, Token: pair.Token}
 	}
-	if pair.LocalURL == pair.URL {
-		pair.LocalURL = ""
-	}
-	data, _ := json.Marshal(pair)
-	m.qr = renderQR(string(data))
-	if strings.Count(m.qr, "\n")+1 > m.height || len([]rune(strings.SplitN(m.qr, "\n", 2)[0])) > min(m.width, 96) {
-		if compact := compactPairing(pair); compact != "" {
-			m.qr = renderQR(compact)
-		}
-	}
-}
-
-func renderQR(data string) string {
-	var buf strings.Builder
-	qrterminal.GenerateWithConfig(data, qrterminal.Config{
-		Level: qrterminal.L, Writer: &buf, HalfBlocks: true, QuietZone: 2,
-	})
-	return strings.TrimSuffix(buf.String(), "\n")
+	m.qr = pairingQR(pair, min(m.width, 96), m.height)
 }
