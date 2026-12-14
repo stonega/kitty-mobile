@@ -15,6 +15,7 @@ const SHORTCUTS: ShortcutItem[] = [
   { label: 'Enter', keySpec: 'enter', accent: 'primary' },
   { label: 'Esc', keySpec: 'escape' },
   { label: 'Tab', keySpec: 'tab' },
+  { label: 'Ctrl+U', keySpec: 'ctrl+u' },
   { label: '↑', keySpec: 'up' },
   { label: '↓', keySpec: 'down' },
   { label: 'Alt+↑', keySpec: 'alt+up' },
