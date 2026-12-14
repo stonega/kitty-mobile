@@ -65,12 +65,44 @@ func TestExpoRuntimeAndWebValidation(t *testing.T) {
 	}
 }
 
+func TestWebRootRedirects(t *testing.T) {
+	for _, tc := range []struct {
+		location string
+		want     bool
+	}{
+		{"/trade/perp", true},
+		{"/en/login?next=%2F", true},
+		{"//example.org/login", false},
+		{"https://example.org/login", false},
+		{"/\\example.org/login", false},
+		{"", false},
+	} {
+		t.Run(tc.location, func(t *testing.T) {
+			var hit atomic.Int32
+			_, l := fixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/" {
+					hit.Add(1)
+				}
+				w.Header().Set("Location", tc.location)
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusFound)
+			})
+			l.name = "nuxt"
+			s, ok := probe(t.Context(), l, "/")
+			if ok != tc.want || s.Path != "/" || hit.Load() != 0 {
+				t.Fatalf("location %q, detected %t, path %q, extra requests %d", tc.location, ok, s.Path, hit.Load())
+			}
+		})
+	}
+}
+
 func TestNoRedirectsAndNoUnrelatedRequests(t *testing.T) {
 	var hit atomic.Int32
 	_, l := fixture(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/private" {
 			hit.Add(1)
 		}
+		w.Header().Set("Content-Type", "application/json")
 		http.Redirect(w, r, "/private", 302)
 	})
 	if _, ok := probe(t.Context(), l, "/"); ok || hit.Load() != 0 {

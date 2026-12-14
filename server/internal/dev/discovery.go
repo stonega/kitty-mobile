@@ -219,13 +219,29 @@ func probe(ctx context.Context, l listener, path string) (Service, bool) {
 	}
 	// Terminal output is only a navigation hint after the user taps. Do
 	// not issue requests to paths read from logs during automatic discovery.
+	// Give a cold server-rendered page more time than the Expo metadata.
+	client.Timeout = 3 * time.Second
 	res, err := get("/")
 	if err != nil {
 		return s, false
 	}
 	defer res.Body.Close()
 	ct, _, _ := mime.ParseMediaType(res.Header.Get("Content-Type"))
-	return s, res.StatusCode >= 200 && res.StatusCode < 300 && (ct == "text/html" || ct == "application/xhtml+xml")
+	if ct != "text/html" && ct != "application/xhtml+xml" {
+		return s, false
+	}
+	switch res.StatusCode {
+	case http.StatusMovedPermanently, http.StatusFound, http.StatusSeeOther,
+		http.StatusTemporaryRedirect, http.StatusPermanentRedirect:
+		// Some sites redirect / to their landing page. Only recognize a
+		// root-relative redirect. Leave navigation to the user's WebView.
+		location := res.Header.Get("Location")
+		u, err := url.Parse(location)
+		return s, err == nil && strings.HasPrefix(location, "/") &&
+			!strings.HasPrefix(location, "//") && !strings.Contains(u.Path, "\\")
+	default:
+		return s, res.StatusCode >= 200 && res.StatusCode < 300
+	}
 }
 
 // Only use explicit Expo CLI runtime metadata. Never launch arbitrary URL
