@@ -23,16 +23,17 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "0.13.0"
+var version = "0.15.0"
 
 type pairingPayload struct {
-	Version   int      `json:"v,omitempty"`
-	DeviceID  string   `json:"device_id,omitempty"`
-	Name      string   `json:"name,omitempty"`
-	Endpoints []string `json:"endpoints,omitempty"`
-	URL       string   `json:"url"`
-	LocalURL  string   `json:"local_url,omitempty"`
-	Token     string   `json:"token"`
+	Version         int      `json:"v,omitempty"`
+	DeviceID        string   `json:"device_id,omitempty"`
+	Name            string   `json:"name,omitempty"`
+	Endpoints       []string `json:"endpoints,omitempty"`
+	CloudflareNamed []string `json:"cloudflare_named,omitempty"`
+	URL             string   `json:"url"`
+	LocalURL        string   `json:"local_url,omitempty"`
+	Token           string   `json:"token"`
 }
 
 func main() {
@@ -63,16 +64,36 @@ func main() {
 	doRotateToken := flag.Bool("rotate-token", false, "Generate and persist a new auth token, print it, and exit")
 	installService := flag.Bool("install-service", false, "Install and enable kitty-bridge as a user autostart service (systemd/launchd) and exit")
 	serviceStatus := flag.Bool("service-status", false, "Show kitty-bridge user autostart service status and exit")
-	maintenance, parseErr := parseMaintenance(flag.CommandLine, os.Args[1:])
+	args := os.Args[1:]
+	worker := len(args) == 1 && args[0] == setupWorker
+	if worker {
+		args = nil
+	}
+	maintenance, parseErr := parseMaintenance(flag.CommandLine, args)
 	if parseErr != nil {
 		log.Fatal(parseErr)
 	}
-	setup := maintenance.action == setupCommand
-	if setup && maintenance.dryRun {
+	command := maintenance.action
+	if command == setupCommand && maintenance.dryRun {
 		fmt.Println(setupReport(preview.UsesChinese(), *socketGlob))
 		return
 	}
-	if !setup && maintenance.action != "" {
+	switch command {
+	case qrcodeCommand:
+		if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("TERM") == "dumb" {
+			log.Fatal("run kitty-bridge qrcode in a private terminal")
+		}
+		if err := printRunningQR(os.Stdout, existingToken(*token), preview.UsesChinese()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	case startCommand, restartCommand, stopCommand:
+		if err := controlBridge(command, existingToken(*token), os.Stdout, preview.UsesChinese()); err != nil {
+			log.Fatal(err)
+		}
+		return
+	case "", setupCommand:
+	default:
 		if err := maintenance.run(preview.UsesChinese()); err != nil {
 			log.Fatal(err)
 		}
@@ -127,6 +148,9 @@ func main() {
 	}
 
 	if *doRotateToken {
+		if err := stopSetupBridges(existingToken("")); err != nil {
+			log.Fatal(err)
+		}
 		newToken, err := rotateToken()
 		if err != nil {
 			log.Fatalf("failed to rotate auth token: %v", err)
@@ -171,14 +195,27 @@ func main() {
 	if cfg.quick && !addrExplicit {
 		cfg.addr = "127.0.0.1:0"
 	}
+	if worker {
+		runSetupWorker(ctx, cfg.api)
+		return
+	}
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) &&
 		term.IsTerminal(int(os.Stderr.Fd())) && os.Getenv("TERM") != "dumb"
 	configured := networkExplicit || addrExplicit || cfg.tailscale || cfg.cloudflare || cfg.quick || cfg.tunnelName != "" || cfg.publicURL != ""
-	if setup && !interactive {
-		log.Fatal("run kitty-bridge setup in an interactive terminal, or use setup --dry-run")
+	if command == setupCommand {
+		if !interactive {
+			log.Fatal("run kitty-bridge setup in an interactive terminal, or use setup --dry-run")
+		}
+		// Normal terminal input keeps each answer in scrollback and lets
+		// the shell handle Ctrl+C while a prompt is waiting for a line.
+		stopSignals()
+		if err := runSetup(cfg.api, os.Stdin, os.Stdout, preview.UsesChinese()); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
-	if setup || (interactive && *showQR && !configured) {
-		model, err := runTUI(ctx, cfg.api, displayVersion, setup)
+	if interactive && *showQR && !configured {
+		model, err := runTUI(ctx, cfg.api, displayVersion)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -205,9 +242,9 @@ func main() {
 		} else {
 			fmt.Printf("\nScan this QR code in Kitty Mobile app (%s):\n\n", pair.URL)
 		}
-		w, h, _ := term.GetSize(int(os.Stdout.Fd()))
-		fmt.Println(pairingQR(pair, w, h))
-		fmt.Println("This QR code contains your access token. Keep it private.")
+		if err := printPairing(os.Stdout, pair, "This QR code contains your access token. Keep it private."); err != nil {
+			log.Print(err)
+		}
 	})
 	if err != nil && ctx.Err() == nil {
 		log.Fatal(err)
@@ -427,13 +464,50 @@ func guessLocalURLWithIP(addr string, outboundIPFn func() string) string {
 }
 
 func getOutboundIP() string {
-	conn, err := net.Dial("udp", "1.1.1.1:80")
-	if err != nil {
-		return ""
+	var routed net.IP
+	if conn, err := net.Dial("udp4", "1.1.1.1:80"); err == nil {
+		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+			routed = addr.IP
+		}
+		conn.Close()
 	}
-	defer conn.Close()
-	if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
-		return addr.IP.String()
+
+	// Wi-Fi can already have an address while the default route is missing
+	// or points at a VPN. Re-read active LAN interfaces for every snapshot.
+	interfaces, _ := net.Interfaces()
+	return selectLANIP(routed, interfaces, (*net.Interface).Addrs)
+}
+
+func selectLANIP(routed net.IP, interfaces []net.Interface, addrs func(*net.Interface) ([]net.Addr, error)) string {
+	var first net.IP
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&(net.FlagLoopback|net.FlagPointToPoint) != 0 {
+			continue
+		}
+		// Wi-Fi and Ethernet on Linux and macOS. Avoid advertising container
+		// bridges and tunnel interfaces as the phone's local network.
+		if !strings.HasPrefix(iface.Name, "wl") && !strings.HasPrefix(iface.Name, "en") && !strings.HasPrefix(iface.Name, "eth") {
+			continue
+		}
+		addresses, _ := addrs(&iface)
+		for _, addr := range addresses {
+			network, ok := addr.(*net.IPNet)
+			if !ok || network.IP.To4() == nil || !network.IP.IsPrivate() {
+				continue
+			}
+			if network.IP.Equal(routed) {
+				return routed.String()
+			}
+			if first == nil {
+				first = network.IP
+			}
+		}
+	}
+	if first != nil {
+		return first.String()
+	}
+	if routed.IsPrivate() {
+		return routed.String()
 	}
 	return ""
 }

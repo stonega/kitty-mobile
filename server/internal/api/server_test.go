@@ -1655,8 +1655,10 @@ func TestWebSocketStreamingAndCommands(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
+	// This fake rejects custom kittens. The app must still receive the
+	// complete text stream and be able to send commands with graphics enabled.
 	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + fmt.Sprintf(
-		"/ws/window?socket=%s&id=7&token=%s",
+		"/ws/window?socket=%s&id=7&token=%s&graphics=1",
 		url.QueryEscape(fk.socketPath),
 		url.QueryEscape(tok),
 	)

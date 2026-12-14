@@ -1,6 +1,8 @@
 package service
 
 import (
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +12,65 @@ import (
 type recordedCmd struct {
 	Name string
 	Args []string
+}
+
+func TestInspectAndControl(t *testing.T) {
+	for _, platform := range []string{"linux", "darwin"} {
+		t.Run(platform, func(t *testing.T) {
+			home := t.TempDir()
+			cfg := Config{HomeDir: home, OS: platform}
+			var last string
+			active := false
+			cfg.Run = func(name string, args ...string) (string, error) {
+				last = name + " " + strings.Join(args, " ")
+				if !active && (strings.Contains(last, "is-active") || strings.Contains(last, LaunchdLabel) && args[0] == "print") {
+					return "inactive", errors.New("absent")
+				}
+				return "active", nil
+			}
+			if Inspect(cfg) != NotInstalled || Control(cfg, "start") == nil || last != "" {
+				t.Fatal("an absent service must never be started")
+			}
+			path := SystemdUnitPath(filepath.Join(home, ".config"))
+			state := Running
+			want := map[string]string{
+				"start":   "systemctl --user start " + SystemdUnitName,
+				"stop":    "systemctl --user stop " + SystemdUnitName,
+				"restart": "systemctl --user try-restart " + SystemdUnitName,
+			}
+			if platform == "darwin" {
+				path = LaunchdPlistPath(home)
+				domain := fmt.Sprintf("gui/%d", os.Getuid())
+				state = Loaded
+				want = map[string]string{
+					"start":   "launchctl bootstrap " + domain + " " + path,
+					"stop":    "launchctl bootout " + domain + "/" + LaunchdLabel,
+					"restart": "launchctl kickstart -k " + domain + "/" + LaunchdLabel,
+				}
+			}
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("test"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if Inspect(cfg) != Stopped {
+				t.Fatal("expected inactive service")
+			}
+			active = true
+			if Inspect(cfg) != state {
+				t.Fatal("expected active service")
+			}
+			for action, command := range want {
+				if err := Control(cfg, action); err != nil || last != command {
+					t.Fatalf("%s got %q and %v, want %q", action, last, err, command)
+				}
+			}
+			if Control(cfg, "disable") == nil {
+				t.Fatal("unexpected service action")
+			}
+		})
+	}
 }
 
 func TestServicePreviewPolicy(t *testing.T) {

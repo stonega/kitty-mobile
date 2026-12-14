@@ -18,6 +18,8 @@ import (
 
 var tailscaleHostname = regexp.MustCompile(`^([a-zA-Z0-9-]+\.)+ts\.net$`)
 
+var ErrTailscaleDisconnected = errors.New("Tailscale is not connected")
+
 // FindTailscale locates the CLI without starting the app or logging in.
 func FindTailscale() (string, error) {
 	bin, err := exec.LookPath("tailscale")
@@ -33,7 +35,7 @@ func FindTailscale() (string, error) {
 
 // StartTailscale runs a foreground Serve session. Only this session disappears
 // on exit, leaving unrelated Serve and Funnel configuration alone.
-func StartTailscale(ctx context.Context, port string, progress io.Writer) (*Tunnel, error) {
+func StartTailscale(ctx context.Context, port, localPort string, progress io.Writer) (*Tunnel, error) {
 	bin, err := FindTailscale()
 	if err != nil {
 		return nil, err
@@ -44,10 +46,40 @@ func StartTailscale(ctx context.Context, port string, progress io.Writer) (*Tunn
 	if err != nil {
 		return nil, err
 	}
-	return runServe(ctx, bin, port, endpoint, 3*time.Minute, progress)
+	return runServe(ctx, bin, port, localPort, endpoint, 3*time.Minute, progress)
 }
 
-func tailscaleEndpoint(ctx context.Context, bin, port string, progress io.Writer) (string, error) {
+// CheckTailscale checks login and DNS without starting Serve. A running
+// bridge already owns its Serve port, so only check a new port for conflicts.
+func CheckTailscale(port string, running bool) error {
+	bin, err := FindTailscale()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if running {
+		_, err = tailscaleHost(ctx, bin, io.Discard)
+	} else {
+		_, err = tailscaleEndpoint(ctx, bin, port, io.Discard)
+	}
+	return err
+}
+
+// ConnectTailscale is only called when the user selects the sign-in action.
+func ConnectTailscale(out io.Writer) error {
+	bin, err := FindTailscale()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cmd := tailscaleCommand(ctx, bin, out, "up")
+	cmd.Stdout = out
+	return cmd.Run()
+}
+
+func tailscaleHost(ctx context.Context, bin string, progress io.Writer) (string, error) {
 	var status struct {
 		BackendState string
 		Self         struct{ DNSName string }
@@ -56,13 +88,20 @@ func tailscaleEndpoint(ctx context.Context, bin, port string, progress io.Writer
 		return "", err
 	}
 	if status.BackendState != "Running" {
-		return "", fmt.Errorf("Tailscale is not connected (%s). Sign in on both devices and connect to the same tailnet", status.BackendState)
+		return "", fmt.Errorf("%w (%s). Sign in on both devices and connect to the same tailnet", ErrTailscaleDisconnected, status.BackendState)
 	}
 	host := strings.TrimSuffix(status.Self.DNSName, ".")
 	if !tailscaleHostname.MatchString(host) {
 		return "", errors.New("no Tailscale DNS name found. Check MagicDNS and HTTPS in your tailnet")
 	}
+	return host, nil
+}
 
+func tailscaleEndpoint(ctx context.Context, bin, port string, progress io.Writer) (string, error) {
+	host, err := tailscaleHost(ctx, bin, progress)
+	if err != nil {
+		return "", err
+	}
 	// A node can already have both persistent and foreground port mappings.
 	type serveConfig struct {
 		TCP        map[string]json.RawMessage
@@ -107,9 +146,9 @@ func tailscaleJSON(ctx context.Context, bin string, progress io.Writer, dst any,
 	return nil
 }
 
-func runServe(ctx context.Context, bin, port, endpoint string, timeout time.Duration, progress io.Writer) (*Tunnel, error) {
+func runServe(ctx context.Context, bin, port, localPort, endpoint string, timeout time.Duration, progress io.Writer) (*Tunnel, error) {
 	runCtx, cancel := context.WithCancel(ctx)
-	cmd := tailscaleCommand(runCtx, bin, progress, "serve", "--https="+port, "http://127.0.0.1:"+port)
+	cmd := tailscaleCommand(runCtx, bin, progress, "serve", "--https="+port, "http://127.0.0.1:"+localPort)
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.WaitDelay = 3 * time.Second
 	stdout, err := cmd.StdoutPipe()

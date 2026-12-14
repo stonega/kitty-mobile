@@ -29,6 +29,7 @@ import {
   setWindowTitle,
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
+import { isTailnet } from '../lib/serverProfiles';
 import { findLaunchedWindow, getLaunchTarget } from '../lib/sessionLaunch';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
@@ -37,6 +38,7 @@ import { notifyAgentCompleted } from '../lib/notifications';
 import { KittyLoader } from '../components/KittyLoader';
 import { DialogActions } from '../components/DialogActions';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { ServerCard } from '../components/ServerCard';
 import { StatusLed } from '../components/StatusLed';
 import { RackAlertBanner } from '../components/RackAlertBanner';
 import type {
@@ -2024,7 +2026,9 @@ export function SessionsScreen({
             {activeProfile?.deviceId ? activeProfile.name : t('sessions.connectTitle')}
           </Text>
           <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
-            {t(activeProfile?.deviceId ? 'settings.deviceOffline' : 'sessions.connectDesc')}
+            {t(activeProfile?.remoteUrls?.some(isTailnet)
+              ? 'settings.tailnetReconnect'
+              : activeProfile?.deviceId ? 'settings.deviceOffline' : 'sessions.connectDesc')}
           </Text>
           <TouchableOpacity
             onPress={onOpenSettings}
@@ -2580,52 +2584,31 @@ export function SessionsScreen({
           <View
             style={[
               styles.modalCard,
-              { backgroundColor: palette.surface, borderColor: palette.border },
+              { backgroundColor: palette.surface, borderColor: palette.border, maxHeight: '85%' },
             ]}
             onStartShouldSetResponder={() => true}
           >
             <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, { color: palette.text }]}>切换服务器</Text>
+              <Text style={[styles.modalTitle, { color: palette.text }]}>{t('sessions.switchServer')}</Text>
               <TouchableOpacity onPress={() => setSwitcherOpen(false)}>
                 <Ionicons name="close" size={20} color={palette.textMuted} />
               </TouchableOpacity>
             </View>
 
-            <View style={styles.switcherList}>
-              {profiles.map((p) => {
-                const isActive = p.id === activeProfile?.id;
-                return (
-                  <TouchableOpacity
-                    key={p.id}
-                    style={[
-                      styles.switcherItem,
-                      { backgroundColor: palette.bg, borderColor: palette.border },
-                      isActive && { borderColor: palette.success },
-                    ]}
-                    onPress={async () => {
-                      setSwitcherOpen(false);
-                      if (!isActive) {
-                        await onSwitchProfile(p.id);
-                      }
-                    }}
-                  >
-                    <Ionicons
-                      name={isActive ? 'checkmark-circle' : 'ellipse-outline'}
-                      size={20}
-                      color={isActive ? palette.success : palette.textMuted}
-                    />
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.switcherItemName, { color: palette.text }]} numberOfLines={1}>
-                        {p.name}
-                      </Text>
-                      <Text style={[styles.switcherItemUrl, { color: palette.textMuted }]} numberOfLines={1}>
-                        {p.url}
-                      </Text>
-                    </View>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+            <ScrollView style={styles.switcherScroll} contentContainerStyle={styles.switcherList}>
+              {profiles.map(profile => (
+                <ServerCard
+                  key={profile.id}
+                  profile={profile}
+                  selected={profile.id === activeProfile?.id}
+                  currentUrl={config?.url}
+                  onSelect={() => {
+                    setSwitcherOpen(false);
+                    if (profile.id !== activeProfile?.id) void onSwitchProfile(profile.id);
+                  }}
+                />
+              ))}
+            </ScrollView>
 
             <TouchableOpacity
               style={[
@@ -2638,7 +2621,7 @@ export function SessionsScreen({
               }}
             >
               <Ionicons name="settings-outline" size={16} color={palette.accent} />
-              <Text style={[styles.modalLinkText, { color: palette.accent }]}>管理服务器配置</Text>
+              <Text style={[styles.modalLinkText, { color: palette.accent }]}>{t('sessions.manageServers')}</Text>
             </TouchableOpacity>
           </View>
         </TouchableOpacity>
@@ -3738,31 +3721,11 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '700',
   },
+  switcherScroll: {
+    flexShrink: 1,
+  },
   switcherList: {
     gap: 8,
-  },
-  switcherItem: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    padding: 12,
-    borderRadius: 10,
-    backgroundColor: '#0d1117',
-    borderWidth: 1,
-    borderColor: '#30363d',
-  },
-  switcherItemActive: {
-    borderColor: '#059669',
-  },
-  switcherItemName: {
-    color: '#e6edf3',
-    fontSize: 14,
-    fontWeight: '600',
-  },
-  switcherItemUrl: {
-    color: '#8b949e',
-    fontSize: 12,
-    marginTop: 2,
   },
   modalLinkBtn: {
     flexDirection: 'row',

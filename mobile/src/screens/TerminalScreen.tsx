@@ -25,10 +25,13 @@ import {
   buildWindowWsUrl,
   fetchSessions,
   formatCwd,
+  isLanUrl,
   resolveBestEndpoint,
+  type ResolvedEndpoint,
   sendWindowImage,
   sendWindowText,
 } from '../lib/api';
+import { switchWhenLanOpens } from '../lib/terminalLan';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { draftKey, type PendingImage } from '../lib/promptDrafts';
 import { translate, useI18n } from '../lib/i18n';
@@ -58,6 +61,7 @@ import type {
   ScreenFrameMessage,
   SelectedWindow,
   ServerConfig,
+  TerminalGraphics,
   TerminalThemeColors,
 } from '../types/kitty';
 
@@ -96,7 +100,8 @@ function useLatest<T>(value: T) {
 interface TerminalScreenProps {
   config: ServerConfig;
   profileId: string;
-  onRouteResolved?: (url: string, route: RouteType) => void;
+  onRouteResolved?: (url: string, route: RouteType, latencyMs?: number) => void;
+  terminalLan: React.RefObject<((result: ResolvedEndpoint) => void) | null>;
   selected: SelectedWindow;
   terminalTheme: TerminalThemeId;
   fontSize: number;
@@ -112,6 +117,7 @@ interface TerminalScreenProps {
 export function TerminalScreen({
   config,
   profileId,
+  terminalLan,
   onRouteResolved,
   selected: activeSelected,
   terminalTheme: theme,
@@ -135,8 +141,8 @@ export function TerminalScreen({
   const isLandscape = width > height;
 
   const wsRef = useRef<WebSocket | null>(null);
+  const cancelLanSwitch = useRef<(() => void) | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scrollbackModeRef = useRef(false);
   const connectedRef = useRef(false);
   const prevStatusRef = useRef<'running' | 'idle'>('idle');
   const connectSeqRef = useRef(0);
@@ -148,7 +154,8 @@ export function TerminalScreen({
   const [connectedKey, setConnectedKey] = useState<string | null>(null);
   const connected = connectedKey === sessionKey;
   const [reconnecting, setReconnecting] = useState(false);
-  const [ansi, setAnsi] = useState('');
+  const [liveAnsi, setLiveAnsi] = useState('');
+  const [graphics, setGraphics] = useState<TerminalGraphics | null>(null);
   const [cols, setCols] = useState(activeSelected.window.columns || 120);
   const [rows, setRows] = useState(activeSelected.window.lines || 40);
   const [title, setTitle] = useState(activeSelected.window.title || activeSelected.tabTitle);
@@ -162,7 +169,9 @@ export function TerminalScreen({
   const titleRef = useLatest(title);
   const lastNotifiedApprovalRef = useRef<string | null>(null);
   const [scrollControlsOpen, setScrollControlsOpen] = useState(false);
-  const [scrollbackMode, setScrollbackMode] = useState(false);
+  const [scrollback, setScrollback] = useState<string | null>(null);
+  const scrollbackMode = scrollback !== null;
+  const ansi = scrollback ?? liveAnsi;
   const [readerMode, setReaderMode] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -214,7 +223,8 @@ export function TerminalScreen({
   useEffect(() => {
     const { window, tabTitle } = activeSelectedRef.current;
     setPreview(null);
-    setAnsi('');
+    setLiveAnsi('');
+    setGraphics(null);
     setImageToast(null);
     setKittyColors(null);
     setCols(window.columns || 120);
@@ -223,15 +233,11 @@ export function TerminalScreen({
     setCwd(window.cwd || '');
     setStatus('idle');
     prevStatusRef.current = 'idle';
-    setScrollbackMode(false);
+    setScrollback(null);
     setAgentFinishedBanner(false);
     setDismissedApprovalKey(null);
     setErrorMsg(null);
   }, [activeSelectedRef, sessionKey]);
-
-  useEffect(() => {
-    scrollbackModeRef.current = scrollbackMode;
-  }, [scrollbackMode]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -257,7 +263,7 @@ export function TerminalScreen({
         return true;
       }
       if (scrollbackMode) {
-        setScrollbackMode(false);
+        setScrollback(null);
         return true;
       }
       onBack();
@@ -275,21 +281,29 @@ export function TerminalScreen({
   ]);
 
   const connect = useCallback(
-    async function connectWindow(reResolve = false) {
+    async function connectWindow(reResolve = false, preferredLan?: ResolvedEndpoint) {
+      const cfg = configRef.current;
+      if (preferredLan && (!connectedRef.current || isLanUrl(activeUrlRef.current) ||
+          !cfg.deviceId || preferredLan.verified?.config.deviceId !== cfg.deviceId ||
+          preferredLan.verified.config.token !== cfg.token)) return;
       const seq = ++connectSeqRef.current;
+      cancelLanSwitch.current?.();
+      cancelLanSwitch.current = null;
       if (reconnectTimer.current) {
         clearTimeout(reconnectTimer.current);
         reconnectTimer.current = null;
       }
-      connectedRef.current = false;
-      setConnectedKey(null);
-      const prev = wsRef.current;
-      wsRef.current = null;
-      prev?.close();
+      if (!preferredLan) {
+        connectedRef.current = false;
+        setConnectedKey(null);
+        setGraphics(null);
+        const prev = wsRef.current;
+        wsRef.current = null;
+        prev?.close();
+      }
 
-      const cfg = configRef.current;
-      let targetUrl = cfg.url;
-      if (reResolve || cfg.deviceId) {
+      let targetUrl = preferredLan?.url ?? cfg.url;
+      if (!preferredLan && (reResolve || cfg.deviceId || (cfg.remoteUrl && cfg.localUrls?.length))) {
         const resolved = await resolveBestEndpoint(cfg).catch(() => null);
         if (seq !== connectSeqRef.current) return;
         if (!resolved) {
@@ -299,8 +313,8 @@ export function TerminalScreen({
         }
         targetUrl = resolved.url;
         activeUrlRef.current = resolved.url;
-        onRouteResolvedRef.current?.(resolved.url, resolved.route);
-      } else {
+        onRouteResolvedRef.current?.(resolved.url, resolved.route, resolved.latencyMs);
+      } else if (!preferredLan) {
         activeUrlRef.current = targetUrl;
       }
 
@@ -312,26 +326,32 @@ export function TerminalScreen({
         activeSelected.window.id
       );
       const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
-
-      ws.onopen = () => {
+      const onOpen = () => {
         if (wsRef.current !== ws) return;
         connectedRef.current = true;
         setConnectedKey(sessionKey);
         setReconnecting(false);
         setErrorMsg(null);
       };
+      if (preferredLan) {
+        cancelLanSwitch.current = switchWhenLanOpens(wsRef, ws, () => {
+          activeUrlRef.current = targetUrl;
+          onRouteResolvedRef.current?.(targetUrl, 'lan', preferredLan.latencyMs);
+          onOpen();
+        });
+      } else {
+        wsRef.current = ws;
+        ws.onopen = onOpen;
+      }
 
       ws.onmessage = (event) => {
         if (wsRef.current !== ws) return;
         try {
           const msg: ScreenFrameMessage = JSON.parse(event.data);
           if (msg.type === 'screen') {
-            if (!scrollbackModeRef.current) {
-              if (typeof msg.ansi === 'string') setAnsi(msg.ansi);
-              if (msg.cols) setCols(msg.cols);
-              if (msg.rows) setRows(msg.rows);
-            }
+            if (typeof msg.ansi === 'string') setLiveAnsi(msg.ansi);
+            if (msg.cols) setCols(msg.cols);
+            if (msg.rows) setRows(msg.rows);
             if (msg.title) setTitle(msg.title);
             if (msg.cwd) setCwd(msg.cwd);
             if (msg.colors) {
@@ -354,10 +374,11 @@ export function TerminalScreen({
               prevStatusRef.current = msg.status;
               setStatus(msg.status);
             }
+          } else if (msg.type === 'graphics') {
+            setGraphics(msg.image ?? null);
           } else if (msg.type === 'scrollback') {
-            if (typeof msg.ansi === 'string') setAnsi(msg.ansi);
-            if (msg.cols) setCols(msg.cols);
-            if (msg.rows) setRows(msg.rows);
+            const history = msg.ansi;
+            if (typeof history === 'string') setScrollback(current => current === null ? null : history);
           } else if (msg.type === 'error' && msg.error) {
             setErrorMsg(msg.error);
           }
@@ -377,6 +398,7 @@ export function TerminalScreen({
         prevStatusRef.current = 'idle';
         wsRef.current = null;
         setConnectedKey(null);
+        setGraphics(null);
         setReconnecting(false);
         reconnectTimer.current = setTimeout(() => {
           void connectWindow(true);
@@ -393,9 +415,17 @@ export function TerminalScreen({
     void connect(true);
   }, [connect]);
 
+  // A changed address list alone must not interrupt a live socket.
+  const manualUrls = config.deviceId ? undefined : config.localUrls;
+  const manualLocal = config.deviceId ? undefined : config.localUrl;
+  const manualRemote = config.deviceId ? undefined : config.remoteUrl;
   useEffect(() => {
+    terminalLan.current = result => { void connect(false, result); };
     void connect(false);
     return () => {
+      terminalLan.current = null;
+      cancelLanSwitch.current?.();
+      cancelLanSwitch.current = null;
       connectSeqRef.current += 1;
       connectedRef.current = false;
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
@@ -403,7 +433,7 @@ export function TerminalScreen({
       wsRef.current = null;
       ws?.close();
     };
-  }, [connect, config.deviceId, config.localUrls, config.localUrl, config.remoteUrl, config.token]);
+  }, [connect, config.deviceId, manualUrls, manualLocal, manualRemote, config.token, terminalLan]);
 
   const sendWS = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -414,7 +444,7 @@ export function TerminalScreen({
 
   const handleSendText = useCallback(
     (text: string, submit: boolean) => {
-      setScrollbackMode(false);
+      setScrollback(null);
       setAgentFinishedBanner(false);
       if (!sendWS({ type: 'send_text', text, submit })) return;
       if (submit && text.trim().length > 0) {
@@ -456,7 +486,7 @@ export function TerminalScreen({
     }
     const target = { ...configRef.current, url: activeUrlRef.current };
     const { socket, window } = activeSelected;
-    setScrollbackMode(false);
+    setScrollback(null);
     setAgentFinishedBanner(false);
     if (image) {
       const res = await sendWindowImage(target, socket, window.id, {
@@ -475,7 +505,7 @@ export function TerminalScreen({
 
   const handleSendKey = useCallback(
     (key: string) => {
-      setScrollbackMode(false);
+      setScrollback(null);
       setAgentFinishedBanner(false);
       sendWS({ type: 'send_key', keys: [key] });
     },
@@ -484,10 +514,10 @@ export function TerminalScreen({
 
   const toggleScrollback = () => {
     if (!scrollbackMode) {
-      setScrollbackMode(true);
+      setScrollback(liveAnsi);
       sendWS({ type: 'get_scrollback' });
     } else {
-      setScrollbackMode(false);
+      setScrollback(null);
     }
   };
 
@@ -1077,6 +1107,7 @@ export function TerminalScreen({
           <View style={{ flex: 1 }}>
             <TerminalView
               ansi={ansi}
+              graphics={connected && !scrollbackMode ? graphics : null}
               cols={cols}
               rows={rows}
               fontSize={fontSize}
@@ -1130,7 +1161,7 @@ export function TerminalScreen({
                 </Text>
               </View>
             )}
-            {!ansi && (
+            {!ansi && !graphics && (
               <View
                 pointerEvents="none"
                 style={[

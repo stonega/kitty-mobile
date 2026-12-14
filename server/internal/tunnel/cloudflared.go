@@ -81,8 +81,9 @@ func FindCloudflared() (string, error) {
 }
 
 type cloudflaredConfig struct {
-	Tunnel  string
-	Ingress []struct {
+	Tunnel          string
+	CredentialsFile string `yaml:"credentials-file"`
+	Ingress         []struct {
 		Hostname string
 		Path     string
 		Service  string
@@ -126,7 +127,33 @@ type NamedRoute struct {
 	Hostname   string
 }
 
+// Check the file explicitly referenced by this config without reading secrets.
+// When no path is configured, cloudflared locates its own credentials.
+func (r NamedRoute) CheckCredentials() error {
+	cfg, err := readCloudflaredConfig(r.ConfigPath)
+	if err != nil || cfg.CredentialsFile == "" {
+		return err
+	}
+	path := cfg.CredentialsFile
+	if strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return err
+		}
+		path = filepath.Join(home, path[2:])
+	}
+	if info, err := os.Stat(path); err != nil || !info.Mode().IsRegular() {
+		return errors.New("check credentials-file in the Cloudflare tunnel config")
+	}
+	return nil
+}
+
 var hostnamePattern = regexp.MustCompile(`^(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+// ValidHostname excludes wildcards and paths from phone pairing routes.
+func ValidHostname(host string) bool {
+	return len(host) <= 253 && hostnamePattern.MatchString(host)
+}
 
 // FindNamedRoute selects a concrete hostname pointing at the bridge's HTTP
 // listener. An unrelated first ingress must never receive a phone's token.
@@ -147,7 +174,7 @@ func FindNamedRoute(port string) NamedRoute {
 		for i, rule := range cfg.Ingress {
 			host := strings.ToLower(rule.Hostname)
 			origin := strings.TrimSuffix(rule.Service, "/")
-			if rule.Path != "" || len(host) > 253 || !hostnamePattern.MatchString(host) ||
+			if rule.Path != "" || !ValidHostname(host) ||
 				(origin != "http://127.0.0.1:"+port && origin != "http://localhost:"+port) {
 				continue
 			}

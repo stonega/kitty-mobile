@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
@@ -22,8 +23,28 @@ import (
 
 // One signing identity per user configuration. Tokens can rotate independently.
 type device struct {
-	key                          ed25519.PrivateKey
-	id, name, dir, prefix, token string
+	routeRegistry
+	key             ed25519.PrivateKey
+	id, name, token string
+}
+
+// Listing routes doesn't need access to the signing key.
+type routeRegistry struct {
+	dir, prefix, choicesPath string
+}
+
+func registryFor(token string) (routeRegistry, error) {
+	path, err := tokenFilePath()
+	if err != nil {
+		return routeRegistry{}, err
+	}
+	scope := sha256.Sum256([]byte(token))
+	dir := filepath.Dir(path)
+	return routeRegistry{
+		dir:         dir,
+		prefix:      fmt.Sprintf(".routes-%x-", scope[:16]),
+		choicesPath: filepath.Join(dir, fmt.Sprintf("setup-%x.json", scope[:16])),
+	}, nil
 }
 
 // Publish a complete file once, even when two bridge processes first start
@@ -53,14 +74,17 @@ func createOnce(path string, data []byte) error {
 }
 
 func openDevice(token string) (*device, error) {
-	path, err := tokenFilePath()
+	return loadDevice(token, true)
+}
+
+func loadDevice(token string, create bool) (*device, error) {
+	registry, err := registryFor(token)
 	if err != nil {
 		return nil, err
 	}
-	dir := filepath.Dir(path)
-	keyPath := filepath.Join(dir, "device.key")
+	keyPath := filepath.Join(registry.dir, "device.key")
 	seed, err := os.ReadFile(keyPath)
-	if errors.Is(err, os.ErrNotExist) {
+	if create && errors.Is(err, os.ErrNotExist) {
 		buf := make([]byte, ed25519.SeedSize)
 		if _, err := rand.Read(buf); err != nil {
 			return nil, err
@@ -81,17 +105,18 @@ func openDevice(token string) (*device, error) {
 	if len(name) > 64 {
 		name = ""
 	}
-	scope := sha256.Sum256([]byte(token))
 	return &device{
 		key: key, id: hex.EncodeToString(key.Public().(ed25519.PublicKey)), name: name,
-		dir: dir, prefix: fmt.Sprintf(".routes-%x-", scope[:16]), token: token,
+		routeRegistry: registry, token: token,
 	}, nil
 }
 
 type advertisedRoutes struct {
-	Remote   string
-	Local    string
-	Listener string
+	Remote          string
+	Local           string
+	Listener        string
+	Background      bool
+	CloudflareNamed bool `json:",omitempty"`
 }
 
 func (a advertisedRoutes) addresses() []string {
@@ -104,24 +129,30 @@ func (a advertisedRoutes) addresses() []string {
 // Publish only addresses. File locks vanish on process exit, including a crash.
 // Separate tokens never share a discovery list, even on the same computer.
 func (d *device) publish(pair pairingPayload, addr string) (func(), error) {
+	_, release, err := d.register(pair, addr, false)
+	return release, err
+}
+
+func (d *device) register(pair pairingPayload, addr string, background bool) (string, func(), error) {
 	f, err := os.CreateTemp(d.dir, d.prefix)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	release := func() { os.Remove(f.Name()); f.Close() }
-	routes := advertisedRoutes{Remote: pair.URL, Local: pair.LocalURL, Listener: addr}
+	routes := advertisedRoutes{Remote: pair.URL, Local: pair.LocalURL, Listener: addr, Background: background}
+	routes.CloudflareNamed = slices.Contains(pair.CloudflareNamed, pair.URL)
 	if pair.LocalURL == pair.URL {
 		routes.Remote = ""
 	}
 	if err := json.NewEncoder(f).Encode(routes); err != nil {
 		release()
-		return nil, err
+		return "", nil, err
 	}
 	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		release()
-		return nil, err
+		return "", nil, err
 	}
-	return release, nil
+	return f.Name(), release, nil
 }
 
 func validEndpoint(raw string) bool {
@@ -130,9 +161,48 @@ func validEndpoint(raw string) bool {
 		(u.Scheme == "http" || u.Scheme == "https") && u.Path == "" && u.RawQuery == "" && u.Fragment == ""
 }
 
-func (d *device) endpoints() []string {
+type liveRoute struct {
+	url, lock, listener string
+	mode                connection
+	background          bool
+}
+
+// Keep the setup shortcuts, QR primary and stored choices stable. The phone
+// chooses LAN first independently of the primary used for public consent.
+var connectionOrder = []connection{tailnet, namedTunnel, quickTunnel, lan}
+
+func phonePriority(mode connection) int {
+	if mode == lan {
+		return -1
+	}
+	return routePriority(mode)
+}
+
+func routePriority(mode connection) int {
+	if mode == remoteURL {
+		mode = namedTunnel
+	}
+	return slices.Index(connectionOrder, mode)
+}
+
+func (r liveRoute) servePort() string {
+	u, err := url.Parse(r.url)
+	if err != nil {
+		return ""
+	}
+	if u.Port() == "" {
+		return "443"
+	}
+	return u.Port()
+}
+
+// Only locked records for this token belong to running bridge processes.
+func (d routeRegistry) liveRoutes() (routes []liveRoute) {
+	if d.dir == "" {
+		return nil
+	}
 	files, _ := os.ReadDir(d.dir)
-	var urls []string
+	seen := make(map[string]bool)
 	for _, file := range files {
 		if !strings.HasPrefix(file.Name(), d.prefix) || !file.Type().IsRegular() {
 			continue
@@ -142,17 +212,76 @@ func (d *device) endpoints() []string {
 			continue
 		}
 		data, err := os.ReadFile(path)
-		var routes advertisedRoutes
-		if err != nil || json.Unmarshal(data, &routes) != nil {
+		var record advertisedRoutes
+		if err != nil || json.Unmarshal(data, &record) != nil {
 			continue
 		}
-		for _, addr := range routes.addresses() {
-			if validEndpoint(addr) && !slices.Contains(urls, addr) && len(urls) < 16 {
-				urls = append(urls, addr)
+		addresses := record.addresses()
+		if record.Background && addresses[0] == "" && addresses[1] == "" {
+			// Keep a Wi-Fi bridge manageable while the network is down.
+			routes = append(routes, liveRoute{lock: path, listener: record.Listener, mode: lan, background: true})
+		}
+		for i, addr := range addresses {
+			if !validEndpoint(addr) || seen[addr] || len(routes) >= 16 {
+				continue
+			}
+			u, _ := url.Parse(addr)
+			host := strings.ToLower(u.Hostname())
+			if isLoopbackHost(host) {
+				continue
+			}
+			mode := remoteURL
+			switch {
+			case i == 1:
+				mode = lan
+			case strings.HasSuffix(host, ".trycloudflare.com"):
+				mode = quickTunnel
+			case strings.HasSuffix(host, ".ts.net"):
+				mode = tailnet
+			case record.CloudflareNamed:
+				mode = namedTunnel
+			}
+			seen[addr] = true
+			routes = append(routes, liveRoute{url: addr, lock: path, listener: record.Listener, mode: mode, background: record.Background})
+		}
+	}
+	slices.SortFunc(routes, func(a, b liveRoute) int {
+		if (a.url == "") != (b.url == "") {
+			return cmp.Compare(len(b.url), len(a.url))
+		}
+		if a.mode != b.mode {
+			return cmp.Compare(routePriority(a.mode), routePriority(b.mode))
+		}
+		return strings.Compare(a.url, b.url)
+	})
+	return routes
+}
+
+func routesForToken(token string) []liveRoute {
+	if token == "" {
+		return nil
+	}
+	registry, _ := registryFor(token)
+	return registry.liveRoutes()
+}
+
+func routeSnapshot(routes []liveRoute) (urls, named []string, local string) {
+	for _, route := range routes {
+		if route.url != "" {
+			urls = append(urls, route.url)
+			if route.mode == namedTunnel {
+				named = append(named, route.url)
+			}
+			if route.mode == lan && local == "" {
+				local = route.url
 			}
 		}
 	}
-	slices.Sort(urls)
+	return urls, named, local
+}
+
+func (d *device) endpoints() []string {
+	urls, _, _ := routeSnapshot(d.liveRoutes())
 	return urls
 }
 
@@ -160,11 +289,21 @@ func (d *device) enrich(pair pairingPayload) pairingPayload {
 	if d == nil || pair.URL == "" {
 		return pair
 	}
-	urls := d.endpoints()
+	return d.enrichFromRoutes(pair, d.liveRoutes())
+}
+
+func (d *device) enrichFromRoutes(pair pairingPayload, routes []liveRoute) pairingPayload {
+	urls, named, local := routeSnapshot(routes)
 	if !slices.Contains(urls, pair.URL) {
 		return pair
 	}
 	pair.Version, pair.DeviceID, pair.Name = 2, d.id, d.name
+	// The default QR can be requested from a different process than the
+	// LAN worker. Include its current URL in the dedicated field as well.
+	if local != pair.URL {
+		pair.LocalURL = local
+	}
+	pair.CloudflareNamed = named
 	pair.Endpoints = nil
 	for _, addr := range urls {
 		if addr != pair.URL && addr != pair.LocalURL {
@@ -174,8 +313,8 @@ func (d *device) enrich(pair pairingPayload) pairingPayload {
 	return pair
 }
 
-// In a short terminal, bootstrap from one address and fetch the signed list
-// there. Keep the public key and the new credential even if all old URLs died.
+// A phone may be unable to reach the first address. Carry every origin even
+// in a compact QR. The separator is not valid in an HTTP origin.
 func compactPairing(pair pairingPayload) string {
 	key, err := hex.DecodeString(pair.DeviceID)
 	if err != nil || len(key) != ed25519.PublicKeySize {
@@ -185,7 +324,21 @@ func compactPairing(pair pairingPayload) string {
 	if err != nil || len(token) != 24 || hex.EncodeToString(token) != pair.Token {
 		return ""
 	}
-	return "km2:" + base64.RawURLEncoding.EncodeToString(append(key, token...)) + ":" + pair.URL
+	urls := append([]string{pair.URL}, pair.Endpoints...)
+	if pair.LocalURL != "" && !slices.Contains(urls, pair.LocalURL) {
+		urls = append(urls, pair.LocalURL)
+	}
+	// Keep a Quick Tunnel plus a LAN address within a 24-row text QR.
+	if len(urls) > 1 {
+		for i, origin := range urls {
+			if host, ok := strings.CutPrefix(origin, "https://"); ok {
+				if slug, ok := strings.CutSuffix(host, ".trycloudflare.com"); ok {
+					urls[i] = "~" + slug
+				}
+			}
+		}
+	}
+	return "km2:" + base64.RawURLEncoding.EncodeToString(append(key, token...)) + ":" + strings.Join(urls, "|")
 }
 
 type routeChallenge struct {
@@ -210,12 +363,16 @@ func (d *device) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	urls := d.endpoints()
+	urls, named, _ := routeSnapshot(d.liveRoutes())
 	if !slices.Contains(urls, req.Origin) {
 		http.Error(w, "unknown address", http.StatusNotFound)
 		return
 	}
-	payload, _ := json.Marshal(map[string]any{"nonce": req.Nonce, "origin": req.Origin, "name": d.name, "endpoints": urls})
+	snapshot := map[string]any{"nonce": req.Nonce, "origin": req.Origin, "name": d.name, "endpoints": urls}
+	if len(named) > 0 {
+		snapshot["cloudflare_named"] = named
+	}
+	payload, _ := json.Marshal(snapshot)
 	sig := ed25519.Sign(d.key, payload)
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(map[string]string{"payload": string(payload), "signature": hex.EncodeToString(sig)})

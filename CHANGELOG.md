@@ -7,9 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-14
+
+### Added
+
+- Android releases include a signed APK and its SHA-256 checksum alongside the Linux and macOS bridge archives.
+- Server cards show the available addresses, connection types and active route. Setup includes guidance for connecting phones to Tailscale.
+- Kitty Mobile shows inline images from visible Kitty panes, including `kitten icat` output. Update the desktop bridge and mobile app together.
+- `kitty-bridge qrcode` prints the pairing QR, computer name and live connection addresses in phone priority order, then exits. Use `kitty-bridge start`, `kitty-bridge restart` and `kitty-bridge stop` to manage background connections or an installed user service.
+
 ### Changed
 
-- Setup offers three optional remote connections or same-Wi-Fi pairing. It shows a kitty-branded QR automatically once the bridge is ready.
+- `kitty-bridge setup` shows account, domain and app requirements. Press Space to toggle each connection or Enter to edit its settings. Enabled connections run together, with LAN enabled by default. One QR covers all live addresses, including on small terminals.
+- The phone prefers LAN, followed by Tailscale and allowed Cloudflare named and Quick Tunnels. An open remote terminal switches back once a verified LAN connection is ready. New Tailscale devices can be saved offline and verified once reachable.
+- When a computer changes Wi-Fi, Kitty Mobile updates its LAN address through an available Tailscale or allowed Cloudflare connection. Scanning a new QR for the same device and token also saves a verified LAN change automatically.
+- Kitty pairing codes have square outer corners and the original blinking pixel cat in the center. Other terminals use a text QR.
 
 ## [0.14.0] - 2026-12-14
 

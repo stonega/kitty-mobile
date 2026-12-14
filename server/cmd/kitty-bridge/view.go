@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"image"
 	"strings"
 	"time"
 
@@ -14,6 +15,7 @@ var (
 	dim    = lg.NewStyle().Foreground(lg.Color("#8190A3"))
 	warn   = lg.NewStyle().Bold(true).Foreground(lg.Color("#E9A344"))
 	strong = lg.NewStyle().Bold(true)
+	blue   = strong.Foreground(lg.Color("#63A9F6"))
 	badge  = lg.NewStyle().Bold(true).Background(lg.Color("#19BDA8")).Foreground(lg.Color("#081E23"))
 )
 
@@ -26,6 +28,8 @@ func (m *uiModel) t(en, zh string) string {
 
 func (m *uiModel) title(c connection) string {
 	switch c {
+	case remoteURL:
+		return m.t("Remote", "远程连接")
 	case lan:
 		return m.t("Same Wi-Fi", "同一 Wi-Fi")
 	case quickTunnel:
@@ -39,14 +43,34 @@ func (m *uiModel) title(c connection) string {
 	}
 }
 
+func (m *uiModel) connectionLabel(c connection) (string, lg.Style) {
+	switch c {
+	case tailnet:
+		return "Tailscale", accent
+	case namedTunnel, quickTunnel:
+		return m.title(c), warn
+	case lan:
+		return "LAN · " + m.title(c), blue
+	default:
+		return m.title(c), strong
+	}
+}
+
 func (m *uiModel) description(c connection) string {
 	switch c {
 	case lan:
 		return m.t("Direct HTTP on trusted Wi-Fi. No account needed.", "可信局域网内通过 HTTP 直连，免注册。")
 	case quickTunnel:
-		return m.t("Public HTTPS. No account or domain. URL changes.", "临时公网地址，免注册、免域名。重启后重新扫码。")
+		return m.t("Enter starts a public HTTPS tunnel. No account needed. The URL changes each time.", "按 Enter 启动临时公网 HTTPS 隧道。免注册、免域名。每次启动后需重新扫码。")
 	case namedTunnel:
-		return m.t("Your domain. Requires a configured Cloudflare tunnel.", "使用自己的域名，需提前配置 Cloudflare 命名隧道。")
+		if m.named.Name != "" {
+			address := "https://" + m.named.Hostname
+			if m.namedRunning {
+				return address + "\n" + m.t("Enter shows the pairing QR.", "按 Enter 显示配对码。")
+			}
+			return address + "\n" + m.t("Enter starts all public routes in this tunnel.", "按 Enter 启动此隧道中的所有公网转发规则。")
+		}
+		return m.t("Public HTTPS with your domain. Configure a Cloudflare tunnel first.", "使用自己的公网域名，需提前配置 Cloudflare 命名隧道。")
 	case tailnet:
 		return m.t("Stable HTTPS. Sign in to Tailscale on both devices.", "固定 HTTPS 地址。两端需安装 Tailscale 并登录同一私网。")
 	default:
@@ -66,14 +90,8 @@ func spread(left, right string, w int) string {
 
 func (m *uiModel) pickerView(w int) string {
 	rows := []string{}
-	if m.setupRemote {
-		rows = append(rows, strong.Render(m.t("Choose one remote connection (optional)", "选择一种远程连接方式（可选）")))
-	}
-	for i, c := range m.pickerChoices() {
-		key, title := fmt.Sprint(i+1), m.title(c)
-		if m.setupRemote && c == lan {
-			key, title = "S", m.t("Skip remote · Same Wi-Fi only", "跳过远程连接 · 仅同一 Wi-Fi")
-		}
+	for c := lan; c < phoneModes; c++ {
+		key, title := fmt.Sprint(c+1), m.title(c)
 		name := fmt.Sprintf(" %s  %s ", key, title)
 		line := "   " + strong.Render(name)
 		if c == m.mode {
@@ -105,12 +123,7 @@ func (m *uiModel) pickerView(w int) string {
 		}
 		rows = append(rows, spread(line, label, w))
 	}
-	if m.setupRemote {
-		rows = append(rows, dim.Render(m.t("S starts HTTP on all interfaces. Use trusted Wi-Fi only.", "按 S 会在所有网络接口开启 HTTP，仅限可信 Wi-Fi。")))
-	} else {
-		rows = append(rows, "    "+accent.Render("A")+"  "+strong.Render(m.t("Advanced settings", "高级设置")))
-	}
-	rows = append(rows, "", m.description(m.mode))
+	rows = append(rows, "    "+accent.Render("A")+"  "+strong.Render(m.t("Advanced settings", "高级设置")), "", m.description(m.mode))
 	if m.height >= 14 && w >= 55 {
 		hint := m.t("No Kitty sockets yet. Open a new Kitty process.", "尚未发现 Kitty 套接字，请打开新的 Kitty 进程。")
 		if m.sockets > 0 {
@@ -141,16 +154,11 @@ var maintenanceChoices = [...]struct{ action, en, zh string }{
 func (m *uiModel) panel(w int) (string, string) {
 	t := m.t
 	switch m.page {
-	case setupPage:
-		return m.setupPanel()
 	case picker:
-		if m.setupRemote {
-			return m.pickerView(w), t("↑↓ / 1–3 Select   Enter Start   S Wi-Fi   P Port   R Check   Esc Back", "↑↓ / 1–3 选择   Enter 启动   S 局域网   P 端口   R 检查   Esc 返回")
-		}
 		if w < 60 {
 			return m.pickerView(w), t("↑↓  Enter   P Port   Q Quit", "↑↓  Enter   P 端口   Q 退出")
 		}
-		return m.pickerView(w), t("↑↓ / 1–4 Select   Enter Choose   P Port   R Check   Q Quit", "↑↓ / 1–4 选择   Enter 确定   P 端口   R 检查   Q 退出")
+		return m.pickerView(w), t("↑↓ / 1–4 Select   Enter Start   P Port   R Check   Q Quit", "↑↓ / 1–4 选择   Enter 确定   P 端口   R 检查   Q 退出")
 	case advanced:
 		body := strong.Render(t("Advanced settings", "高级设置")) + "\n\n" +
 			accent.Render(" › ") + badge.Render(" "+m.title(localOnly)+" ") + "\n\n" +
@@ -181,17 +189,6 @@ func (m *uiModel) panel(w int) (string, string) {
 		return strong.Render(t("Bridge port", "桥接端口")) + "   " + dim.Render(t("Current ", "当前 ")+m.port) + "\n\n" +
 			hint + "\n\n" +
 			"  " + accent.Render(m.draftPort+"▏") + "  " + dim.Render("1–65535"), t("Enter Apply   Esc Cancel", "Enter 应用   Esc 取消")
-	case confirmPublic:
-		help := t("Y Publish   Esc Back   Q Quit", "Y 确认开放   Esc 返回   Q 退出")
-		if m.mode == namedTunnel {
-			return warn.Render(t("Start this Cloudflare named tunnel?", "要启动这个 Cloudflare 命名隧道吗？")) + "\n\n" +
-				strong.Render("https://"+m.named.Hostname) + "\n→ http://127.0.0.1:" + m.port + "\n\n" +
-				t("Check the hostname before sharing. The tunnel starts all routes in its config. Terminal access requires the QR token.", "请核对固定域名。启动隧道会启用配置中的所有转发规则。控制终端仍需二维码中的私密令牌。"), help
-		}
-		body := warn.Render(t("Start a public Quick Tunnel?", "要开启临时公网隧道吗？")) + "\n\n" +
-			t("Cloudflare creates a temporary HTTPS address. Anyone with the URL can reach the bridge. Terminal access still requires your private QR token.", "Cloudflare 会生成临时公网地址。\n任何人都能访问该地址，控制终端仍需要二维码中的私密令牌。") + "\n\n" +
-			t("No account, domain or phone VPN needed. Scan again after each restart. Quitting closes this tunnel.", "不需要账号、域名或手机 VPN。每次重启后需重新扫码，退出时关闭隧道。")
-		return body, help
 	case starting:
 		body := accent.Render(m.title(m.mode)) + "\n\n" + t("Starting the bridge…", "正在启动桥接…")
 		if m.mode == quickTunnel {
@@ -221,7 +218,7 @@ func (m *uiModel) panel(w int) (string, string) {
 			return warn.Render(t("Choose a Tailscale port", "选择 Tailscale 端口")) + "\n\n" + hint, help
 		case m.mode == tailnet && strings.Contains(m.failure, "NeedsLogin"):
 			hint = t("Sign in to Tailscale on both devices. On Linux, open a second terminal and run", "请在电脑和手机上登录 Tailscale。Linux 用户可在另一个终端运行") +
-				"\n\n  sudo tailscale up\n\n" + t("When both devices are in the same tailnet, press R.", "两端接入同一私网后，按 R 重试。")
+				"\n\n  " + providerCommand("sudo tailscale up", true) + "\n\n" + t("When both devices are in the same tailnet, press R.", "两端接入同一私网后，按 R 重试。")
 		case m.mode == namedTunnel && !m.hasCF:
 			hint = t("Install cloudflared to run your named tunnel, then retry.", "请先安装 cloudflared，再重试命名隧道。") + "\nhttps://github.com/cloudflare/cloudflared/releases"
 		case m.mode == namedTunnel && m.named.Name == "":
@@ -250,7 +247,7 @@ func (m *uiModel) panel(w int) (string, string) {
 func (m *uiModel) status(w int) string {
 	t := m.t
 	if m.page == pairExisting {
-		title := t("● Named tunnel already running", "● 固定域名隧道已在运行")
+		title := "● " + m.title(m.mode) + t(" already running", "已在运行")
 		if m.mode == lan {
 			title = t("● Wi-Fi bridge already running", "● 局域网桥接已在运行")
 			if m.info.pair.URL == "" {
@@ -276,9 +273,6 @@ func (m *uiModel) status(w int) string {
 	}
 	if m.info.pair.URL != "" {
 		rows = append(rows, m.info.pair.URL, accent.Render(state))
-		if !m.hidden {
-			rows = append(rows, t("Settings → Add Server", "设置 → 新增服务器"), t("Scan QR → Test & Add", "扫描二维码 → 测试并添加"), warn.Render(t("Keep this QR private.", "请勿分享此二维码。")))
-		}
 	} else if m.mode == lan {
 		rows = append(rows, warn.Render(t("No LAN address found.", "未检测到局域网地址。")), t("Connect to Wi-Fi and retry.", "请连接 Wi-Fi 后重试。"))
 	} else {
@@ -291,57 +285,97 @@ func (m *uiModel) status(w int) string {
 	return lg.Wrap(strings.Join(rows, "\n"), w, "")
 }
 
-func (m *uiModel) liveView(w, h int) string {
+func (m *uiModel) liveHelp() string {
 	t := m.t
 	help := t("M Change   Q Stop", "M 切换   Q 停止")
 	if m.page == pairExisting {
 		help = t("Esc Back   Q Quit", "Esc 返回   Q 退出")
 	}
 	if m.qr != "" {
-		if m.info.pair.Version == 2 {
-			version := t("V Older app", "V 旧版码")
-			if m.legacyQR {
-				version = t("V Device QR", "V 设备码")
-			}
-			help = version + "   " + help
-		}
 		p := t("P Hide QR", "P 隐藏")
 		if m.hidden {
 			p = t("P Show QR", "P 显示")
 		}
 		help = p + "   " + help
 	}
-	if m.qr != "" && !m.hidden {
-		qw, qh := lg.Width(m.qr), lg.Height(m.qr)
-		if qw <= w && qh <= h {
-			code := lg.NewStyle().Foreground(lg.Color("#FFFFFF")).Background(lg.Color("#000000")).Render(m.qr)
-			sw := w - qw - 3
-			if sw >= 27 {
-				details := m.status(sw)
-				details += "\n\n" + dim.Render(lg.Wrap(help, sw, ""))
-				if lg.Height(details) <= h {
-					return lg.JoinHorizontal(lg.Center, code, "   ", details)
-				}
-			}
-			if h >= qh+2 {
-				return code + "\n\n" + dim.Render(help)
-			}
-			return code
-		}
-		msg := fmt.Sprintf(t("Enlarge terminal to %d × %d for the QR code.", "请放大终端至 %d × %d 以完整显示二维码。"), qw, qh)
-		return lg.Wrap(warn.Render(msg)+"\n\n"+m.info.pair.URL+"\n\n"+help, w, "")
-	}
-	return m.status(w) + "\n\n" + dim.Render(lg.Wrap(help, w, ""))
+	return help
 }
 
-func (m *uiModel) setupFits() bool {
-	w := min(74, max(1, m.width-4))
-	body, help := m.setupPanel()
-	height := lg.Height(lg.Wrap(body, w, "")) + lg.Height(lg.Wrap(help, w, ""))
-	if m.height >= 12 {
-		height += 2
+func (m *uiModel) pairingDetails(w int) string {
+	t := m.t
+	step := func(num, label string) string { return accent.Render(num) + "  " + label }
+	key := func(k, label string) string { return strong.Render(k) + " " + dim.Render(label) }
+	route := strings.TrimPrefix(strings.TrimPrefix(m.info.pair.URL, "https://"), "http://")
+	lines := []string{
+		spread(accent.Render("KITTY MOBILE"), accent.Render(t("● Ready", "● 已就绪")), w),
+		"", strong.Render(t("Pair your phone", "手机配对")), "",
+		step("1", t("Settings → Add Server", "设置 → 新增服务器")),
+		step("2", t("Scan the pairing QR", "扫描配对二维码")),
+		step("3", t("Tap Test & Add", "点击测试并添加")),
+		"", rule(w), strong.Render(m.title(m.mode)), dim.Render(route),
 	}
-	return m.width >= 30 && height <= m.height
+	if m.page == pairExisting {
+		lines = append(lines, t("The bridge stays running.", "退出后桥接仍会运行。"))
+	} else if m.sockets == 0 {
+		lines = append(lines, t("Open a new Kitty process.", "请打开新的 Kitty 进程。"))
+	}
+	change, quit := key("M", t("Change", "切换")), key("Q", t("Stop", "停止"))
+	if m.page == pairExisting {
+		change, quit = key("Esc", t("Back", "返回")), key("Q", t("Quit", "退出"))
+	}
+	lines = append(lines, "", warn.Render(t("Keep this code private.", "请勿分享此二维码。")), "",
+		spread(key("P", t("Hide QR", "隐藏")), change+"   "+quit, w))
+	return lg.Wrap(strings.Join(lines, "\n"), w, "")
+}
+
+func (m *uiModel) pairingView(w, h int) tea.View {
+	const gap = 3
+	qw, qh := lg.Width(m.qr), lg.Height(m.qr)
+	var picture *tea.Image
+	if m.qrImage != nil {
+		cellW, cellH := max(1, m.imageSupport.CellWidth), max(1, m.imageSupport.CellHeight)
+		cols := min(42, w, h*cellH/cellW)
+		if w-gap-28 >= 32 {
+			cols = min(cols, w-gap-28)
+		}
+		// Leave at least three physical pixels per module after scaling.
+		if cols*cellW >= 3*(17+4*int(pictureVersion)+8) {
+			qw, qh = cols, (cols*cellW+cellH-1)/cellH
+			picture = &tea.Image{Image: m.qrImage, Width: qw, Height: qh, Fit: tea.FitStretch}
+		}
+	}
+	if qw > w || qh > h {
+		msg := fmt.Sprintf(m.t("Enlarge terminal to %d × %d for the QR code.", "请放大终端至 %d × %d 以完整显示二维码。"), qw, qh)
+		body := lg.Wrap(warn.Render(msg)+"\n\n"+m.info.pair.URL+"\n\n"+m.liveHelp(), w, "")
+		return tea.NewView(lg.NewStyle().MaxWidth(w).MaxHeight(h).Render(body))
+	}
+	var code string
+	var v tea.View
+	if picture != nil {
+		// Inline images cover existing cells, so reserve exactly their box.
+		code = strings.TrimSuffix(strings.Repeat(strings.Repeat(" ", qw)+"\n", qh), "\n")
+		v.Images = []tea.Image{*picture}
+	} else {
+		code = lg.NewStyle().Foreground(paper).Background(ink).Render(m.qr)
+	}
+	v.Content = code
+	if side := w - qw - gap; side >= 28 {
+		details := m.pairingDetails(min(40, side))
+		if dh := lg.Height(details); dh <= h {
+			if picture != nil && dh > qh {
+				v.Images[0].Y = (dh - qh) / 2
+			}
+			v.Content = lg.JoinHorizontal(lg.Center, code, strings.Repeat(" ", gap), details)
+			return v
+		}
+	}
+	help := lg.Wrap(dim.Render(m.liveHelp()), w, "")
+	if h >= qh+lg.Height(help)+1 {
+		v.Content += "\n\n" + help
+	} else if h > qh {
+		v.Content += "\n" + dim.Render(m.t("P Hide QR   Q Quit", "P 隐藏   Q 退出"))
+	}
+	return v
 }
 
 func (m *uiModel) View() tea.View {
@@ -351,13 +385,18 @@ func (m *uiModel) View() tea.View {
 	w, h := max(1, m.width), max(1, m.height)
 	var content string
 	if m.page == online || m.page == pairExisting {
-		content = m.liveView(min(96, w), h)
+		w = min(96, w)
+		if m.qr != "" && !m.hidden {
+			v := m.pairingView(w, h)
+			if len(v.Images) > 0 && m.blink.index%2 == 1 {
+				v.Images = append(v.Images, m.closedEyes(v.Images[0]))
+			}
+			return v
+		}
+		content = m.status(w) + "\n\n" + dim.Render(lg.Wrap(m.liveHelp(), w, ""))
 	} else {
 		width := min(74, max(1, w-4))
 		body, help := m.panel(width)
-		if m.page == setupPage && m.setup.additions != "" && !m.setupFits() {
-			body, help = m.t("Enlarge the terminal to review all changes.", "请放大终端以核对完整改动。"), m.t("Esc Cancel", "Esc 取消")
-		}
 		body = lg.Wrap(body, width, "")
 		foot := lg.Wrap(dim.Render(help), width, "")
 		head := m.header(width) + "\n" + rule(width) + "\n"
@@ -369,4 +408,17 @@ func (m *uiModel) View() tea.View {
 	}
 	content = lg.NewStyle().MaxWidth(w).MaxHeight(h).Render(content)
 	return tea.NewView(content)
+}
+
+// The overlay snaps to the surrounding terminal cells. The base placement
+// stays on screen and only a tiny patch is uploaded for each blink.
+func (m *uiModel) closedEyes(base tea.Image) tea.Image {
+	side := m.qrImage.Rect.Dx()
+	eyes := eyeStrip(side)
+	cells := image.Rect(eyes.Min.X*base.Width/side, eyes.Min.Y*base.Height/side,
+		(eyes.Max.X*base.Width+side-1)/side, (eyes.Max.Y*base.Height+side-1)/side)
+	pixels := image.Rect(cells.Min.X*side/base.Width, cells.Min.Y*side/base.Height,
+		(cells.Max.X*side+base.Width-1)/base.Width, (cells.Max.Y*side+base.Height-1)/base.Height)
+	return tea.Image{Image: eyePatch(m.qrImage, pixels, true), X: base.X + cells.Min.X, Y: base.Y + cells.Min.Y,
+		Width: cells.Dx(), Height: cells.Dy(), Fit: tea.FitStretch}
 }

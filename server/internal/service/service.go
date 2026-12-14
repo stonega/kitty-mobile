@@ -343,6 +343,78 @@ func installed(cfg Config) (bool, error) {
 	return true, nil
 }
 
+type State int
+
+const (
+	NotInstalled State = iota
+	Stopped
+	Running
+	Loaded // launchd can keep a job loaded between restarts.
+	Unknown
+)
+
+// Inspect checks the user service without exposing its environment or logs.
+func Inspect(cfg Config) State {
+	cfg, err := resolveConfig(cfg)
+	if err != nil {
+		return Unknown
+	}
+	ok, err := installed(cfg)
+	if err != nil {
+		return Unknown
+	}
+	if !ok {
+		return NotInstalled
+	}
+	if cfg.OS == "linux" {
+		out, err := cfg.Run("systemctl", "--user", "is-active", SystemdUnitName)
+		switch {
+		case err == nil:
+			return Running
+		case out == "inactive" || out == "failed":
+			return Stopped
+		}
+	} else {
+		target := fmt.Sprintf("gui/%d/%s", os.Getuid(), LaunchdLabel)
+		if _, err := cfg.Run("launchctl", "print", target); err == nil {
+			return Loaded
+		} else if _, err := cfg.Run("launchctl", "print", fmt.Sprintf("gui/%d", os.Getuid())); err == nil {
+			return Stopped
+		}
+	}
+	return Unknown
+}
+
+// Control only affects the installed user service. Leave autostart unchanged.
+func Control(cfg Config, action string) error {
+	if action != "start" && action != "stop" && action != "restart" {
+		return errors.New("invalid service action")
+	}
+	cfg, err := resolveConfig(cfg)
+	if err != nil {
+		return err
+	}
+	if ok, err := installed(cfg); err != nil {
+		return err
+	} else if !ok {
+		return errors.New("service is not installed")
+	}
+	if action == "restart" {
+		return RestartIfRunning(cfg)
+	}
+	if cfg.OS == "linux" {
+		_, err = cfg.Run("systemctl", "--user", action, SystemdUnitName)
+	} else {
+		domain := fmt.Sprintf("gui/%d", os.Getuid())
+		if action == "start" {
+			_, err = cfg.Run("launchctl", "bootstrap", domain, LaunchdPlistPath(cfg.HomeDir))
+		} else {
+			_, err = cfg.Run("launchctl", "bootout", domain+"/"+LaunchdLabel)
+		}
+	}
+	return err
+}
+
 // RestartIfRunning picks up a replaced executable without rewriting a user's
 // service, enabling autostart, or starting an inactive Linux service.
 func RestartIfRunning(cfg Config) error {

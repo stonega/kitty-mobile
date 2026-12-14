@@ -124,19 +124,34 @@ jobs:
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: |
-          : "${EXPO_TOKEN:?Set the EXPO_TOKEN Actions secret before releasing}"
+          if [[ -z "$EXPO_TOKEN" ]]; then
+            echo "::notice::No EXPO_TOKEN configured. The release must already include a signed APK and checksum."
+            exit 0
+          fi
           bunx eas-cli@28.3.1 build -p android -e production --non-interactive --wait --json > "$RUNNER_TEMP/build.json"
 
-      - name: Attach APK and SHA-256 to the desktop release
+      - name: Attach or verify the signed APK and SHA-256
         if: matrix.platform == 'android'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          apk="kitty-mobile-$GITHUB_REF_NAME-android.apk"
+          if [[ ! -f "$RUNNER_TEMP/build.json" ]]; then
+            gh release download "$GITHUB_REF_NAME" --pattern "$apk" --pattern "$apk.sha256"
+            sha256sum "$apk" | cmp - "$apk.sha256"
+            unzip -tq "$apk" AndroidManifest.xml
+            signer=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -1)
+            "$signer" verify "$apk"
+            manifest=$("$(dirname "$signer")/aapt" dump badging "$apk")
+            package=$(jq -er '.expo.android.package' app.json)
+            version=$(jq -er '.expo.version' app.json)
+            [[ "$manifest" == "package: name='$package' "*"versionName='$version' "* ]]
+            exit 0
+          fi
           url=$(jq -er --arg commit "$(git rev-parse HEAD)" --arg version "$(jq -r .expo.version app.json)" '
             .[0] | select(.status == "FINISHED" and .platform == "ANDROID"
               and .gitCommitHash == $commit and .appVersion == $version)
             | .artifacts.applicationArchiveUrl' "$RUNNER_TEMP/build.json")
-          apk="kitty-mobile-$GITHUB_REF_NAME-android.apk"
           curl --fail --location --retry 3 --output "$apk" "$url"
           unzip -tq "$apk" AndroidManifest.xml
           sha256sum "$apk" > "$apk.sha256"

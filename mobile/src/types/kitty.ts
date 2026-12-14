@@ -78,6 +78,8 @@ export interface ServerConfig {
   /** Ed25519 public key pinned by a v2 scan. Independent of profile id and token. */
   deviceId?: string;
   remoteUrls?: string[];
+  /** Display-only metadata. Never used to add or authorize a route. */
+  cloudflareNamed?: string[];
   allowPublic?: boolean;
   localUrls?: string[];
   /** First LAN address, retained for single-address profiles. */
@@ -132,8 +134,18 @@ export interface TerminalThemeColors {
   brightWhite?: string;
 }
 
+// Position and size in fractional Kitty cells, with a base64 PNG payload.
+export interface TerminalGraphics {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  png: string;
+}
+
 export interface ScreenFrameMessage {
-  type: 'screen' | 'scrollback' | 'error' | 'pong';
+  type: 'screen' | 'scrollback' | 'graphics' | 'error' | 'pong';
+  image?: TerminalGraphics | null;
   ansi?: string;
   cols?: number;
   rows?: number;

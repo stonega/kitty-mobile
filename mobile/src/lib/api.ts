@@ -5,8 +5,8 @@ import type {
   SessionsResponse,
   TerminalThemeColors,
 } from '../types/kitty';
-import { getServerUrls } from './serverProfiles.ts';
-import { resolveDevice, type VerifiedRoutes } from './deviceRoutes.ts';
+import { getServerUrls, isTailnet } from './serverProfiles.ts';
+import { DeviceUnreachableError, resolveDevice, type VerifiedRoutes } from './deviceRoutes.ts';
 export { isLanUrl } from './serverProfiles.ts';
 
 function normalizeBaseUrl(url: string): string {
@@ -53,6 +53,19 @@ function probeEndpoints(
   });
 }
 
+// Only new pinned devices can be saved pending connectivity. Never replace
+// existing credentials offline or turn a failed identity check into success.
+export async function resolveForPairing(cfg: ServerConfig, isNew: boolean) {
+  try {
+    return await resolveBestEndpoint(cfg);
+  } catch (err) {
+    if (err instanceof DeviceUnreachableError && isNew && cfg.deviceId && cfg.remoteUrls?.some(isTailnet)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
 export async function resolveBestEndpoint(cfg: ServerConfig): Promise<ResolvedEndpoint> {
   if (cfg.deviceId) return resolveDevice(cfg);
   const { localUrls, remoteUrl } = getServerUrls(cfg);
@@ -60,9 +73,10 @@ export async function resolveBestEndpoint(cfg: ServerConfig): Promise<ResolvedEn
   if (lan) return { ...lan, route: 'lan' };
   if (remoteUrl) {
     const remote = await probeEndpoints([remoteUrl], REMOTE_PROBE_TIMEOUT_MS);
-    return { url: remoteUrl, route: 'remote', ...remote };
+    if (remote) return { ...remote, route: 'remote' };
   }
   // Still allow a direct connection attempt when the health check timed out.
+  if (remoteUrl) return { url: remoteUrl, route: 'remote' };
   return { url: localUrls[0] || '', route: localUrls.length ? 'lan' : 'remote' };
 }
 
@@ -475,6 +489,7 @@ export function buildWindowWsUrl(cfg: ServerConfig, socket: string, windowId: nu
     socket,
     id: String(windowId),
     token: cfg.token,
+    graphics: '1',
   });
   return `${wsBase}/ws/window?${params.toString()}`;
 }

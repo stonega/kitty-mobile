@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"image"
 	"io"
 	"log"
 	"os"
@@ -23,12 +24,10 @@ type screen int
 
 const (
 	picker screen = iota
-	setupPage
 	exiting
 	advanced
 	manageBridge
 	editPort
-	confirmPublic
 	starting
 	online
 	pairExisting
@@ -45,6 +44,7 @@ const (
 	namedTunnel
 	tailnet
 	localOnly
+	remoteURL
 	phoneModes = tailnet + 1
 )
 
@@ -62,6 +62,20 @@ func (m *uiModel) options() bridgeOptions {
 		cfg.tailscale = true
 	}
 	return cfg
+}
+
+// Blink-only timing from the original mobile loader, in milliseconds.
+var blinkGaps = [...]int{1200, 110, 180, 95}
+
+type blinkFrame struct {
+	generation uint64
+	index      int
+}
+
+func (b blinkFrame) next() tea.Cmd {
+	delay := time.Duration(blinkGaps[b.index]) * time.Millisecond
+	b.index = (b.index + 1) % len(blinkGaps)
+	return tea.Tick(delay, func(time.Time) tea.Msg { return b })
 }
 
 type pulse time.Time
@@ -108,8 +122,6 @@ type uiModel struct {
 	width, height            int
 	page                     screen
 	maintenance              maintenanceOptions
-	setup                    setupPlan
-	setupRemote              bool
 	mode                     connection
 	previousMode             connection
 	hasCF, hasTS             bool
@@ -121,20 +133,20 @@ type uiModel struct {
 	session                  *bridgeRun
 	info                     bridgeInfo
 	qr                       string
-	legacyQR                 bool
+	qrImage                  *image.RGBA
+	blink                    blinkFrame
+	blinking                 bool
+	imageSupport             tea.ImageSupportMsg
 	hidden, authenticated    bool
 	streams                  int64
 	now                      time.Time
 	failure                  string
 }
 
-func runTUI(ctx context.Context, base api.Config, version string, setup bool) (*uiModel, error) {
+func runTUI(ctx context.Context, base api.Config, version string) (*uiModel, error) {
 	model := &uiModel{
 		ctx: ctx, base: base, version: version, port: "8787", width: 80, height: 24,
 		zh: strings.HasPrefix(strings.ToLower(envOr("LC_ALL", envOr("LC_MESSAGES", os.Getenv("LANG")))), "zh"),
-	}
-	if setup {
-		model.page = setupPage
 	}
 	// Keep server diagnostics out of the inline UI. Startup errors
 	// and interactive approval instructions are shown by the model.
@@ -177,10 +189,7 @@ func tick() tea.Cmd {
 
 func (m *uiModel) Init() tea.Cmd {
 	m.check()
-	if m.page == setupPage {
-		m.setup = inspectSetup(m.base.SocketGlob)
-	}
-	return tick()
+	return tea.Batch(tick(), tea.RequestImageSupport)
 }
 
 func (m *uiModel) start() tea.Cmd {
@@ -204,7 +213,7 @@ func (m *uiModel) start() tea.Cmd {
 
 func (m *uiModel) stop() {
 	m.page = stopping
-	m.qr = ""
+	m.clearQR()
 	m.session.cancel()
 }
 
@@ -241,28 +250,24 @@ func (m *uiModel) activeRoute(mode connection, token string) (url, lock string) 
 	return "", ""
 }
 
-func (m *uiModel) pickerChoices() [phoneModes]connection {
-	if m.setupRemote {
-		return [phoneModes]connection{quickTunnel, namedTunnel, tailnet, lan}
-	}
-	return [phoneModes]connection{lan, quickTunnel, namedTunnel, tailnet}
-}
-
 func (m *uiModel) choose() tea.Cmd {
-	m.legacyQR = false
 	if m.mode == namedTunnel {
+		reviewed, wasRunning := m.named, m.namedRunning
 		m.check()
+		if m.named != reviewed || (wasRunning && !m.namedRunning) {
+			// A request to display an existing QR must not start a new tunnel.
+			// Show any changed hostname before accepting Enter as well.
+			m.page = picker
+			return nil
+		}
 	}
 	if m.mode == lan || m.mode == namedTunnel {
 		token := existingToken(m.base.Token)
 		if url, lock := m.activeRoute(m.mode, token); lock != "" {
-			m.page = pairExisting
-			m.pairLock = lock
-			// Setup ends with a visible QR even when reusing a running bridge.
-			m.hidden = !m.setupRemote
-			m.setupRemote = false
-			m.info = bridgeInfo{pair: pairingPayload{URL: url, Token: token}, started: time.Now()}
-			m.info.device, _ = openDevice(token)
+			m.page, m.pairLock = pairExisting, lock
+			m.hidden = false
+			m.info = bridgeInfo{pair: pairingPayload{URL: url, Token: token}, addr: "0.0.0.0:" + m.port, started: time.Now()}
+			m.info.device, _ = loadDevice(token, false)
 			m.updateQR()
 			return nil
 		}
@@ -274,10 +279,6 @@ func (m *uiModel) choose() tea.Cmd {
 			return nil
 		}
 	}
-	if m.mode == quickTunnel || m.mode == namedTunnel {
-		m.page = confirmPublic
-		return nil
-	}
 	return m.start()
 }
 
@@ -285,7 +286,7 @@ func (m *uiModel) leavePairing() {
 	m.page = picker
 	m.pairLock = ""
 	m.info = bridgeInfo{}
-	m.qr = ""
+	m.clearQR()
 	m.hidden = false
 	m.check()
 }
@@ -308,27 +309,52 @@ type exitRequest struct{}
 
 func (m *uiModel) quit() (tea.Model, tea.Cmd) {
 	m.page = exiting
-	m.qr = ""
+	m.clearQR()
 	m.info.pair = pairingPayload{}
 	return m, tea.Quit
 }
 
 func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
+	if frame, ok := message.(blinkFrame); ok {
+		if !m.blinking || frame.generation != m.blink.generation {
+			return m, nil
+		}
+		m.blink = frame
+		return m, frame.next()
+	}
+	model, cmd := m.update(message)
+	visible := (m.page == online || m.page == pairExisting) && m.qrImage != nil && !m.hidden
+	if visible != m.blinking {
+		m.blinking = visible
+		m.blink = blinkFrame{generation: m.blink.generation + 1}
+		if visible {
+			cmd = tea.Batch(cmd, m.blink.next())
+		}
+	}
+	return model, cmd
+}
+
+func (m *uiModel) update(message tea.Msg) (tea.Model, tea.Cmd) {
 	if m.page == exiting {
 		return m, nil
 	}
 	switch msg := message.(type) {
 	case exitRequest:
 		return m.quit()
+	case tea.ImageSupportMsg:
+		m.imageSupport = msg
+		if m.page == pairExisting || m.page == online {
+			m.updateQR()
+		}
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		if m.page == pairExisting || m.page == online {
-			m.updateQR()
+			m.resizeTextQR(m.info.pair)
 		}
 	case pulse:
 		m.now = time.Time(msg)
 		if m.page == pairExisting {
-			if m.now.Sub(m.info.started) >= time.Minute || !sessionLockHeld(m.pairLock) {
+			if m.now.Sub(m.info.started) >= time.Minute || !sessionLockHeld(m.pairLock) || existingToken(m.base.Token) != m.info.pair.Token {
 				m.leavePairing()
 			}
 		}
@@ -336,6 +362,7 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			authenticated, streams := m.info.server.ConnectionStats()
 			if authenticated && !m.authenticated {
 				m.hidden = true
+				m.qrImage = nil
 			}
 			m.authenticated, m.streams = authenticated, streams
 			sockets, _ := kitty.DiscoverSockets(m.base.SocketGlob)
@@ -343,14 +370,15 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if (m.page == online || m.page == pairExisting) && !m.hidden && m.info.device != nil {
 			next := m.currentPair()
-			if next.URL != m.info.pair.URL || !slices.Equal(next.Endpoints, m.info.pair.Endpoints) {
-				m.updateQR()
+			prev := m.info.pair
+			if next.URL != prev.URL || next.LocalURL != prev.LocalURL ||
+				!slices.Equal(next.Endpoints, prev.Endpoints) || !slices.Equal(next.CloudflareNamed, prev.CloudflareNamed) {
+				m.renderQR(next)
 			}
 		}
 		return m, tick()
 	case bridgeInfo:
 		if m.page == starting {
-			m.setupRemote = false
 			m.page = online
 			m.info = msg
 			m.now = msg.started
@@ -359,7 +387,7 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.session.next
 	case finished:
 		m.info = bridgeInfo{}
-		m.qr = ""
+		m.clearQR()
 		m.failure = ""
 		if m.page != stopping && msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 			m.page = failed
@@ -379,11 +407,6 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		switch m.page {
-		case setupPage:
-			if key == "esc" {
-				return m.quit()
-			}
-			m.setupKey(key)
 		case picker:
 			switch key {
 			case "up", "k", "shift+tab":
@@ -391,18 +414,8 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			case "down", "j", "tab":
 				m.mode = (m.mode + 1) % phoneModes
 			case "1", "2", "3", "4":
-				if key != "4" || !m.setupRemote {
-					m.mode = m.pickerChoices()[key[0]-'1']
-				}
-			case "s":
-				if m.setupRemote {
-					m.mode = lan
-					return m, m.choose()
-				}
+				m.mode = connection(key[0] - '1')
 			case "a":
-				if m.setupRemote {
-					break
-				}
 				m.previousMode = m.mode
 				m.mode = localOnly
 				m.page = advanced
@@ -414,12 +427,6 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				return m, m.choose()
 			case "esc":
-				if m.setupRemote {
-					m.setupRemote = false
-					m.page = setupPage
-					m.setup = inspectSetup(m.base.SocketGlob)
-					break
-				}
 				return m.quit()
 			}
 		case advanced:
@@ -457,31 +464,17 @@ func (m *uiModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			case len(key) == 1 && key[0] >= '0' && key[0] <= '9' && len(m.draftPort) < 5:
 				m.draftPort += key
 			}
-		case confirmPublic:
-			switch key {
-			case "y":
-				// A config edit must not silently switch the reviewed hostname.
-				if m.mode == namedTunnel && tunnel.FindNamedRoute(m.port) != m.named {
-					return m, m.choose()
-				}
-				return m, m.start()
-			case "n", "esc":
-				m.page = picker
-			}
 		case starting:
 			if key == "esc" {
 				m.stop()
 			}
 		case online, pairExisting:
 			switch key {
-			case "v":
-				if m.info.pair.Version == 2 {
-					m.legacyQR = !m.legacyQR
-					m.updateQR()
-				}
 			case "p", "space":
 				m.hidden = !m.hidden
-				if !m.hidden {
+				if m.hidden {
+					m.qrImage = nil
+				} else {
 					m.updateQR()
 				}
 			case "m", "esc":
@@ -530,13 +523,9 @@ func (m *uiModel) clean(s string) string {
 
 func (m *uiModel) currentPair() pairingPayload {
 	pair := m.info.pair
-	if m.mode == lan && m.info.device != nil {
-		addr := m.info.addr
-		if addr == "" {
-			addr = "0.0.0.0:" + m.port
-		}
-		pair.URL = deriveLANURL(addr, getOutboundIP)
-		if m.info.addr != "" {
+	if m.mode == lan && m.info.device != nil && m.info.addr != "" {
+		pair.URL = deriveLANURL(m.info.addr, getOutboundIP)
+		if m.page == online {
 			pair.LocalURL = pair.URL
 		}
 		pair.Token = m.info.device.token
@@ -544,15 +533,34 @@ func (m *uiModel) currentPair() pairingPayload {
 	return m.info.device.enrich(pair)
 }
 
-func (m *uiModel) updateQR() {
-	m.info.pair = m.currentPair()
-	pair := m.info.pair
-	m.qr = ""
+func (m *uiModel) clearQR() {
+	m.qr, m.qrImage = "", nil
+}
+
+func (m *uiModel) resizeTextQR(pair pairingPayload) {
 	if pair.URL == "" {
 		return
 	}
-	if m.legacyQR {
-		pair = pairingPayload{URL: pair.URL, LocalURL: pair.LocalURL, Token: pair.Token}
+	width := min(96, m.width)
+	// Prefer enough room for the instructions alongside a text QR.
+	if width >= 76 {
+		width -= 31
 	}
-	m.qr = pairingQR(pair, min(m.width, 96), m.height)
+	m.qr = pairingQR(pair, width, m.height)
+}
+
+func (m *uiModel) updateQR() {
+	m.renderQR(m.currentPair())
+}
+
+func (m *uiModel) renderQR(pair pairingPayload) {
+	m.info.pair = pair
+	m.clearQR()
+	if pair.URL == "" {
+		return
+	}
+	m.resizeTextQR(pair)
+	if !m.hidden && m.imageSupport.Protocol == tea.ImageProtocolKitty {
+		m.qrImage = pairingImage(pair)
+	}
 }

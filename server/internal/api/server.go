@@ -1164,6 +1164,8 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	ctx, cancel := context.WithCancel(r.Context())
+	var graphics sync.WaitGroup
+	defer graphics.Wait()
 	defer cancel()
 
 	// Channel to immediately wake the poller after user input.
@@ -1240,8 +1242,10 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		defer pollCancel()
 
 		// Refresh window metadata every ~1.2s (or on first frame)
+		sizeChanged := false
 		if cachedMeta == nil || time.Since(lastMetaFetch) >= 1200*time.Millisecond {
 			if meta, err := kitty.GetWindowMeta(pollCtx, socketPath, id); err == nil {
+				sizeChanged = cachedMeta == nil || meta.Columns != cachedMeta.Columns || meta.Lines != cachedMeta.Lines
 				cachedMeta = meta
 				lastMetaFetch = time.Now()
 			}
@@ -1278,7 +1282,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		}
 
 		status := deriveStatus(cachedMeta, now.Sub(lastChangeAt))
-		if changed || status != lastStatus || colorsChanged {
+		if changed || sizeChanged || status != lastStatus || colorsChanged {
 			lastStatus = status
 			hasSentOnce = true
 
@@ -1308,6 +1312,18 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 
 	// Send initial frame immediately
 	pollOnce()
+
+	if r.URL.Query().Get("graphics") == "1" {
+		graphics.Go(func() {
+			kitty.WatchGraphics(ctx, socketPath, id, func(image *kitty.Graphics) error {
+				err := writeWS(map[string]any{"type": "graphics", "image": image})
+				if err != nil {
+					cancel()
+				}
+				return err
+			})
+		})
+	}
 
 	pingTicker := time.NewTicker(s.cfg.PingInterval)
 	defer pingTicker.Stop()

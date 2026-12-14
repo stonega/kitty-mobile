@@ -43,7 +43,7 @@ func TestTailscaleServe(t *testing.T) {
     exec sleep 30`)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	tun, err := StartTailscale(ctx, "8787", io.Discard)
+	tun, err := StartTailscale(ctx, "8787", "8787", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,14 +94,14 @@ func TestTailscaleRequiresMatchingServeURL(t *testing.T) {
     echo 'https://other.example.ts.net:8787/'
     echo 'https://kitty.example.ts.net:8787/other'
     exit 1`)
-	if _, err := runServe(t.Context(), bin, "8787", testServeURL, time.Second, io.Discard); err == nil || !strings.Contains(err.Error(), "exited") {
+	if _, err := runServe(t.Context(), bin, "8787", "8787", testServeURL, time.Second, io.Discard); err == nil || !strings.Contains(err.Error(), "exited") {
 		t.Fatalf("expected early exit, got %v", err)
 	}
 }
 
 func TestTailscaleApprovalTimeout(t *testing.T) {
 	bin := fakeTailscale(t, "exec sleep 30")
-	if _, err := runServe(t.Context(), bin, "8787", testServeURL, 100*time.Millisecond, io.Discard); err == nil || !strings.Contains(err.Error(), "timed out") {
+	if _, err := runServe(t.Context(), bin, "8787", "8787", testServeURL, 100*time.Millisecond, io.Discard); err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("expected timeout, got %v", err)
 	}
 }

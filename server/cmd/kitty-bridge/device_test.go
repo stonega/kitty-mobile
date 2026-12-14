@@ -74,7 +74,7 @@ func TestLiveDeviceRouteSnapshot(t *testing.T) {
 	lan := "http://192.168.1.20:8787"
 	named := "https://bridge.example.com"
 	ts := "https://laptop.example.ts.net:9876"
-	pair := pairingPayload{URL: named, LocalURL: lan, Token: m.base.Token}
+	pair := pairingPayload{URL: named, LocalURL: lan, Token: m.base.Token, CloudflareNamed: []string{named}}
 	ra, err := a.publish(pair, "")
 	if err != nil {
 		t.Fatal(err)
@@ -86,6 +86,9 @@ func TestLiveDeviceRouteSnapshot(t *testing.T) {
 	}
 	defer rb()
 	qr := a.enrich(pair)
+	if fromTS := b.enrich(pairingPayload{URL: ts}); !slices.Equal(fromTS.CloudflareNamed, []string{named}) {
+		t.Fatal("a named tunnel should be identified even when paired from Tailscale")
+	}
 	if qr.DeviceID != a.id || qr.Version != 2 || !slices.Equal(qr.Endpoints, []string{ts}) {
 		t.Fatal("missing live pairing routes")
 	}
@@ -94,7 +97,7 @@ func TestLiveDeviceRouteSnapshot(t *testing.T) {
 	}
 	compact := compactPairing(qr)
 	parts := strings.SplitN(compact, ":", 3)
-	if len(parts) != 3 || parts[0] != "km2" || parts[2] != named {
+	if len(parts) != 3 || parts[0] != "km2" || parts[2] != named+"|"+ts+"|"+lan {
 		t.Fatal("compact bootstrap URL missing")
 	}
 	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -126,6 +129,12 @@ func TestLiveDeviceRouteSnapshot(t *testing.T) {
 		t.Fatal("invalid snapshot")
 	}
 	sig, _ := hex.DecodeString(envelope.Signature)
+	var snapshot struct {
+		Named []string `json:"cloudflare_named"`
+	}
+	if json.Unmarshal([]byte(envelope.Payload), &snapshot) != nil || !slices.Equal(snapshot.Named, []string{named}) {
+		t.Fatal("the signed snapshot should only identify the named tunnel")
+	}
 	pub, _ := hex.DecodeString(qr.DeviceID)
 	if !ed25519.Verify(pub, []byte(envelope.Payload), sig) || !strings.Contains(envelope.Payload, ts) || !strings.Contains(envelope.Payload, nonce) {
 		t.Fatal("incorrect signed routes")

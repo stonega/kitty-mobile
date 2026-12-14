@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Alert,
   BackHandler,
@@ -24,12 +24,15 @@ import {
   fetchMetrics,
   fetchSessions,
   resolveBestEndpoint,
+  resolveForPairing,
+  type ResolvedEndpoint,
 } from '../lib/api';
+import { DeviceUnreachableError, refreshScannedLan } from '../lib/deviceRoutes';
 import {
   applyPairingQr,
   isTailnet,
-  getServerUrls,
   normalizeServerConfig,
+  requiresTailscale,
   serverDraft,
 } from '../lib/serverProfiles';
 import {
@@ -38,11 +41,12 @@ import {
   useAppTheme,
 } from '../lib/appTheme';
 import { AppSheet, SheetFooter } from '../components/AppSheet';
+import { TailscaleGuide } from '../components/TailscaleGuide';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../lib/i18n';
 import { hasPhotoAccess } from '../lib/captureImages';
 import { dictation } from '../lib/speechModels';
-import { StatusLed } from '../components/StatusLed';
+import { ConnectionRows, ServerCard } from '../components/ServerCard';
 import { KittyLoader } from '../components/KittyLoader';
 import { SegmentedMeter } from '../components/SegmentedMeter';
 import {
@@ -68,7 +72,8 @@ interface SettingsScreenProps {
   connection: ServerConfig | null;
   profiles: ServerProfile[];
   activeProfileId: string | null;
-  onSaveProfiles: (profiles: ServerProfile[], activeId: string | null) => Promise<void>;
+  onSaveProfiles: (profiles: ServerProfile[], activeId: string | null, tested?: ResolvedEndpoint | null) => Promise<void>;
+  onEditingChange: (editing: boolean) => void;
   homeLayout: HomeLayoutMode;
   onChangeHomeLayout: (mode: HomeLayoutMode) => void;
   displayMode: SessionDisplayMode;
@@ -91,7 +96,7 @@ interface SettingsScreenProps {
 
 const DESKTOP_INSTALL_CMD =
   'curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup';
-const DESKTOP_START_CMD = '~/.local/bin/kitty-bridge';
+const DESKTOP_START_CMD = '~/.local/bin/kitty-bridge start';
 
 function generateProfileId(): string {
   return `profile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -123,6 +128,7 @@ export function SettingsScreen({
   profiles,
   activeProfileId,
   onSaveProfiles,
+  onEditingChange,
   homeLayout,
   onChangeHomeLayout,
   displayMode,
@@ -148,16 +154,28 @@ export function SettingsScreen({
     profiles.find((p) => p.id === activeProfileId) ?? profiles[0] ?? null;
   const [draft, setDraft] = useState(() => serverDraft(initialActive));
   const { id: editingId, name, remoteUrl, localUrls, token } = draft;
+  const needsTailscale = requiresTailscale(draft);
+  const hasTailscale = draft.remoteUrls?.some(isTailnet);
   const localFields = localUrls.length ? localUrls : [''];
   const [testing, setTesting] = useState(false);
-  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string; retryTailnet?: boolean; synced?: boolean } | null>(null);
   const [editorOpen, setEditorOpen] = useState(profiles.length === 0);
   const [setupGuideOpen, setSetupGuideOpen] = useState(profiles.length === 0);
   const [manualInputOpen, setManualInputOpen] = useState(profiles.length > 0);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const scanRef = useRef<{ received: boolean } | null>(null);
   const [permission, requestPermission] = useCameraPermissions();
   const [autoCapture, setAutoCapture] = useState(false);
+
+  useEffect(() => {
+    if (!editorOpen) return;
+    onEditingChange(true);
+    return () => {
+      scanRef.current = null;
+      onEditingChange(false);
+    };
+  }, [editorOpen, onEditingChange]);
 
   useEffect(() => {
     if (Platform.OS === 'web') return;
@@ -250,7 +268,7 @@ export function SettingsScreen({
 
   const handleSelectProfile = async (profile: ServerProfile) => {
     await onSaveProfiles(profiles, profile.id);
-    setStatusMsg({ ok: true, text: `已切换到「${profile.name}」` });
+    setStatusMsg({ ok: true, text: t('settings.switchedProfile', { name: profile.name }) });
   };
 
   const [deleteTarget, setDeleteTarget] = useState<ServerProfile | null>(null);
@@ -292,23 +310,59 @@ export function SettingsScreen({
         return;
       }
     }
+    scanRef.current = { received: false };
     setScannerOpen(true);
   };
 
-  const handleBarcodeScanned = ({ data }: { data: string }) => {
+  const handleBarcodeScanned = async ({ data }: { data: string }) => {
+    const scan = scanRef.current;
+    if (!scan || scan.received || !scannerOpen) return;
+    scan.received = true;
     setScannerOpen(false);
+    let parsed: ReturnType<typeof applyPairingQr>;
     try {
-      const { merged, ...next } = applyPairingQr(data, profiles, draft);
-      if (!next.name && !next.deviceId) next.name = deriveNameFromUrl(next.remoteUrl || next.localUrls[0]);
-      setDraft(next);
-      setManualInputOpen(true);
-      setSetupGuideOpen(false);
+      parsed = applyPairingQr(data, profiles, draft);
+    } catch {
+      setStatusMsg({ ok: false, text: t('settings.qrInvalid') });
+      return;
+    }
+    const { merged, ...next } = parsed;
+    if (!next.name && !next.deviceId) next.name = deriveNameFromUrl(next.remoteUrl || next.localUrls[0]);
+    setDraft(next);
+    setManualInputOpen(true);
+    setSetupGuideOpen(false);
+    const saved = profiles.find(p => p.id === next.id);
+    const refresh = refreshScannedLan(saved, next);
+    if (!refresh) {
       setStatusMsg({
         ok: true,
         text: merged ? t('settings.qrMerged', { name: next.name }) : t('settings.qrFilled'),
       });
-    } catch {
-      setStatusMsg({ ok: false, text: t('settings.qrInvalid') });
+      return;
+    }
+    setTesting(true);
+    setStatusMsg(null);
+    try {
+      const { profile, result } = await refresh;
+      if (scanRef.current !== scan) return;
+      if (profile !== saved) {
+        const updated = profiles.map(p => p.id === profile.id ? profile : p);
+        await onSaveProfiles(updated, activeProfileId, profile.id === activeProfileId ? result : undefined);
+      }
+      if (scanRef.current !== scan) return;
+      setDraft({ ...serverDraft(profile), name: next.name, allowPublic: next.allowPublic });
+      setStatusMsg({
+        ok: true,
+        synced: profile.name === next.name && profile.allowPublic === next.allowPublic,
+        text: t('settings.routesSynced', { name: profile.name, address: profile.localUrl ?? '' }).trim(),
+      });
+    } catch (error) {
+      if (scanRef.current === scan) {
+        setStatusMsg({ ok: false, text: t(error instanceof DeviceUnreachableError
+          ? 'settings.bridgeUnreachable' : 'settings.deviceOffline') });
+      }
+    } finally {
+      setTesting(false);
     }
   };
 
@@ -326,37 +380,47 @@ export function SettingsScreen({
     setTesting(true);
     setStatusMsg(null);
     try {
-      const resolved = await resolveBestEndpoint(candidate).catch(err => {
+      const resolved = await resolveForPairing(candidate, !editingId).catch(err => {
+        if (err instanceof DeviceUnreachableError) throw err;
         if (candidate.deviceId) throw new Error(t('settings.deviceOffline'));
         throw err;
       });
-      if (resolved.latencyMs === undefined) await checkHealth(resolved.url);
-      const sessions = await fetchSessions({ url: resolved.url, token: candidate.token });
+      if (resolved && resolved.latencyMs === undefined) await checkHealth(resolved.url);
+      const sessions = resolved ? await fetchSessions({ url: resolved.url, token: candidate.token }) : null;
       const profile: ServerProfile = {
         id: editingId ?? generateProfileId(),
-        name: name.trim() || resolved.verified?.name || deriveNameFromUrl(candidate.url),
-        ...(resolved.verified?.config ?? candidate),
+        name: name.trim() || resolved?.verified?.name || deriveNameFromUrl(candidate.url),
+        ...(resolved?.verified?.config ?? candidate),
       };
       const nextProfiles = editingId
         ? profiles.map((p) => p.id === editingId ? profile : p)
         : [...profiles, profile];
 
-      await onSaveProfiles(nextProfiles, profile.id);
+      await onSaveProfiles(nextProfiles, profile.id, resolved);
       setDraft(serverDraft(profile));
       setStatusMsg({
         ok: true,
-        text: t('settings.connectSuccess', {
+        text: resolved && sessions ? t('settings.connectSuccess', {
           route: resolved.route.toUpperCase(),
           count: sessions.instances.length,
-        }),
+        }) : t('settings.tailnetSaved'),
       });
       setTimeout(() => {
         setEditorOpen(false);
         if (profiles.length === 0) {
           onBack();
         }
-      }, 600);
+      }, resolved ? 600 : 2200);
     } catch (err) {
+      if (err instanceof DeviceUnreachableError) {
+        const retryTailnet = requiresTailscale(candidate);
+        setStatusMsg({
+          ok: false,
+          retryTailnet,
+          text: t(retryTailnet ? 'settings.tailnetOffline' : 'settings.bridgeUnreachable'),
+        });
+        return;
+      }
       setStatusMsg({
         ok: false,
         text: err instanceof Error ? err.message : '连接失败',
@@ -408,98 +472,17 @@ export function SettingsScreen({
             </View>
 
             <View style={styles.profilesList}>
-              {profiles.map((profile) => {
-                const { remoteUrl: remote, localUrls: locals } = getServerUrls(profile);
-                const isActive = profile.id === activeProfileId;
-                const isEditing = editorOpen && profile.id === editingId;
-                return (
-                  <View
-                    key={profile.id}
-                    style={[
-                      styles.profileCard,
-                      { backgroundColor: palette.surface, borderColor: palette.border },
-                      isActive && { borderColor: palette.success },
-                      isEditing && { borderColor: palette.accent },
-                    ]}
-                  >
-                    <TouchableOpacity
-                      style={styles.profileSelectArea}
-                      onPress={() => handleSelectProfile(profile)}
-                      activeOpacity={0.75}
-                    >
-                      <StatusLed
-                        tone={isActive ? 'success' : 'idle'}
-                        size={8}
-                      />
-                      <View style={styles.profileInfo}>
-                        <View style={styles.profileNameRow}>
-                          <Text style={[styles.profileName, { color: palette.text }]} numberOfLines={1}>
-                            {profile.name}
-                          </Text>
-                          {isActive && (
-                            <View
-                              style={[
-                                styles.activePillBox,
-                                {
-                                  backgroundColor: palette.recessed,
-                                  borderColor: `${palette.success}66`,
-                                },
-                              ]}
-                            >
-                              <Text style={[styles.activePill, { color: palette.success }]}>
-                                ACTIVE
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-                        {(profile.remoteUrls ?? (remote ? [remote] : [])).map(address => (
-                          <Text key={address} style={[styles.profileUrl, { color: palette.textMuted }]} numberOfLines={1}>
-                            {isTailnet(address) ? 'Tailscale · ' : ''}{address}
-                          </Text>
-                        ))}
-                        {locals.map((url) => (
-                          <Text key={url} style={[styles.profileLocalUrl, { color: palette.success }]} numberOfLines={1}>
-                            LAN · {url}
-                          </Text>
-                        ))}
-                      </View>
-                    </TouchableOpacity>
-
-                    <View style={styles.profileActions}>
-                      <TouchableOpacity
-                        onPress={() => startEditProfile(profile)}
-                        style={[
-                          styles.profileActionBtn,
-                          {
-                            backgroundColor: palette.surfaceElevated,
-                            borderColor: isEditing ? palette.accent : palette.border,
-                          },
-                        ]}
-                        accessibilityLabel={`Edit ${profile.name}`}
-                      >
-                        <Ionicons
-                          name="create-outline"
-                          size={16}
-                          color={isEditing ? palette.accent : palette.textMuted}
-                        />
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        onPress={() => handleDeleteProfile(profile)}
-                        style={[
-                          styles.profileActionBtn,
-                          {
-                            backgroundColor: palette.surfaceElevated,
-                            borderColor: palette.border,
-                          },
-                        ]}
-                        accessibilityLabel={`Delete ${profile.name}`}
-                      >
-                        <Ionicons name="trash-outline" size={16} color={palette.danger} />
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                );
-              })}
+              {profiles.map(profile => (
+                <ServerCard
+                  key={profile.id}
+                  profile={profile}
+                  selected={profile.id === initialActive?.id}
+                  currentUrl={connection?.url}
+                  onSelect={() => handleSelectProfile(profile)}
+                  onEdit={() => startEditProfile(profile)}
+                  onDelete={() => handleDeleteProfile(profile)}
+                />
+              ))}
             </View>
           </View>
         )}
@@ -977,7 +960,7 @@ export function SettingsScreen({
         title={t(editingId ? 'settings.editServer' : 'settings.addServer')}
         icon="server-outline"
         action={editingId && profiles.length > 0 ? (
-          <TouchableOpacity onPress={startNewProfile} hitSlop={6}>
+          <TouchableOpacity onPress={startNewProfile} disabled={testing} hitSlop={6}>
             <Text style={[styles.resetFormText, { color: palette.accent }]}>{t('settings.switchToAdd')}</Text>
           </TouchableOpacity>
         ) : null}
@@ -991,6 +974,7 @@ export function SettingsScreen({
         >
           <TouchableOpacity
             onPress={handleOpenScanner}
+            disabled={testing}
             style={[
               styles.qrBtn,
               { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
@@ -999,6 +983,11 @@ export function SettingsScreen({
             <Ionicons name="qr-code-outline" size={20} color={palette.accent} />
             <Text style={[styles.qrBtnText, { color: palette.accent }]}>{t('settings.scanQr')}</Text>
           </TouchableOpacity>
+
+          {hasTailscale && (
+            <TailscaleGuide key={draft.deviceId} offline={!!statusMsg?.retryTailnet}
+              publicDisabled={!draft.allowPublic && !!draft.remoteUrls?.some(url => !isTailnet(url))} />
+          )}
 
           <View
             style={[
@@ -1076,7 +1065,11 @@ export function SettingsScreen({
                 <Text style={[styles.label, { color: palette.text }]}>{t('settings.nameLabel')}</Text>
                 <TextInput
                   value={name}
-                  onChangeText={(name) => setDraft({ ...draft, name })}
+                  editable={!testing}
+                  onChangeText={(name) => {
+                    setDraft({ ...draft, name });
+                    if (statusMsg?.synced) setStatusMsg(null);
+                  }}
                   placeholder={t('settings.namePlaceholder')}
                   placeholderTextColor={palette.textMuted}
                   autoCorrect={false}
@@ -1092,17 +1085,18 @@ export function SettingsScreen({
                   <Text style={[styles.label, { color: palette.text }]}>
                     {t('settings.deviceRoutes')} · {draft.deviceId.slice(0, 12)}
                   </Text>
-                  {[...localUrls, ...(draft.remoteUrls ?? [])].map(address => (
-                    <Text key={address} selectable style={[styles.hint, { color: palette.text }]}>
-                      {isTailnet(address) ? 'Tailscale · ' : ''}{address}
-                    </Text>
-                  ))}
+                  <ConnectionRows config={draft} selectable />
                   <View style={styles.lanRow}>
                     <Text style={[styles.label, { flex: 1, color: palette.text }]}>{t('settings.allowPublic')}</Text>
-                    <Switch value={draft.allowPublic === true}
-                      onValueChange={allowPublic => setDraft({ ...draft, allowPublic })} />
+                    <Switch value={draft.allowPublic === true} disabled={testing}
+                      onValueChange={allowPublic => {
+                        setDraft({ ...draft, allowPublic });
+                        setStatusMsg(null);
+                      }} />
                   </View>
-                  <Text style={[styles.hint, { color: palette.textMuted }]}>{t('settings.deviceRecovery')}</Text>
+                  {!needsTailscale && (
+                    <Text style={[styles.hint, { color: palette.textMuted }]}>{t('settings.deviceRecovery')}</Text>
+                  )}
                 </View>
               ) : (
               <>
@@ -1199,7 +1193,7 @@ export function SettingsScreen({
             <Text
               accessibilityLiveRegion="polite"
               style={[styles.editorStatus, { color: statusMsg.ok ? palette.success : palette.danger }]}
-              numberOfLines={2}
+              numberOfLines={statusMsg.retryTailnet ? undefined : 2}
             >
               {statusMsg.text}
             </Text>
@@ -1223,7 +1217,7 @@ export function SettingsScreen({
             </TouchableOpacity>
           ) : (
             <TouchableOpacity
-              onPress={handleTestAndSave}
+              onPress={statusMsg?.synced ? () => setEditorOpen(false) : handleTestAndSave}
               disabled={testing}
               style={[
                 styles.saveBtn,
@@ -1235,7 +1229,7 @@ export function SettingsScreen({
                 <KittyLoader size="xs" color={palette.accentText} />
               ) : (
                 <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
-                  {t(editingId ? 'settings.testUpdate' : 'settings.testAdd')}
+                  {t(statusMsg?.synced ? 'common.close' : statusMsg?.retryTailnet ? 'settings.retrySave' : editingId ? 'settings.testUpdate' : 'settings.testAdd')}
                 </Text>
               )}
             </TouchableOpacity>
@@ -1353,73 +1347,7 @@ const styles = StyleSheet.create({
     fontWeight: '700',
   },
   profilesList: {
-    gap: 8,
-  },
-  profileCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: 12,
-    borderRadius: 6,
-    backgroundColor: '#161b22',
-    borderWidth: 1,
-    borderColor: '#30363d',
-    gap: 8,
-  },
-  profileCardActive: {
-    borderColor: '#059669',
-  },
-  profileCardEditing: {
-    borderColor: '#388bfd',
-  },
-  profileSelectArea: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  profileInfo: {
-    flex: 1,
-    gap: 2,
-  },
-  profileNameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  profileName: {
-    color: '#e6edf3',
-    fontSize: 15,
-    fontWeight: '600',
-    flexShrink: 1,
-  },
-  activePillBox: {
-    paddingHorizontal: 5,
-    paddingVertical: 1.5,
-    borderRadius: 3,
-    borderWidth: 1,
-  },
-  activePill: {
-    color: '#34d399',
-    fontFamily: MONO_FONT,
-    fontSize: 10,
-    fontWeight: '700',
-    letterSpacing: 0.7,
-  },
-  profileUrl: {
-    color: '#8b949e',
-    fontFamily: MONO_FONT,
-    fontSize: 11,
-  },
-  profileLocalUrl: {
-    color: '#34d399',
-    fontFamily: MONO_FONT,
-    fontSize: 10,
-  },
-  profileActions: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+    gap: 12,
   },
   profileActionBtn: {
     width: 36,

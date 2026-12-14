@@ -65,12 +65,9 @@ func TestPickerDefaultsAndModes(t *testing.T) {
 	if !m.zh || !strings.Contains(m.View().Content, "免注册") {
 		t.Fatal("Chinese account-free instructions missing")
 	}
-	press(m, tea.KeyEnter)
-	press(m, tea.KeyEnter)
-	if m.page != confirmPublic || m.session != nil {
-		t.Fatal("Enter alone published a tunnel")
+	if m.page != picker || m.session != nil || !strings.Contains(m.View().Content, "公网") {
+		t.Fatal("picker must explain public access before starting")
 	}
-	press(m, tea.KeyEsc)
 	press(m, 'p')
 	for _, ch := range "99999" {
 		press(m, ch)
@@ -174,11 +171,10 @@ func TestPickerReusesLANBridge(t *testing.T) {
 	if cmd := press(other, tea.KeyEnter); cmd != nil || other.page != pairExisting || other.session != nil {
 		t.Fatal("started a second listener instead of reusing the running bridge")
 	}
-	if !other.hidden || other.info.pair.URL != owner.info.pair.LocalURL || other.info.pair.LocalURL != "" ||
-		other.info.pair.Token != token || !strings.Contains(other.View().Content, "Wi-Fi bridge already running") {
+	if other.hidden || other.info.pair.URL != owner.info.pair.LocalURL || other.info.pair.LocalURL != "" ||
+		other.info.pair.Token != token {
 		t.Fatal("wrong LAN pairing details")
 	}
-	press(other, 'p')
 	if other.info.pair.URL != "" && !strings.Contains(other.View().Content, "████") {
 		t.Fatal("could not reveal the LAN pairing QR")
 	}
@@ -305,17 +301,15 @@ exec /bin/sleep 30
 	if !strings.Contains(m.View().Content, "Configured") {
 		t.Fatal("new port did not refresh named tunnel status")
 	}
-	press(m, tea.KeyEnter)
-	press(m, tea.KeyEnter)
-	if m.page != confirmPublic || m.session != nil || !strings.Contains(m.View().Content, "https://old.example.com") {
+	if m.page != picker || m.session != nil || !strings.Contains(m.View().Content, "https://old.example.com") {
 		t.Fatal("name must be confirmed before publishing")
 	}
 	writeConfig("bridge.example.com")
-	press(m, 'y')
-	if m.page != confirmPublic || m.session != nil || !strings.Contains(m.View().Content, "https://bridge.example.com") {
+	press(m, tea.KeyEnter)
+	if m.page != picker || m.session != nil || !strings.Contains(m.View().Content, "https://bridge.example.com") {
 		t.Fatal("config changed without a second confirmation")
 	}
-	wait := advance(t, m, press(m, 'y'))
+	wait := advance(t, m, press(m, tea.KeyEnter))
 	if m.page != online || m.info.pair.URL != "https://bridge.example.com" || m.info.pair.LocalURL != "" ||
 		m.info.addr != "127.0.0.1:"+port || m.qr == "" {
 		t.Fatalf("wrong named tunnel state: %v", m.failure)
@@ -339,16 +333,19 @@ exec /bin/sleep 30
 	press(other, '3')
 	other.base.Token = "different"
 	press(other, tea.KeyEnter)
-	if other.page != confirmPublic || other.qr != "" {
+	if other.page != picker || other.namedRunning || other.session != nil {
+		t.Fatal("a vanished route must not start a new public tunnel")
+	}
+	advance(t, other, press(other, tea.KeyEnter))
+	if other.page != failed || other.qr != "" {
 		t.Fatal("reused another token's session")
 	}
 	press(other, tea.KeyEsc)
 	other.base.Token = m.base.Token
 	press(other, tea.KeyEnter)
-	if other.page != pairExisting || other.session != nil || !other.hidden || !strings.Contains(other.View().Content, "already running") {
+	if other.page != pairExisting || other.session != nil || other.hidden {
 		t.Fatal("did not recognize an existing named tunnel")
 	}
-	press(other, 'p')
 	if !strings.Contains(other.View().Content, "████") {
 		t.Fatal("existing pairing QR missing")
 	}
@@ -389,10 +386,27 @@ func TestPickerQuickPairAndStop(t *testing.T) {
 		t.Fatal(err)
 	}
 	press(m, '2')
-	press(m, tea.KeyEnter)
-	wait := advance(t, m, press(m, 'y'))
+	wait := advance(t, m, press(m, tea.KeyEnter))
 	if m.page != online || m.info.pair.URL != url || m.info.pair.LocalURL != "" || !strings.HasPrefix(m.info.addr, "127.0.0.1:") {
 		t.Fatalf("unexpected remote connection or failure: %s", m.failure)
+	}
+	// A single backup LAN address lives in LocalURL, outside Endpoints.
+	// Moving between networks must refresh the QR even with a stable tunnel.
+	for _, local := range []string{"http://192.168.1.42:8787", "http://192.168.2.55:8787"} {
+		release, err := m.info.device.publish(pairingPayload{URL: local, LocalURL: local}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := m.qr
+		m.Update(pulse(time.Now()))
+		release()
+		if m.info.pair.LocalURL != local || m.info.pair.URL != url || m.qr == before || m.qr == "" {
+			t.Fatal("the visible tunnel QR did not follow the Wi-Fi address")
+		}
+	}
+	m.Update(pulse(time.Now()))
+	if m.info.pair.LocalURL != "" {
+		t.Fatal("stopped LAN address still present in QR")
 	}
 	view := m.View().Content
 	if !strings.Contains(view, "████") || strings.Contains(view, m.base.Token) {
@@ -459,16 +473,14 @@ func TestPickerQuickPairAndStop(t *testing.T) {
 func TestPickerFailedStartAndCancel(t *testing.T) {
 	m := testModel(t)
 	press(m, '2')
-	press(m, tea.KeyEnter)
-	advance(t, m, press(m, 'y'))
+	advance(t, m, press(m, tea.KeyEnter))
 	if m.page != failed || !strings.Contains(m.View().Content, "cloudflared") {
 		t.Fatal("missing install guidance")
 	}
 	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "cloudflared"), []byte("#!/bin/sh\nexec /bin/sleep 30\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	press(m, 'r')
-	wait := press(m, 'y')
+	wait := press(m, 'r')
 	press(m, tea.KeyEsc)
 	advance(t, m, wait)
 	if m.page != picker || m.session != nil {
@@ -483,7 +495,7 @@ func TestPickerSizeAndErrorSafety(t *testing.T) {
 	if strings.Contains(m.failure, m.base.Token) || strings.Contains(m.failure, "\x1b") {
 		t.Fatal("unsafe diagnostic")
 	}
-	for _, page := range []screen{setupPage, picker, advanced, manageBridge, editPort, confirmPublic, failed, confirmStop, stopping} {
+	for _, page := range []screen{picker, advanced, manageBridge, editPort, failed, confirmStop, stopping} {
 		m.page = page
 		for _, zh := range []bool{true, false} {
 			m.zh = zh

@@ -23,6 +23,11 @@ func TestMaintenanceFlags(t *testing.T) {
 		"":                                    {},
 		"-addr 127.0.0.1:8787":                {},
 		"setup":                               {action: setupCommand},
+		"qrcode":                              {action: qrcodeCommand},
+		"start":                               {action: startCommand},
+		"restart":                             {action: restartCommand},
+		"stop":                                {action: stopCommand},
+		"--start":                             {action: startCommand},
 		"-setup --dry-run":                    {action: setupCommand, dryRun: true},
 		"-uninstall-service":                  {action: serviceOnly, yes: true},
 		"uninstall":                           {action: uninstall},
@@ -37,6 +42,7 @@ func TestMaintenanceFlags(t *testing.T) {
 		}
 	}
 	for _, args := range []string{"uninstal", "--yes", "-dry-run", "-purge-config", "-reinstall -purge-config",
+		"status", "--status", "start --stop", "restart --yes", "stop --dry-run", "start --addr :8000", "qrcode --yes", "qrcode --start", "status --dry-run", "status --addr :8888", "qrcode --setup",
 		"-tui", "setup --yes", "setup --addr 127.0.0.1:0", "setup --uninstall", "setup --install-dir dir",
 		"uninstall --reinstall", "reset-config -version", "uninstall -addr 127.0.0.1:0", "-uninstall extra",
 		"-uninstall-service --purge-config", "-reset-config --install-dir dir", "uninstall --yes=false extra"} {

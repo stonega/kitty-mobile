@@ -53,7 +53,7 @@ expect 'Choose one'
 if sh scripts/install.sh --tailscale --tunnel > "$work/log" 2>&1; then exit 1; fi
 expect 'Choose one'
 if sh scripts/install.sh --service --lan > "$work/log" 2>&1; then exit 1; fi
-expect 'foreground pairing'
+expect 'install --service separately'
 run_installer --tailscale
 expect 'Output is redirected'
 expect '" -addr 127.0.0.1:8787 -tailscale'

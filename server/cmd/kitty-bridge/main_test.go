@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"net"
 	"testing"
 )
 
@@ -51,6 +52,34 @@ func TestResolveListenAddr(t *testing.T) {
 				t.Fatalf("resolveListenAddr() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestSelectLANIPAfterWifiChange(t *testing.T) {
+	interfaces := []net.Interface{
+		{Name: "docker0", Flags: net.FlagUp},
+		{Name: "wlan0"}, // Old network
+		{Name: "wlo1", Flags: net.FlagUp},
+		{Name: "en0", Flags: net.FlagUp},
+	}
+	ips := map[string]string{
+		"docker0": "172.17.0.1", "wlan0": "192.168.50.42", "wlo1": "192.168.60.55", "en0": "10.0.0.5",
+	}
+	addrs := func(iface *net.Interface) ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP(ips[iface.Name])}}, nil
+	}
+	for _, tc := range []struct{ route, want string }{
+		{"", "192.168.60.55"},
+		{"100.64.0.10", "192.168.60.55"},
+		{"10.8.0.3", "192.168.60.55"},
+		{"10.0.0.5", "10.0.0.5"},
+	} {
+		if got := selectLANIP(net.ParseIP(tc.route), interfaces, addrs); got != tc.want {
+			t.Errorf("default route %q got %q, want %q", tc.route, got, tc.want)
+		}
+	}
+	if got := selectLANIP(nil, interfaces[:2], addrs); got != "" {
+		t.Fatalf("lost Wi-Fi but still advertising %q", got)
 	}
 }
 

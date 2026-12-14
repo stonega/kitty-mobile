@@ -3,6 +3,7 @@ package kitty
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -88,6 +89,7 @@ type Instance struct {
 
 type rcRequest struct {
 	Cmd        string         `json:"cmd"`
+	Async      string         `json:"async,omitempty"`
 	Version    []int          `json:"version"`
 	NoResponse bool           `json:"no_response,omitempty"`
 	Payload    map[string]any `json:"payload,omitempty"`
@@ -145,6 +147,10 @@ func encodeCommandFrame(cmd string, payload map[string]any) ([]byte, error) {
 		Cmd:     cmd,
 		Version: rcVersion,
 		Payload: payload,
+	}
+	if cmd == "screenshot" {
+		// Kitty sends asynchronous replies only for requests with a unique ID.
+		req.Async = rand.Text()
 	}
 	rawReq, err := json.Marshal(req)
 	if err != nil {
@@ -216,8 +222,13 @@ func SendCommand(ctx context.Context, socketPath, cmd string, payload map[string
 	for {
 		n, readErr := conn.Read(tmp)
 		if n > 0 {
+			if cmd == "screenshot" && buf.Len()+n > 24<<20 {
+				return nil, errors.New("kitty screenshot response too large")
+			}
+			// Include a possible partial terminator from the previous read.
+			start := max(0, buf.Len()-len(suffixBytes)+1)
 			buf.Write(tmp[:n])
-			if bytes.Contains(buf.Bytes(), suffixBytes) {
+			if bytes.Contains(buf.Bytes()[start:], suffixBytes) {
 				break
 			}
 		}

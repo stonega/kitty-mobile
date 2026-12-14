@@ -66,7 +66,8 @@ test('manual LAN entries are normalized, deduplicated and removable across saves
   assert.deepEqual(draft.localUrls, [home]);
   draft.localUrls.push(' ', ' 10.0.0.3:8787/ ', office, home + '/');
   const saved = normalizeServerConfig(draft);
-  assert.equal(saved.url, tunnel);
+  assert.equal(saved.url, home);
+  assert.equal(saved.remoteUrl, tunnel);
   assert.equal(saved.localUrl, home);
   assert.deepEqual(saved.localUrls, [home, office]);
 
@@ -128,7 +129,7 @@ test('a LAN-only QR with identical url and local_url contributes a single addres
   assert.deepEqual(normalizeServerConfig({ url: home }).localUrls, [home]);
 });
 
-test('LAN probes race without credentials, cancel slow probes and skip the tunnel on success', async (t) => {
+test('LAN probes race without credentials and skip the healthy tunnel when a LAN answers', async (t) => {
   const probes = [];
   let slow;
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -148,7 +149,7 @@ test('LAN probes race without credentials, cancel slow probes and skip the tunne
   assert.equal(slow.aborted, true);
 });
 
-test('all LAN probes time out together before falling back to the tunnel', async (t) => {
+test('all LAN probes share a deadline when no tunnel is configured', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const signals = [];
   t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
@@ -156,13 +157,13 @@ test('all LAN probes time out together before falling back to the tunnel', async
     signals.push(signal);
     return new Promise(() => {});
   });
-  const pending = resolveBestEndpoint({ ...profile, localUrls: [home, office] });
+  const pending = resolveBestEndpoint({ url: home, token: 'test', localUrls: [home, office] });
   assert.equal(signals.length, 2);
   t.mock.timers.tick(650);
   assert.ok(signals.every((signal) => signal.aborted));
   const resolved = await pending;
-  assert.equal(resolved.route, 'remote');
-  assert.equal(resolved.url, tunnel);
+  assert.equal(resolved.route, 'lan');
+  assert.equal(resolved.url, home);
 });
 
 test('a previously selected LAN can change on reconnect even without a tunnel', async (t) => {
@@ -178,7 +179,7 @@ test('a previously selected LAN can change on reconnect even without a tunnel', 
   assert.equal(next.url, home);
 });
 
-test('only uses the tunnel after every LAN address fails its health check', async (t) => {
+test('a healthy tunnel is used only after all previously selected LAN addresses fail', async (t) => {
   const probes = [];
   t.mock.method(globalThis, 'fetch', async (url) => {
     probes.push(url);
@@ -189,7 +190,7 @@ test('only uses the tunnel after every LAN address fails its health check', asyn
   const resolved = await resolveBestEndpoint({
     url: office, token: 'test', localUrls: [home, office], remoteUrl: tunnel,
   });
-  assert.deepEqual(probes, [home, office, tunnel].map((url) => url + '/api/health'));
+  assert.deepEqual(probes, [home + '/api/health', office + '/api/health', tunnel + '/api/health']);
   assert.equal(resolved.url, tunnel);
   assert.equal(resolved.route, 'remote');
   assert.ok(resolved.latencyMs > 0);

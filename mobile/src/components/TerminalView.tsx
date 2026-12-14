@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 import { XTERM_HTML } from '../lib/xtermHtml';
-import type { TerminalThemeColors } from '../types/kitty';
+import type { TerminalGraphics, TerminalThemeColors } from '../types/kitty';
 
 const TypedWebView = WebView as unknown as React.ComponentType<
   WebViewProps & { ref?: React.Ref<WebView> }
@@ -21,6 +21,7 @@ const THEME_BACKGROUNDS: Record<string, string> = {
 
 interface TerminalViewProps {
   ansi: string;
+  graphics?: TerminalGraphics | null;
   cols: number;
   rows: number;
   fontSize: number;
@@ -33,6 +34,7 @@ interface TerminalViewProps {
 
 export function TerminalView({
   ansi,
+  graphics,
   cols,
   rows,
   fontSize,
@@ -77,6 +79,11 @@ export function TerminalView({
       scrollToBottom,
     });
   }, [ready, ansi, cols, rows, scrollToBottom]);
+
+  // Keep large images off the frequent ANSI update path.
+  useEffect(() => {
+    if (ready) sendPayload({ type: 'graphics', image: graphics ?? null });
+  }, [ready, graphics]);
 
   const bgColor =
     (theme === 'kitty-sync' && customTheme?.background) ||

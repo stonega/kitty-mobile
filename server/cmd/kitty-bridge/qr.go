@@ -7,21 +7,26 @@ import (
 	"rsc.io/qr/coding"
 )
 
-// Prefer the full device payload. Use the compact, signed-route bootstrap
-// on short terminals, with the strongest correction that fits the space.
-func pairingQR(pair pairingPayload, width, height int) string {
+func pairingText(pair pairingPayload) (coding.String, coding.String) {
 	if pair.LocalURL == pair.URL {
 		pair.LocalURL = ""
 	}
 	data, _ := json.Marshal(pair)
-	limit := min(width, height*2)
-	if limit <= 0 {
-		limit = 96
-	}
 	full, compact := coding.String(data), coding.String(compactPairing(pair))
 	if compact == "" {
 		compact = full
 	}
+	return full, compact
+}
+
+// Prefer the full device payload. Use the compact, signed-route bootstrap
+// on short terminals, with the strongest correction that fits the space.
+func pairingQR(pair pairingPayload, width, height int) string {
+	limit := min(width, height*2)
+	if limit <= 0 {
+		limit = 96
+	}
+	full, compact := pairingText(pair)
 	for _, option := range []struct {
 		text  coding.String
 		level coding.Level

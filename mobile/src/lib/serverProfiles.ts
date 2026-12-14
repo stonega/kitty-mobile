@@ -74,7 +74,7 @@ export function normalizeServerConfig(cfg: Partial<ServerConfig>): ServerConfig 
   }
   const { remoteUrl, localUrls } = getServerUrls(cfg);
   return {
-    url: remoteUrl || localUrls[0] || '',
+    url: localUrls[0] || remoteUrl || '',
     token: trimmed(cfg.token),
     remoteUrl: remoteUrl || undefined,
     localUrl: localUrls[0],
@@ -90,6 +90,7 @@ interface ServerDraft {
   token: string;
   deviceId?: string;
   remoteUrls?: string[];
+  cloudflareNamed?: string[];
   allowPublic?: boolean;
 }
 
@@ -102,13 +103,42 @@ export function serverDraft(profile: ServerProfile | null): ServerDraft {
     ...(profile?.deviceId && {
       deviceId: profile.deviceId,
       remoteUrls: profile.remoteUrls,
+      cloudflareNamed: profile.cloudflareNamed,
       allowPublic: profile.allowPublic,
     }),
   };
 }
 
 const quickTunnel = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
+export const isQuickTunnel = (url: string) => quickTunnel.test(url);
 export const isTailnet = (url: string) => /^https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?$/i.test(url);
+
+// Render the same origins the resolver has available, including public
+// alternatives that cannot be used until permission is granted.
+export function serverConnections(cfg: Partial<ServerConfig>, currentUrl?: string) {
+  const { remoteUrl, localUrls } = getServerUrls(cfg);
+  const remotes = cfg.remoteUrls?.length ? cfg.remoteUrls : remoteUrl ? [remoteUrl] : [];
+  const current = normalizeUrl(currentUrl);
+  return [...new Set([...localUrls, ...remotes])].map(address => {
+    const url = normalizeUrl(address);
+    const provider = localUrls.includes(url) ? 'lan'
+      : isTailnet(url) ? 'tailscale'
+      : isQuickTunnel(url) ? 'quick'
+      : cfg.cloudflareNamed?.includes(url) ? 'named'
+      : 'remote';
+    const blocked = !!cfg.deviceId && !cfg.allowPublic && provider !== 'tailscale' && provider !== 'lan';
+    return { url, provider, blocked, current: !blocked && url === current } as const;
+  });
+}
+
+export type ServerConnection = ReturnType<typeof serverConnections>[number];
+
+// A discovered public route is only usable with the user's permission.
+export function requiresTailscale(cfg: Partial<ServerConfig>): boolean {
+  const remotes = cfg.remoteUrls ?? [];
+  return !!cfg.deviceId && !cfg.localUrls?.length && remotes.some(isTailnet)
+    && (!cfg.allowPublic || remotes.every(isTailnet));
+}
 
 // Device routes are origins only. Never probe an intent, a URL containing
 // credentials, a loopback service on the phone, or a cleartext public address.
@@ -131,9 +161,11 @@ export function deviceConfig(cfg: Partial<ServerConfig>, addresses: unknown[]): 
   }
   const urls = [...new Set(addresses.map(deviceOrigin).filter(Boolean))];
   const localUrls = urls.filter(isLanUrl);
-  const priority = (url: string) => isTailnet(url) ? 0 : quickTunnel.test(url) ? 2 : 1;
+  const priority = (url: string) => isTailnet(url) ? 0 : isQuickTunnel(url) ? 2 : 1;
   const remoteUrls = urls.filter(url => !isLanUrl(url)).sort((a, b) => priority(a) - priority(b));
+  const named = Array.isArray(cfg.cloudflareNamed) ? remoteUrls.filter(url => cfg.cloudflareNamed?.includes(url)) : [];
   return {
+    ...(named.length && { cloudflareNamed: named }),
     deviceId: cfg.deviceId, token: cfg.token, allowPublic: cfg.allowPublic === true,
     url: localUrls[0] || remoteUrls[0] || '',
     localUrl: localUrls[0], localUrls, remoteUrl: remoteUrls[0], remoteUrls,
@@ -145,7 +177,9 @@ function parsePairing(data: string) {
   const match = /^km2:([A-Za-z0-9_-]{75}):(.+)$/.exec(data);
   if (!match) throw new Error('Invalid compact QR');
   const bytes = toByteArray(match[1].replace(/-/g, '+').replace(/_/g, '/') + '=');
-  return { v: 2, device_id: bytesToHex(bytes.slice(0, 32)), token: bytesToHex(bytes.slice(32)), url: match[2] };
+  const [url, ...endpoints] = match[2].split('|').map(origin =>
+    /^~[a-z0-9-]+$/i.test(origin) ? 'https://' + origin.slice(1) + '.trycloudflare.com' : origin);
+  return { v: 2, device_id: bytesToHex(bytes.slice(0, 32)), token: bytesToHex(bytes.slice(32)), url, endpoints };
 }
 
 export function applyPairingQr(data: string, profiles: ServerProfile[], draft: ServerDraft) {
@@ -162,11 +196,12 @@ export function applyPairingQr(data: string, profiles: ServerProfile[], draft: S
     const prior = matches.find(p => p.id === draft.id) ?? matches[0] ?? (legacy.length === 1 ? legacy[0] : undefined);
     const base = prior && prior.id === draft.id ? draft : prior;
     const allowPublic = base?.allowPublic ?? (!isLanUrl(primary) && !isTailnet(primary));
-    const config = deviceConfig({ deviceId, token, allowPublic }, [primary, qr.local_url, ...(qr.endpoints ?? [])]);
+    const config = deviceConfig({ deviceId, token, allowPublic, cloudflareNamed: qr.cloudflare_named ?? base?.cloudflareNamed }, [primary, qr.local_url, ...(qr.endpoints ?? [])]);
     return {
       id: prior?.id ?? null,
       name: base?.name || (!draft.id && draft.name) || trimmed(qr.name),
       token, deviceId, allowPublic,
+      cloudflareNamed: config.cloudflareNamed,
       localUrls: config.localUrls!, remoteUrls: config.remoteUrls!, remoteUrl: config.remoteUrl ?? '',
       merged: Boolean(prior),
     };

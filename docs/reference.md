@@ -52,6 +52,10 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 | `-install-dir DIR` | | `~/.local/bin` | Select the directory for reinstall or uninstall. |
 | `-dry-run` | | off | Preview setup or a maintenance action without writing files. |
 | `-yes` | | off | Explicitly confirm a maintenance action in a script, including permanent deletion if selected. |
+| `-qrcode` | | off | Print the pairing QR and live connection addresses in a private terminal and exit. |
+| `-start` | | off | Start the saved background connections or installed user service. |
+| `-restart` | | off | Restart the background connections or installed user service. |
+| `-stop` | | off | Stop the background connections or installed user service. |
 | `-setup` | | off | Run `kitty-bridge setup` to review Kitty settings and choose a connection. |
 | `-quick` | | off | Temporary Cloudflare HTTPS without an account, domain or existing tunnel config. Uses a free loopback port by default. |
 | `-addr` | `KITTY_BRIDGE_ADDR` | `127.0.0.1:8787` (`0.0.0.0:8787` with `-tunnel`) | HTTP listen address |
@@ -81,30 +85,57 @@ Reinstalling requires a copy of the executable. From a checkout, run `make build
 
 The bridge stores an Ed25519 seed in `device.key` beside the token. Keep this file private and preserve it when updating the bridge. Deleting it creates a new device identity on the next start. A different computer should have its own key.
 
-A v2 JSON QR keeps `url`, `local_url` (when applicable) and `token`. It adds `v`, `device_id` (public key), `name` and any additional live origins in `endpoints`. On small terminals, the compact `km2:` QR contains the key, credential and one starting URL. The app fetches the signed list through that URL. Press **V** on the pairing screen to switch between a device code and the earlier single-route code.
+A v2 JSON QR keeps `url`, `local_url` (when applicable) and `token`. It adds `v`, `device_id` (public key), `name` and any additional live origins in `endpoints`. On small terminals, the compact `km2:` QR carries the key, credential and all live origins separated by `|`. A Quick Tunnel in a multi-address code uses `~slug` for `https://slug.trycloudflare.com`. The app verifies a signed list through the first reachable permitted address.
 
-[Rescan to recover](../README.md#use-one-computer-on-several-networks) if all saved addresses are offline. Keep the original device key when rotating credentials. Restart all bridge processes after rotation. Only processes with the same token contribute to the same address list.
+For a running LAN bridge on all interfaces, the bridge looks up the current private IPv4 address whenever it generates a QR or signs an address list. A visible QR in the interactive picker refreshes automatically. Run `kitty-bridge qrcode` again to replace a code printed before a Wi-Fi change.
+
+The app checks paired computers on foreground entry and every 30 seconds while active, pausing during server edits. It uses permitted remote addresses for inactive computers. [Rescan to recover](../README.md#use-one-computer-on-several-networks) if all saved addresses are offline. With the same device key and token, a QR containing a LAN address triggers automatic verification and saving. Keep the original device key when rotating credentials. Restart all bridge processes after rotation. Only processes with the same token contribute to the same address list.
 
 ### Interactive startup
 
-Run `kitty-bridge setup` in a private terminal to review `kitty.conf` and pair a phone. To check settings without changing them or opening a listener, use `kitty-bridge setup --dry-run`. From a checkout, run `make build-server` and use `./server/bin/kitty-bridge setup`.
+Run `kitty-bridge setup` in a private terminal to review `kitty.conf` and pair a phone. Answer each prompt with a letter or number and press **Enter**. Each result stays in scrollback. To check settings without changing them or opening a listener, use `kitty-bridge setup --dry-run`. From a checkout, run `make build-server` and use `./server/bin/kitty-bridge setup`.
 
-Setup checks `KITTY_CONF` first, then `KITTY_CONFIG_DIRECTORY/kitty.conf`, then `kitty/kitty.conf` under `XDG_CONFIG_HOME` or `~/.config`. Review the proposed `allow_remote_control socket-only` and `listen_on unix:/tmp/kitty` lines. Press **Y** to add missing lines after backing up an existing file. Custom settings may need manual review. Press **R** to check again, **S** to skip the check or **Esc** to exit. After a change, open a new Kitty process for the sessions you want to share. Press **Enter** when ready to pick a connection.
+Setup checks `KITTY_CONF` first, then `KITTY_CONFIG_DIRECTORY/kitty.conf`, then `kitty/kitty.conf` under `XDG_CONFIG_HOME` or `~/.config`. Review the proposed `allow_remote_control socket-only` and `listen_on unix:/tmp/kitty` lines. Press **Y** to add missing lines after backing up an existing file. Custom settings may need manual review. Press **R** to check again, **S** to skip the check or **Q** to exit. After a change, open a new Kitty process for the sessions you want to share.
 
-The next setup screen offers one optional remote connection. Select **1** for a Cloudflare Quick Tunnel, **2** for a configured named tunnel or **3** for Tailscale and press **Enter**. Starting a public tunnel requires **Y**. Press **S** on this screen to skip remote access and start Wi-Fi pairing immediately. Wi-Fi uses HTTP on all interfaces, so use it only on a trusted network. Setup displays the QR automatically when the selected bridge is ready, even if it was already running. **Esc** returns to the Kitty settings check.
+**Configure connections** lists **1** Tailscale, **2** Cloudflare Named Tunnel, **3** Cloudflare Quick Tunnel and **4** LAN. These numbers are setup shortcuts. Review and the QR details show LAN first to match the phone. Use **↑↓** to move, **Space** to toggle the highlighted connection and **Enter** to edit it. Toggling preserves the port and hostname and leaves running connections alone until you confirm changes. In the editor, use **P** to change the port where available. Use **L** to switch languages and **Q** to quit. Select **C · Continue** to review the whole list.
+
+LAN is enabled by default and tried first. For LAN only, continue with the three remote connections off. Select **4** to change the LAN port or disable LAN. The review step shows running and pending connections. It displays a private QR for the live addresses before confirmation. Starting or restarting refreshes the QR. When no address is live, the first QR appears after startup.
+
+Enabled connections run together. A Quick Tunnel remains public until stopped, even while your phone uses another route. Tailscale Serve uses a separate local port. If Wi-Fi would occupy the named tunnel port, the wizard shows a different Wi-Fi port before you confirm. Wi-Fi uses HTTP on all interfaces, so use it only on a trusted network.
+
+If a provider needs setup, follow the instructions and select **Recheck** to continue, **Change port** to try another port or **Back** to change providers.
+
+- For Tailscale, install the client on both devices and connect to the same tailnet. **Connect** runs [`tailscale up`](https://tailscale.com/docs/reference/tailscale-cli) when sign-in is needed. Setup checks the device name and Serve port before starting the bridge.
+- For Cloudflare, follow the steps for a [locally managed tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/create-local-tunnel/). If neither configuration file exists, **Create config** uses a tunnel UUID, its credentials file in `~/.cloudflared` and your hostname. Review the proposed `config.yml` before confirming. Create the DNS record in a separate terminal if needed. Existing configurations are preserved. Starting a named tunnel activates all its public routes.
+
+Review the enabled connections and press **Y** followed by **Enter** to start them together in the background. Choose **N** to save the configuration for later and exit without starting a bridge or printing a QR. Run `kitty-bridge start` and then `kitty-bridge qrcode` when ready. If the bridge is running, `kitty-bridge restart` applies the saved settings. **Q** exits without saving connection edits. Changes already applied to `kitty.conf` remain in place.
+
+For a running background bridge, select **Restart now** to apply all changes, **Keep running** to show the current QR without saving edits or **Quit** to leave without pairing. For a foreground bridge or a bridge managed outside setup, you can show its QR and leave its process running. Setup prints the private QR and exits. Kitty animates the pixel cat’s eyes independently. The QR remains in terminal history. Closing the setup terminal leaves the bridge running. To stop it, run `kitty-bridge stop`. Setup leaves login autostart unchanged. Use the [user service](#background-service) for persistent autostart.
 
 For later starts, run `kitty-bridge` in a terminal to [pick a connection](../README.md#manual-setup). The picker appears inline. No port opens until you choose. With redirected I/O, `TERM=dumb`, `-qr=false`, a connection flag or configured network settings, normal startup runs without a picker. Without network settings it listens on loopback. Service and token commands bypass the picker. Explicit `setup` requires a terminal unless previewing and lets you choose a connection independently of inherited network settings.
 
 Keys **1–4** select phone connections. Press **A** to open **Advanced settings → This computer only**. Check the loopback address, optionally change its port with **P**, then press **Enter** to start. This mode runs without a tunnel or pairing QR. Press **Esc** before starting to restore the previous selection.
 
-Both Cloudflare options listen on loopback and require **Y** before starting. Keep the QR private. It contains the bearer token.
+Both Cloudflare options listen on loopback. Review the public access notice in the picker. Pressing **Enter** starts the selected tunnel immediately. Keep the QR private. It contains the bearer token.
 
 - **2 · Quick Tunnel** uses `-quick` and bypasses named tunnel settings. Scan again after each restart.
 - **3 · Named Tunnel** checks `~/.cloudflared/config.yml`, or `config.yaml` if the first file is absent. It looks for an explicit hostname without a path restriction that routes to `http://127.0.0.1:PORT` or `http://localhost:PORT`. The default port is 8787. Review the hostname before confirming. The entire configured tunnel starts. Missing or unmatched configuration never starts a Quick Tunnel. Press **R** to check again after editing your configuration.
 
-When this version of the bridge is already running, choose **1** for its LAN address or **3** for its configured named tunnel. Select a row marked **Running**, press **Enter**, then press **P** to reveal the QR for that route. The picker checks per-user locks for a matching listener or named tunnel, port and token. A loopback-only bridge cannot be used for direct Wi-Fi pairing. This pairing view closes after one minute. Press **Esc** to return or **Q** to quit while leaving the existing service running.
+When this version of the bridge is already running, choose **1** for its LAN address or **3** for its configured named tunnel. Select a row marked **Running** and press **Enter** to display its pairing QR. The picker checks per-user locks for a matching listener or named tunnel, port and token. A loopback-only bridge cannot be used for direct Wi-Fi pairing. This pairing view closes after one minute. Press **Esc** to return or **Q** to quit while leaving the existing service running.
 
 The older `-tunnel` mode retains its LAN listener and named tunnel detection.
+
+### Pairing and bridge commands
+
+Run `kitty-bridge qrcode` in a private terminal to print a running bridge’s pairing QR once. Beneath the code, the command shows the computer name and each live connection type and URL in phone priority order. Saved connections that are still pending are omitted. The app tries LAN first, then Tailscale, permitted named tunnels and permitted Quick Tunnels. The command exits immediately and leaves the bridge running. The code stays in terminal history and contains your token. Redirected output is refused.
+
+| Command | Action |
+| --- | --- |
+| `kitty-bridge start` | Start missing enabled connections saved by `setup`. Leave running ones in place. Start and restart add LAN to older setup profiles unless disabled explicitly. |
+| `kitty-bridge restart` | Restart the connections with their saved settings. Start them if stopped. A Quick Tunnel gets a new address, so you may need to scan again. |
+| `kitty-bridge stop` | Stop the background connections and keep their settings for next time. |
+
+The commands manage all background connections started by `setup` for the current token together. With no running or saved setup connections, they control an installed user service if present. On a new installation, run `kitty-bridge setup` first. Stop foreground bridges in their own terminals.
 
 ### Background service
 
@@ -155,6 +186,8 @@ The [release workflow](../.github/workflows/release.yml) runs on version tags. S
 1. Save a dedicated [Expo access token](https://expo.dev/settings/access-tokens) as the [Actions secret](https://github.com/stonega/kitty-mobile/settings/secrets/actions) `EXPO_TOKEN`. Limit access to the account that owns the project.
 2. Push the version tag. After the desktop release succeeds, EAS signs a universal Android APK with the project's keystore. GitHub Actions adds `kitty-mobile-<tag>-android.apk` and its `.sha256` file to the [same release](https://github.com/stonega/kitty-mobile/releases). Keep using the same signing key for updates.
 3. If a mobile job fails, rerun that job in GitHub Actions. The desktop archives and `checksums.txt` stay in place.
+
+For a manual Android release without an `EXPO_TOKEN` in Actions, run `bunx eas-cli@28.3.1 build -p android -e production` from `mobile/` on the exact release commit. Check the EAS commit and version, then attach `kitty-mobile-<tag>-android.apk` and its `sha256sum` output in `kitty-mobile-<tag>-android.apk.sha256` to the release. The Android job requires both files and verifies the checksum, APK structure and signature. Rerun the Android job if you attach the files after it starts.
 
 **Enable iOS once the app exists in App Store Connect**
 
@@ -249,6 +282,12 @@ The health check is public. Device discovery uses a token proof and signed reply
 | `POST /api/tab/focus` | Focus a Kitty tab on the desktop (`{socket, id}`) |
 | `POST /api/tab/close` | Close a Kitty tab (`{socket, id}`) |
 | `GET /ws/window` | Real-time SHA-256 deduplicated terminal stream with 25s ping/pong keepalive |
+
+### Inline terminal images
+
+Add `graphics=1` to the authenticated window WebSocket URL to receive `graphics` messages independently of `screen`. The `image` field contains `{x, y, width, height, png}`. Coordinates are fractional cells from the top left of the live grid. The PNG is base64 encoded, with transparent gaps between placements and a maximum edge of 1280 pixels. A new image replaces the previous overlay. An explicit `null` clears it.
+
+The bridge runs a bundled, non-interactive kitten to locate graphics and requests an in-memory screenshot of the matched pane. Only the areas occupied by images go to the phone. The bridge never opens the original image path. This works with Kitty 0.51.0 and requires a visible pane in its active tab. Restricted remote control or an incompatible Kitty version can leave the stream text-only. Animated images update as periodic snapshots.
 
 ---
 

@@ -23,6 +23,7 @@ type bridgeOptions struct {
 	addr, tunnelName, publicURL  string
 	cloudflare, quick, tailscale bool
 	named                        tunnel.NamedRoute
+	background                   bool
 }
 
 type bridgeInfo struct {
@@ -38,9 +39,16 @@ type bridgeInfo struct {
 func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, ready func(bridgeInfo)) error {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
+	var servePort string
 	if cfg.tailscale {
 		if _, err := tailscalePort(cfg.addr, cfg.cloudflare || cfg.quick, cfg.tunnelName, cfg.publicURL); err != nil {
 			return err
+		}
+		if cfg.background {
+			// Serve owns the HTTPS port on the tailnet. Its loopback backend
+			// need not compete with Cloudflare or Wi-Fi for that same port.
+			_, servePort, _ = net.SplitHostPort(cfg.addr)
+			cfg.addr = "127.0.0.1:0"
 		}
 	}
 	if cfg.quick {
@@ -65,6 +73,10 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 	host, port, _ := net.SplitHostPort(addr)
 	identity, identityErr := openDevice(token)
 	if identityErr != nil {
+		if cfg.background {
+			ln.Close()
+			return fmt.Errorf("load device identity: %w", identityErr)
+		}
 		log.Printf("Using legacy pairing because device identity is unavailable: %v", identityErr)
 	} else {
 		cfg.api.Connections = identity
@@ -86,6 +98,7 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- httpServer.Serve(ln) }()
+	var releaseListener func()
 	defer func() {
 		cancel()
 		server.ClosePreviews()
@@ -94,6 +107,10 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 		server.CloseADB(shutdown)
 		if httpServer.Shutdown(shutdown) != nil {
 			_ = httpServer.Close()
+		}
+		// A waiting restart must not rebind the port before teardown finishes.
+		if releaseListener != nil {
+			releaseListener()
 		}
 	}()
 
@@ -106,7 +123,10 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 	switch {
 	case cfg.tailscale:
 		provider = "Tailscale Serve"
-		active, err = tunnel.StartTailscale(ctx, port, progress)
+		if servePort == "" {
+			servePort = port
+		}
+		active, err = tunnel.StartTailscale(ctx, servePort, port, progress)
 	case cfg.named.Name != "":
 		provider = "Cloudflare named tunnel"
 		name = cfg.named.Name
@@ -135,22 +155,33 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 		release := holdSessionLock(namedLockPath(name, remote, port, token))
 		defer release()
 	}
-	releaseListener := holdSessionLock(listenerLockPath(host, port, token))
-	defer releaseListener()
+	releaseListener = holdSessionLock(listenerLockPath(host, port, token))
 	info := bridgeInfo{addr: addr, server: server, started: time.Now(), device: identity}
 	if remote != "" || !isLoopbackHost(host) {
 		info.pair = buildPairingPayload(addr, remote, token, getOutboundIP)
+		if name != "" && remote != "" {
+			info.pair.CloudflareNamed = []string{remote}
+		}
 		if remote == "" && info.pair.LocalURL == "" {
 			info.pair = pairingPayload{}
 		}
 	}
-	if identity != nil && (info.pair.URL != "" || !isLoopbackHost(host)) {
-		release, err := identity.publish(info.pair, addr)
+	if cfg.background && !validEndpoint(info.pair.URL) {
+		return errors.New("no pairing address available, check the network and bridge configuration")
+	}
+	if identity != nil {
+		path, release, err := identity.register(info.pair, addr, cfg.background)
 		if err != nil {
+			if cfg.background {
+				return fmt.Errorf("register background bridge: %w", err)
+			}
 			log.Printf("Cannot share pairing addresses: %v", err)
 		} else {
 			defer release()
 			info.pair = identity.enrich(info.pair)
+			if cfg.background {
+				go watchRegistration(ctx, path, cancel)
+			}
 		}
 	}
 	if ctx.Err() == nil {

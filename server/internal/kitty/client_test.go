@@ -16,6 +16,7 @@ import (
 )
 
 type recordedReq struct {
+	Async   string         `json:"async"`
 	Cmd     string         `json:"cmd"`
 	Version []int          `json:"version"`
 	Payload map[string]any `json:"payload"`

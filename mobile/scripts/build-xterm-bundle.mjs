@@ -231,6 +231,43 @@ html, body {
     theme: THEMES['github-dark']
   });
   term.open(document.getElementById('terminal'));
+
+  // The image is a masked crop of the Kitty pane. Percentage positions
+  // follow the xterm grid through font changes and WebView pinch zoom.
+  let setGraphics = () => {};
+  if (term.element) {
+    const layer = document.createElement('div');
+    layer.style.cssText = 'position:absolute;inset:0;overflow:hidden;pointer-events:none;user-select:none;z-index:3';
+    term.element.querySelector('.xterm-screen').appendChild(layer);
+    let current;
+    function positionImage() {
+      if (!current) return;
+      const { x, y, width, height } = current;
+      const { baseY, viewportY } = term.buffer.active;
+      const style = layer.firstChild.style;
+      style.left = x / term.cols * 100 + '%';
+      style.top = (y + baseY - viewportY) / term.rows * 100 + '%';
+      style.width = width / term.cols * 100 + '%';
+      style.height = height / term.rows * 100 + '%';
+    }
+    setGraphics = image => {
+      current = null;
+      layer.replaceChildren();
+      if (!image || typeof image.png !== 'string' || !image.png ||
+          ![image.x, image.y, image.width, image.height].every(Number.isFinite) ||
+          image.width <= 0 || image.height <= 0) return;
+      const img = document.createElement('img');
+      img.style.position = 'absolute';
+      img.alt = '';
+      img.src = 'data:image/png;base64,' + image.png;
+      layer.appendChild(img);
+      current = image;
+      positionImage();
+    };
+    term.onScroll(positionImage);
+    term.onResize(positionImage);
+  }
+
   function linksOnRow(row) {
       const lines = term.buffer.active;
       let top = row-1;
@@ -335,7 +372,9 @@ html, body {
       if (msg.type === 'render') {
         const cols = Math.max(40, Math.min(400, msg.cols || 120));
         const rows = Math.max(10, Math.min(200, msg.rows || 40));
-        const ansi = msg.ansi || '';
+        // One Kitty Unicode placeholder plus its row/column marks occupies
+        // one cell. Keep subsequent text in its original column.
+        const ansi = (msg.ansi || '').replace(/\\u{10eeee}\\p{M}*/gu, ' ');
         const scrollToBottom = !!msg.scrollToBottom;
 
         if (
@@ -368,6 +407,8 @@ html, body {
             window.scrollTo(window.scrollX, document.body.scrollHeight);
           }
         });
+      } else if (msg.type === 'graphics') {
+        setGraphics(msg.image);
       } else if (msg.type === 'fontSize' && msg.size) {
         const clamped = Math.max(7, Math.min(18, Math.round(msg.size)));
         if (term.options.fontSize !== clamped) {

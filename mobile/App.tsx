@@ -4,7 +4,8 @@ import { DevProvider } from './src/components/DevPreviews';
 import { cleanPreviewCopies } from './src/lib/preview/transfers';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { fetchServerTheme, resolveBestEndpoint } from './src/lib/api';
+import { fetchServerTheme, resolveBestEndpoint, type ResolvedEndpoint } from './src/lib/api';
+import { refreshPairedProfiles } from './src/lib/deviceRoutes';
 import { promptDrafts } from './src/lib/promptDrafts';
 import { AppThemeContext, getPresetPalette } from './src/lib/appTheme';
 import {
@@ -85,11 +86,27 @@ export default function App() {
   const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
+  const [editingProfile, setEditingProfile] = useState(false);
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
   const [selectedOsWindowKey, setSelectedOsWindowKey] = useState<string | null>(null);
   const lastBackPressRef = useRef<number>(0);
   const resolveSeqRef = useRef(0);
+  const terminalLan = useRef<((result: ResolvedEndpoint) => void) | null>(null);
+  const profileWrite = useRef<Promise<void> | null>(null);
   const lastColorsJsonRef = useRef<string>('');
+
+  // A manual save or profile switch may arrive while a signed snapshot is
+  // being persisted. Finish those writes in order, with the user's edit last.
+  const persistProfiles = useCallback(async (next: ServerProfile[], activeId: string | null) => {
+    const pending = profileWrite.current ?? Promise.resolve();
+    const write = pending.catch(() => {}).then(() => saveServerProfiles(next, activeId));
+    profileWrite.current = write;
+    try {
+      await write;
+    } finally {
+      if (profileWrite.current === write) profileWrite.current = null;
+    }
+  }, []);
 
   const resolveForProfile = useCallback(async (profile: ServerProfile | null) => {
     const seq = ++resolveSeqRef.current;
@@ -232,30 +249,30 @@ export default function App() {
     };
   }, [activeProfile, resolvedUrl]);
 
-  // Only update the active device from a verified snapshot. Never overwrite a
-  // draft being edited in Settings or discard addresses on a failed probe.
+  // Keep the server list up to date even in Settings. Pause for open drafts.
   useEffect(() => {
-    if (!loaded || !activeProfile?.deviceId || route === 'settings') return;
+    if (!loaded || !activeProfile || editingProfile || !profiles.some(p => p.deviceId)) return;
     let cancelled = false;
     let busy = false;
     const sync = async () => {
-      if (busy || cancelled || AppState.currentState !== 'active') return;
+      if (busy || cancelled || profileWrite.current || AppState.currentState !== 'active') return;
       busy = true;
       const seq = resolveSeqRef.current;
+      const current = () => !cancelled && seq === resolveSeqRef.current;
       try {
-        const result = await resolveBestEndpoint(activeProfile);
-        if (cancelled || seq !== resolveSeqRef.current || !result.verified) return;
-        const snapshot = result.verified.config;
-        if (route !== 'terminal') {
-          handleRouteResolved(result.url, result.route, result.latencyMs);
-        }
-        if (JSON.stringify(snapshot.localUrls) === JSON.stringify(activeProfile.localUrls) &&
-            JSON.stringify(snapshot.remoteUrls) === JSON.stringify(activeProfile.remoteUrls)) return;
-        const next = profiles.map(p => p.id === activeProfile.id ? { ...p, ...snapshot } : p);
-        await saveServerProfiles(next, activeProfile.id);
-        if (!cancelled && seq === resolveSeqRef.current) setProfiles(next);
+        const next = await refreshPairedProfiles(profiles, activeProfile.id, result => {
+          if (!current()) return;
+          if (route === 'terminal') {
+            if (result.route === 'lan') terminalLan.current?.(result);
+          } else {
+            handleRouteResolved(result.url, result.route, result.latencyMs);
+          }
+        });
+        if (!current() || next === profiles) return;
+        await persistProfiles(next, activeProfile.id);
+        if (seq === resolveSeqRef.current) setProfiles(next);
       } catch {
-        // Offline. Retain the pinned key so a rescan can restore this profile.
+        // Keep the last saved addresses if persistence fails. Retry next tick.
       } finally {
         busy = false;
       }
@@ -266,12 +283,12 @@ export default function App() {
       if (state === 'active') void sync();
     });
     return () => { cancelled = true; clearInterval(timer); sub.remove(); };
-  }, [activeProfile, loaded, profiles, route, handleRouteResolved]);
+  }, [activeProfile, editingProfile, loaded, profiles, route, handleRouteResolved, persistProfiles]);
 
   const handleSaveProfiles = useCallback(
-    async (nextProfiles: ServerProfile[], nextActiveId: string | null) => {
+    async (nextProfiles: ServerProfile[], nextActiveId: string | null, tested?: ResolvedEndpoint | null) => {
       resolveSeqRef.current++;
-      await saveServerProfiles(nextProfiles, nextActiveId);
+      await persistProfiles(nextProfiles, nextActiveId);
       const resolvedActiveId =
         nextActiveId && nextProfiles.some((p) => p.id === nextActiveId)
           ? nextActiveId
@@ -287,17 +304,20 @@ export default function App() {
           promptDrafts.clearProfile(profile.id);
         }
       }
-      setResolvedUrl(null);
-      setActiveRoute(null);
-      setActiveLatencyMs(null);
       setProfiles(nextProfiles);
+      if (nextActive === activeProfile && tested === undefined) return;
+      // A null result means the QR was saved offline. Wait for the signed
+      // discovery loop before exposing a connection to any API consumer.
+      setResolvedUrl(tested?.url ?? null);
+      setActiveRoute(tested?.route ?? null);
+      setActiveLatencyMs(tested?.latencyMs ?? null);
       if (resolvedActiveId !== activeProfileId) {
         setSelectedOsWindowKey(null);
       }
       setActiveProfileId(resolvedActiveId);
-      await resolveForProfile(nextActive);
+      if (tested === undefined) await resolveForProfile(nextActive);
     },
-    [activeProfileId, profiles, resolveForProfile]
+    [activeProfile, activeProfileId, profiles, resolveForProfile, persistProfiles]
   );
 
   const handleSwitchProfile = useCallback(
@@ -305,7 +325,7 @@ export default function App() {
       const target = profiles.find((p) => p.id === profileId);
       if (!target) return;
       resolveSeqRef.current++;
-      await saveServerProfiles(profiles, profileId);
+      await persistProfiles(profiles, profileId);
       if (profileId !== activeProfileId) {
         setSelectedOsWindowKey(null);
       }
@@ -315,7 +335,7 @@ export default function App() {
       setActiveProfileId(profileId);
       await resolveForProfile(target);
     },
-    [activeProfileId, profiles, resolveForProfile]
+    [activeProfileId, profiles, resolveForProfile, persistProfiles]
   );
 
   const handleChangeHomeLayout = useCallback((mode: HomeLayoutMode) => {
@@ -423,6 +443,7 @@ export default function App() {
               profiles={profiles}
               activeProfileId={activeProfile?.id ?? null}
               onSaveProfiles={handleSaveProfiles}
+              onEditingChange={setEditingProfile}
               homeLayout={homeLayout}
               onChangeHomeLayout={handleChangeHomeLayout}
               displayMode={displayMode}
@@ -449,6 +470,7 @@ export default function App() {
               key={activeProfile.id}
               profileId={activeProfile.id}
               config={config}
+              terminalLan={terminalLan}
               onRouteResolved={handleRouteResolved}
               selected={selected}
               terminalTheme={terminalTheme}

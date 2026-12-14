@@ -16,12 +16,16 @@ import (
 )
 
 const (
-	setupCommand = "setup"
-	reinstall    = "reinstall"
-	serviceOnly  = "uninstall-service"
-	resetConfig  = "reset-config"
-	uninstall    = "uninstall"
-	purge        = "purge-config"
+	setupCommand   = "setup"
+	qrcodeCommand  = "qrcode"
+	startCommand   = "start"
+	restartCommand = "restart"
+	stopCommand    = "stop"
+	reinstall      = "reinstall"
+	serviceOnly    = "uninstall-service"
+	resetConfig    = "reset-config"
+	uninstall      = "uninstall"
+	purge          = "purge-config"
 )
 
 type maintenanceOptions struct {
@@ -33,14 +37,18 @@ type maintenanceOptions struct {
 // Never let a misspelled maintenance command fall through to starting a server.
 func parseMaintenance(fs *flag.FlagSet, args []string) (maintenanceOptions, error) {
 	var opt maintenanceOptions
-	actions := []string{setupCommand, reinstall, serviceOnly, resetConfig, uninstall}
+	actions := []string{setupCommand, qrcodeCommand, startCommand, restartCommand, stopCommand, reinstall, serviceOnly, resetConfig, uninstall}
 	for _, name := range actions {
 		if len(args) > 0 && args[0] == name {
 			args = append([]string{"-" + name}, args[1:]...)
 			break
 		}
 	}
-	fs.Bool(setupCommand, false, "Run kitty-bridge setup to check Kitty settings and pair a phone")
+	fs.Bool(setupCommand, false, "Configure the bridge, then choose whether to start it and print the pairing QR")
+	fs.Bool(qrcodeCommand, false, "Print the pairing QR in a private terminal and exit")
+	fs.Bool(startCommand, false, "Start the saved background bridge or installed user service")
+	fs.Bool(restartCommand, false, "Restart the background bridge or installed user service")
+	fs.Bool(stopCommand, false, "Stop the background bridge or installed user service")
 	fs.Bool(reinstall, false, "Reinstall this build locally and restart the running user service")
 	fs.Bool(serviceOnly, false, "Disable and remove only the user service")
 	fs.Bool(resetConfig, false, "Remove autostart and move pairing, grants and settings to a private backup")
@@ -58,7 +66,7 @@ func parseMaintenance(fs *flag.FlagSet, args []string) (maintenanceOptions, erro
 	maintenance, other := false, ""
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case setupCommand, reinstall, serviceOnly, resetConfig, uninstall, purge, "install-dir", "yes", "dry-run":
+		case setupCommand, qrcodeCommand, startCommand, restartCommand, stopCommand, reinstall, serviceOnly, resetConfig, uninstall, purge, "install-dir", "yes", "dry-run":
 			maintenance = true
 		default:
 			other = f.Name
@@ -79,7 +87,10 @@ func parseMaintenance(fs *flag.FlagSet, args []string) (maintenanceOptions, erro
 		}
 	}
 	if opt.action == "" {
-		return opt, errors.New("choose setup, uninstall, reset-config, reinstall or uninstall-service")
+		return opt, errors.New("choose setup, qrcode, start, restart, stop, uninstall, reset-config, reinstall or uninstall-service")
+	}
+	if (opt.action == qrcodeCommand || opt.action == startCommand || opt.action == restartCommand || opt.action == stopCommand) && (opt.yes || opt.dryRun) {
+		return opt, fmt.Errorf("%s does not accept --yes or --dry-run", opt.action)
 	}
 	if opt.action == setupCommand && opt.yes {
 		return opt, errors.New("setup requires interactive review, use setup --dry-run to check settings")
@@ -142,10 +153,10 @@ func (opt maintenanceOptions) run(zh bool) error {
 		fmt.Println(t("Remove autostart and stop the user service. Keep the program and settings.",
 			"停止用户服务并取消自启动，保留程序和配置。"))
 	case resetConfig:
-		fmt.Printf(t("Stop and remove the user service. Move %q to a private backup. Pair again on next start.\n",
-			"停止并移除用户服务，将 %q 移至私有备份。下次启动需重新配对。\n"), dir)
+		fmt.Printf(t("Stop background bridges and remove the user service. Move %q to a private backup. Pair again on next start.\n",
+			"停止后台桥接并移除用户服务，将 %q 移至私有备份。下次启动需重新配对。\n"), dir)
 	case uninstall, purge:
-		fmt.Printf(t("Stop and remove the user service and remove %q.\n", "停止并移除用户服务，删除 %q。\n"), bin)
+		fmt.Printf(t("Stop background bridges, remove the user service and remove %q.\n", "停止后台桥接并移除用户服务，删除 %q。\n"), bin)
 		if opt.action == purge {
 			fmt.Printf(t("Permanently delete %q, including the token, device key and preview grants.\n",
 				"永久删除 %q，包括令牌、设备密钥和预览授权。\n"), dir)
@@ -186,6 +197,11 @@ func (opt maintenanceOptions) run(zh bool) error {
 	}
 	if _, err := service.Uninstall(service.Config{}); err != nil {
 		return err
+	}
+	if opt.action != serviceOnly {
+		if err := stopSetupBridges(existingToken(os.Getenv("KITTY_BRIDGE_TOKEN"))); err != nil {
+			return err
+		}
 	}
 	if opt.action == resetConfig || opt.action == purge {
 		backup, err := clearConfig(dir, opt.action == purge)

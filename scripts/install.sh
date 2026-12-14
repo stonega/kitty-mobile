@@ -49,8 +49,8 @@ usage() {
   cat <<'EOF'
 Usage: install.sh [options]
 
-Quick start (choose one, foreground pairing requires a terminal):
-  --setup              Install cloudflared and run kitty-bridge setup to review Kitty settings and pair
+Quick start (choose one, interactive setup requires a terminal):
+  --setup              Configure the bridge, then start and pair now or save for later
                        LAN and temporary remote access need no account or domain
   --lan                Configure Kitty and start on all interfaces (trusted LAN, port 8787)
   --tailscale          Configure Kitty and start private HTTPS pairing with Tailscale Serve
@@ -169,7 +169,7 @@ while [ "$#" -gt 0 ]; do
 done
 
 if [ -n "$START_MODE" ] && [ "$INSTALL_SERVICE" -eq 1 ]; then
-  die "Use a quick start mode for foreground pairing. Install --service separately after pairing."
+  die "Choose a quick start mode or install --service separately."
 fi
 
 if [ "$START_MODE" = tailscale ]; then
@@ -632,7 +632,7 @@ pairing_steps() {
     log "Review Kitty settings and pair your phone in a private terminal."
     printf '  "%s" setup\n' "$TARGET_BIN"
     if [ -t 1 ] && [ -t 2 ] && [ "${TERM:-}" != dumb ] && ( : </dev/tty ) 2>/dev/null; then
-      # curl | sh consumes stdin. Read keyboard events from the controlling terminal.
+      # curl | sh consumes stdin. Read setup answers from the controlling terminal.
       cleanup
       exec "$TARGET_BIN" setup </dev/tty
     else
