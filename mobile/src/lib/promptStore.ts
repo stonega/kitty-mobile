@@ -75,6 +75,7 @@ const KEY_TERMINAL_THEME = 'kitty_mobile_terminal_theme';
 const KEY_TERMINAL_FONT_SIZE = 'kitty_mobile_terminal_font_size';
 const KEY_KEEP_AWAKE = 'kitty_mobile_keep_awake';
 const KEY_VOICE_FIRST = 'kitty_mobile_voice_first';
+const KEY_CAPTURE_SINCE = 'kitty_mobile_capture_since';
 const KEY_NOTIFICATIONS_ENABLED = 'kitty_mobile_notifications_enabled';
 const MAX_HISTORY_ENTRIES = 40;
 
@@ -272,6 +273,22 @@ export async function loadVoiceFirst(): Promise<boolean> {
 
 export async function saveVoiceFirst(enabled: boolean): Promise<void> {
   await setItem(KEY_VOICE_FIRST, enabled ? '1' : '0');
+}
+
+// Zero disables automatic attachments. Only the cutoff time survives a restart.
+let captureSince: number | undefined;
+
+export async function loadCaptureSince(): Promise<number> {
+  if (captureSince === undefined) {
+    const saved = Number(await getItem(KEY_CAPTURE_SINCE));
+    captureSince ??= Number.isSafeInteger(saved) && saved > 0 ? saved : 0;
+  }
+  return captureSince;
+}
+
+export async function saveCaptureSince(time: number): Promise<void> {
+  captureSince = time;
+  await setItem(KEY_CAPTURE_SINCE, String(time));
 }
 
 export async function loadNotificationsEnabled(): Promise<boolean> {

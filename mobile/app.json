@@ -40,6 +40,15 @@
       "expo-secure-store",
       "expo-notifications",
       [
+        "expo-media-library",
+        {
+          "granularPermissions": ["photo"],
+          "photosPermission": "Allow Kitty Mobile to preview new screenshots and camera photos in your terminal draft. You choose when to send.",
+          "savePhotosPermission": false,
+          "preventAutomaticLimitedAccessAlert": true
+        }
+      ],
+      [
         "expo-build-properties",
         {
           "android": { "usesCleartextTraffic": true }

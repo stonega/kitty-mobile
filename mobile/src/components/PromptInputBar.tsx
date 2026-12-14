@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  AppState,
   Image,
   Keyboard,
   Platform,
@@ -21,6 +20,7 @@ import { KittyLoader } from './KittyLoader';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { useI18n } from '../lib/i18n';
 import { promptDrafts, type DeliverPrompt, type PromptDraft } from '../lib/promptDrafts';
+import { watchPromptImages } from '../lib/captureImages';
 import { RackAlertBanner } from './RackAlertBanner';
 import { DictationScreen } from './DictationScreen';
 import { dictation } from '../lib/speechModels';
@@ -148,21 +148,13 @@ export function PromptInputBar({
 
   useEffect(() => {
     mounted.current = true;
-    void checkClipboardImage();
     return () => { mounted.current = false; };
-  }, [checkClipboardImage]);
+  }, []);
 
   useEffect(() => {
-    if (Platform.OS === 'web') return;
-    let prevState = AppState.currentState;
-    const sub = AppState.addEventListener('change', (nextState) => {
-      if (prevState !== 'active' && nextState === 'active') {
-        void checkClipboardImage();
-      }
-      prevState = nextState;
-    });
-    return () => sub.remove();
-  }, [checkClipboardImage]);
+    if (Platform.OS === 'web' || rawMode || dictating) return;
+    return watchPromptImages(sessionKey, checkClipboardImage);
+  }, [sessionKey, checkClipboardImage, rawMode, dictating]);
 
   const handleDismissPendingImage = () => {
     if (sending) return;
@@ -340,8 +332,8 @@ export function PromptInputBar({
             >
               <Image
                 source={{ uri: pendingImage.previewUri }}
-                style={styles.previewImage}
-                resizeMode="cover"
+                style={[styles.previewImage, pendingImage.source === 'capture' && styles.capturePreview]}
+                resizeMode={pendingImage.source === 'capture' ? 'contain' : 'cover'}
               />
               <View style={[styles.previewSendBadge, { backgroundColor: palette.success }]}>
                 <Ionicons name="paper-plane" size={10} color="#ffffff" />
@@ -541,7 +533,15 @@ export function PromptInputBar({
               activeOpacity={0.75} disabled={sending} onPress={startDictation}
               style={[styles.voiceButton, { backgroundColor: palette.accent }, sending && styles.btnDisabled]}
             >
-              <Ionicons name="mic" size={23} color={palette.accentText} />
+              <Ionicons name="mic" size={18} color={palette.accentText} />
+              <Text
+                style={[styles.voiceButtonLabel, { color: palette.accentText }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                minimumFontScale={0.8}
+              >
+                {t('voice.title')}
+              </Text>
             </TouchableOpacity>
           ) : (
             <TextInput
@@ -674,6 +674,11 @@ const styles = StyleSheet.create({
   previewImage: {
     width: '100%',
     height: '100%',
+  },
+  capturePreview: {
+    // Keep the complete screenshot visible above the send badge.
+    flex: 1,
+    marginBottom: 18,
   },
   previewDismissBtn: {
     position: 'absolute',
@@ -808,11 +813,19 @@ const styles = StyleSheet.create({
   voiceButton: {
     flex: 1,
     height: 38,
+    flexDirection: 'row',
+    gap: 4,
+    paddingHorizontal: 4,
     borderRadius: 5,
     alignItems: 'center',
     justifyContent: 'center',
     borderBottomWidth: 2,
     borderBottomColor: '#0003',
+  },
+  voiceButtonLabel: {
+    flexShrink: 1,
+    fontSize: 13,
+    fontWeight: '600',
   },
   input: {
     flex: 1,

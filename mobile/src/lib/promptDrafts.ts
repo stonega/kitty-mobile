@@ -5,7 +5,7 @@ export interface PendingImage {
   dataBase64: string;
   mimeType: string;
   fingerprint: string;
-  source: 'clipboard' | 'gallery';
+  source: 'clipboard' | 'gallery' | 'capture';
 }
 
 export type DeliverPrompt = (text: string, submit: boolean, image: PendingImage | null) => Promise<void>;
@@ -29,6 +29,10 @@ export function draftKey(profileId: string, socket: string, win: Pick<KittyWindo
 
 export function hasDraft(draft?: PromptDraft): boolean {
   return Boolean(draft?.text || draft?.image);
+}
+
+export function canAttachCapture(draft: PromptDraft): boolean {
+  return !draft.sending && !draft.failed && (!draft.image || draft.image.source === 'capture');
 }
 
 // Drafts (especially attachments and unsubmitted commands) never go to persistent storage.
@@ -66,8 +70,12 @@ export class PromptDrafts {
 
   attach(key: string, image: PendingImage, automatic = false) {
     const current = this.get(key);
-    if (current.sending) return;
-    if (automatic && (current.image || image.fingerprint === this.lastClipboardImage)) return;
+    if (current.sending || (automatic && current.failed)) return;
+    if (image.source === 'capture') {
+      if (!canAttachCapture(current)) return;
+    } else if (automatic && (current.image || image.fingerprint === this.lastClipboardImage)) {
+      return;
+    }
     // An automatic preview belongs to the first window where it appeared.
     if (image.source === 'clipboard') this.lastClipboardImage = image.fingerprint;
     this.update(key, { image });

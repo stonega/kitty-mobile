@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Alert,
   BackHandler,
+  Linking,
   Modal,
   Platform,
   ScrollView,
@@ -36,13 +38,16 @@ import {
 import { AppSheet, SheetFooter } from '../components/AppSheet';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../lib/i18n';
+import { hasPhotoAccess } from '../lib/captureImages';
 import { dictation } from '../lib/speechModels';
 import { StatusLed } from '../components/StatusLed';
 import { KittyLoader } from '../components/KittyLoader';
 import { SegmentedMeter } from '../components/SegmentedMeter';
 import {
+  loadCaptureSince,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
+  saveCaptureSince,
   TERMINAL_FONT_SIZE_PRESETS,
   TERMINAL_THEMES,
   type TerminalThemeId,
@@ -147,6 +152,26 @@ export function SettingsScreen({
   const [copiedCmd, setCopiedCmd] = useState<'install' | 'start' | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const [permission, requestPermission] = useCameraPermissions();
+  const [autoCapture, setAutoCapture] = useState(false);
+
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    void loadCaptureSince().then(async since => {
+      if (since) setAutoCapture(await hasPhotoAccess().catch(() => false));
+    });
+  }, []);
+
+  const toggleAutoCapture = async (enabled: boolean) => {
+    if (enabled && !(await hasPhotoAccess(true).catch(() => false))) {
+      Alert.alert(t('settings.autoCapture'), t('settings.capturePermission'), [
+        { text: t('common.cancel'), style: 'cancel' },
+        { text: t('sessions.openSettings'), onPress: () => void Linking.openSettings().catch(() => {}) },
+      ]);
+      return;
+    }
+    setAutoCapture(enabled);
+    await saveCaptureSince(enabled ? Date.now() : 0);
+  };
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -683,6 +708,10 @@ export function SettingsScreen({
               ...(dictation ? [{
                 label: t('settings.voiceFirst'), icon: 'mic-outline' as const, value: voiceFirst,
                 onChange: onToggleVoiceFirst, color: palette.accent,
+              }] : []),
+              ...(Platform.OS !== 'web' ? [{
+                label: t('settings.autoCapture'), icon: 'images-outline' as const, value: autoCapture,
+                onChange: toggleAutoCapture, color: palette.accent,
               }] : []),
               { label: t('settings.notificationsLabel'), icon: 'notifications-outline', value: notificationsEnabled, onChange: onToggleNotifications, color: palette.accent },
             ] as const).map(({ label, icon, value, onChange, color }) => (
