@@ -22,6 +22,7 @@ import (
 	"github.com/mdp/qrterminal/v3"
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
+	"github.com/stonega/kitty-mobile/server/internal/preview"
 	"github.com/stonega/kitty-mobile/server/internal/service"
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 )
@@ -35,6 +36,19 @@ type pairingPayload struct {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == approvalFlag {
+		runApproval(os.Args[2])
+		return
+	}
+	previewPolicy := flag.String("preview-policy", envOr("KITTY_PREVIEW_POLICY", "ask"), "Read-only previews: manual (roots only), ask (desktop approval), auto (Kitty working directory, ask elsewhere)")
+	previewRoots := filepath.SplitList(os.Getenv("KITTY_PREVIEW_ROOTS"))
+	flag.Func("preview-root", "Allow read-only file previews below this directory (repeatable)", func(value string) error {
+		if value == "" {
+			return errors.New("empty preview root")
+		}
+		previewRoots = append(previewRoots, value)
+		return nil
+	})
 	addr := flag.String("addr", envOr("KITTY_BRIDGE_ADDR", "127.0.0.1:8787"), "HTTP listen address")
 	token := flag.String("token", os.Getenv("KITTY_BRIDGE_TOKEN"), "Bearer auth token (persisted in ~/.config/kitty-mobile/token if omitted)")
 	socketGlob := flag.String("socket-glob", envOr("KITTY_SOCKET_GLOB", "/tmp/kitty-*"), "Glob pattern for Kitty Unix sockets")
@@ -56,8 +70,18 @@ func main() {
 		return
 	}
 
+	policy := preview.Policy(*previewPolicy)
+	if policy != preview.Manual && policy != preview.Ask && policy != preview.Auto {
+		log.Fatal("-preview-policy must be manual, ask or auto")
+	}
 	if *installService {
-		out, err := service.Install(service.Config{})
+		cfg := service.Config{}
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "preview-policy" {
+				cfg.PreviewPolicy = *previewPolicy
+			}
+		})
+		out, err := service.Install(cfg)
 		if err != nil {
 			log.Fatalf("failed to install service: %v", err)
 		}
@@ -114,10 +138,16 @@ func main() {
 		log.Fatalf("failed to initialize auth token: %v", err)
 	}
 
+	access := preview.AccessConfig{Policy: policy, Confirm: confirmPreview}
+	if p, err := tokenFilePath(); err == nil {
+		access.GrantFile = preview.GrantFile(filepath.Dir(p), resolvedToken)
+	}
 	srv := api.NewServer(api.Config{
-		Token:      resolvedToken,
-		SocketGlob: *socketGlob,
-		Version:    version,
+		PreviewRoots:  previewRoots,
+		PreviewAccess: access,
+		Token:         resolvedToken,
+		SocketGlob:    *socketGlob,
+		Version:       version,
 	})
 
 	httpServer := &http.Server{

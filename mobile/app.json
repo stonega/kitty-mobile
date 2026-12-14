@@ -44,7 +44,7 @@
         {
           "granularPermissions": ["photo"],
           "photosPermission": "Allow Kitty Mobile to preview new screenshots and camera photos in your terminal draft. You choose when to send.",
-          "savePhotosPermission": false,
+          "savePhotosPermission": "Allow Kitty Mobile to save images and videos you select to your photos.",
           "preventAutomaticLimitedAccessAlert": true
         }
       ],
@@ -60,7 +60,11 @@
           "cameraPermission": "Allow Kitty Mobile to use the camera to scan pairing QR codes.",
           "microphonePermission": "Allow Kitty Mobile to transcribe speech on this device for terminal input."
         }
-      ]
+      ],
+      "expo-video",
+      ["expo-audio", { "enableBackgroundPlayback": false, "microphonePermission": "Allow Kitty Mobile to transcribe speech on this device." }],
+      "expo-sharing",
+      "expo-image"
     ]
   }
 }

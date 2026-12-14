@@ -25,6 +25,7 @@ interface TerminalViewProps {
   rows: number;
   fontSize: number;
   onFontSizeChange?: (size: number) => void;
+  onPreview?: (target: string, hidden: boolean, copyOnly?: boolean) => void;
   scrollToBottom?: boolean;
   theme?: string;
   customTheme?: TerminalThemeColors | null;
@@ -39,6 +40,7 @@ export function TerminalView({
   scrollToBottom = false,
   theme,
   customTheme,
+  onPreview,
 }: TerminalViewProps) {
   const webViewRef = useRef<WebView>(null);
   const [ready, setReady] = useState(false);
@@ -99,6 +101,8 @@ export function TerminalView({
             const msg = JSON.parse(event.nativeEvent.data);
             if (msg.type === 'ready') {
               setReady(true);
+            } else if (msg.type === 'preview' && typeof msg.target === 'string') {
+              onPreview?.(msg.target, !!msg.hidden, !!msg.copyOnly);
             } else if (msg.type === 'fontSizeChange' && typeof msg.size === 'number') {
               onFontSizeChange?.(msg.size);
             }

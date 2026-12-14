@@ -12,6 +12,21 @@ type recordedCmd struct {
 	Args []string
 }
 
+func TestServicePreviewPolicy(t *testing.T) {
+	check := Config{PreviewPolicy: "auto"}
+	args := check.bridgeArgs()
+	unit := RenderSystemdUnit("/bin/kitty-bridge", "/config/env", args)
+	plist := RenderLaunchdPlist("/bin/kitty-bridge", "/home/demo", false, args)
+	for _, content := range []string{unit, plist} {
+		if !strings.Contains(content, "-preview-policy=auto") {
+			t.Fatal(content)
+		}
+	}
+	if strings.Contains(strings.Join((Config{}).bridgeArgs(), " "), "-preview-policy") {
+		t.Fatal("default should preserve env settings")
+	}
+}
+
 func TestRenderEnvFile(t *testing.T) {
 	withCF := RenderEnvFile(true)
 	if !strings.Contains(withCF, "\nKITTY_BRIDGE_TUNNEL=1\n") {
@@ -102,7 +117,7 @@ func TestEnsureEnvFile(t *testing.T) {
 }
 
 func TestRenderSystemdUnit(t *testing.T) {
-	unit := RenderSystemdUnit("/home/alice/.local/bin/kitty-bridge", "/home/alice/.config/kitty-mobile/env")
+	unit := RenderSystemdUnit("/home/alice/.local/bin/kitty-bridge", "/home/alice/.config/kitty-mobile/env", Config{}.bridgeArgs())
 	for _, want := range []string{
 		"[Unit]",
 		"[Service]",
@@ -119,7 +134,7 @@ func TestRenderSystemdUnit(t *testing.T) {
 }
 
 func TestRenderLaunchdPlist(t *testing.T) {
-	plist := RenderLaunchdPlist("/Users/alice/.local/bin/kitty-bridge", "/Users/alice", true)
+	plist := RenderLaunchdPlist("/Users/alice/.local/bin/kitty-bridge", "/Users/alice", true, Config{}.bridgeArgs())
 	for _, want := range []string{
 		"<string>com.kitty-mobile.bridge</string>",
 		"<string>/Users/alice/.local/bin/kitty-bridge</string>",
@@ -136,7 +151,7 @@ func TestRenderLaunchdPlist(t *testing.T) {
 		}
 	}
 
-	plistNoTunnel := RenderLaunchdPlist("/Users/alice/.local/bin/kitty-bridge", "/Users/alice", false)
+	plistNoTunnel := RenderLaunchdPlist("/Users/alice/.local/bin/kitty-bridge", "/Users/alice", false, Config{}.bridgeArgs())
 	if strings.Contains(plistNoTunnel, "KITTY_BRIDGE_TUNNEL") {
 		t.Fatalf("launchd plist should omit KITTY_BRIDGE_TUNNEL when disabled:\n%s", plistNoTunnel)
 	}

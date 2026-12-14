@@ -1,7 +1,10 @@
 package expo.modules.kittydev
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.provider.Settings
+import android.webkit.MimeTypeMap
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
 
@@ -12,6 +15,30 @@ class KittyDevModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("KittyDev")
+
+    // Let the chooser grant read access to the selected viewer only. Never
+    // grant the URI to every app that advertises support for this type.
+    AsyncFunction("openPreviewFile") { raw: String, title: String ->
+      val uri = Uri.parse(raw)
+      val parts = uri.pathSegments
+      require(uri.scheme == "content" && uri.authority == "${context.packageName}.FileSystemFileProvider")
+      require(parts.size == 4 && parts[0] == "cached_expo_files" && parts[1] == "kitty-preview")
+      require(parts.none { it == ".." || it == "." || '/' in it } && uri.query == null && uri.fragment == null)
+      val ext = parts.last().substringAfterLast('.', "").lowercase()
+      val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+      val view = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndTypeAndNormalize(uri, type)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+      }
+      val activity = appContext.currentActivity ?: return@AsyncFunction false
+      if (view.resolveActivity(activity.packageManager) == null) return@AsyncFunction false
+      try {
+        activity.startActivity(Intent.createChooser(view, title))
+        true
+      } catch (_: ActivityNotFoundException) {
+        false
+      }
+    }
 
     AsyncFunction("openPreview") { base: String, token: String, id: String, metroPort: Int ->
       require(id.matches(Regex("[a-f0-9]{32}")))

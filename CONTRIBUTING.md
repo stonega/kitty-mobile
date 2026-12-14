@@ -74,6 +74,8 @@ cd mobile
 bun run build:xterm
 ```
 
+The install hook builds the document viewer from `mobile/scripts/preview/` into the ignored `mobile/src/lib/preview/generated/` directory. After editing the viewer scripts or CSS run `cd mobile && bun run build:preview`. Changes to `mobile/src/lib/fileLinks.ts` also require `bun run build:xterm` because the terminal embeds the path parser.
+
 ### 3. Shell Scripts (`scripts/`)
 
 All scripts under `scripts/` must remain POSIX `sh`-compatible:

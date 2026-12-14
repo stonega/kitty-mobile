@@ -11,9 +11,11 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { readerLines } from '../lib/fileLinks';
 import { KittyLoader } from './KittyLoader';
 
 interface PlainTextReaderProps {
+  onPreview?: (target: string, hidden: boolean) => void;
   ansi: string;
   fontSize?: number;
   onClose?: () => void;
@@ -53,6 +55,7 @@ function renderHighlightedLine(
   lowerQuery: string,
   lineIdx: number
 ): React.ReactNode[] {
+  if (!lowerQuery) return [line];
   const lowerLine = line.toLowerCase();
   const queryLen = lowerQuery.length;
   const parts: React.ReactNode[] = [];
@@ -84,61 +87,53 @@ export function PlainTextReader({
   fontSize = 12,
   onClose,
   onLoadFullScrollback,
+  onPreview,
 }: PlainTextReaderProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterOnly, setFilterOnly] = useState(false);
   const [fullScrollbackText, setFullScrollbackText] = useState<string | null>(null);
   const [loadingFull, setLoadingFull] = useState(false);
 
-  const plainText = useMemo(
-    () => (fullScrollbackText !== null ? stripAnsi(fullScrollbackText) : stripAnsi(ansi)),
+  const lines = useMemo(
+    () => readerLines((fullScrollbackText ?? ansi).replace(/\n+$/, ''), stripAnsi),
     [fullScrollbackText, ansi]
   );
-  const lines = useMemo(
-    () => (plainText ? plainText.split('\n') : []),
-    [plainText]
-  );
-  const lineCount = lines.length;
-
+  const plainText = useMemo(() => lines.map(row => row.text).join('\n'), [lines]);
+  const lineCount = plainText ? lines.length : 0;
   const trimmedQuery = searchQuery.trim();
   const lowerQuery = trimmedQuery.toLowerCase();
-
-  const { matchedLines, matchCount } = useMemo(() => {
-    if (!lowerQuery) {
-      return { matchedLines: lines, matchCount: 0 };
-    }
-    const matched: string[] = [];
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].toLowerCase().includes(lowerQuery)) {
-        matched.push(lines[i]);
-      }
-    }
-    return { matchedLines: matched, matchCount: matched.length };
-  }, [lines, lowerQuery]);
-
+  const matchedLines = useMemo(() => lowerQuery
+    ? lines.filter(row => row.text.toLowerCase().includes(lowerQuery))
+    : lines, [lines, lowerQuery]);
+  const matchCount = lowerQuery ? matchedLines.length : 0;
+  const displayed = filterOnly ? matchedLines : lines;
   const renderedContent = useMemo(() => {
-    if (!plainText) return null;
-    if (!lowerQuery) return plainText;
-
-    const targetLines = filterOnly ? matchedLines : lines;
-    if (targetLines.length === 0) return null;
-
+    if (!plainText || !displayed.length) return null;
     const nodes: React.ReactNode[] = [];
-    for (let i = 0; i < targetLines.length; i++) {
-      const line = targetLines[i];
-      if (i > 0) nodes.push('\n');
-      if (line.toLowerCase().includes(lowerQuery)) {
-        nodes.push(...renderHighlightedLine(line, lowerQuery, i));
-      } else {
-        nodes.push(line);
+    let key = 0;
+    displayed.forEach(({ text, links }, i) => {
+      if (i) nodes.push('\n');
+      let from = 0;
+      for (const { start, end, target } of links) {
+        if (from < start) nodes.push(...renderHighlightedLine(text.slice(from, start), lowerQuery, key++));
+        const label = text.slice(start, end);
+        nodes.push(
+          <Text key={'link-' + key++} accessibilityRole="link"
+            style={{ color: '#79c0ff', textDecorationLine: 'underline' }}
+            onPress={() => onPreview?.(target, label !== target)}>
+            {renderHighlightedLine(label, lowerQuery, key++)}
+          </Text>
+        );
+        from = end;
       }
-    }
+      nodes.push(...renderHighlightedLine(text.slice(from), lowerQuery, key++));
+    });
     return nodes;
-  }, [plainText, lowerQuery, filterOnly, matchedLines, lines]);
+  }, [plainText, displayed, lowerQuery, onPreview]);
 
   const handleShare = async () => {
     const textToShare =
-      lowerQuery && filterOnly ? matchedLines.join('\n') : plainText;
+      lowerQuery && filterOnly ? matchedLines.map(row => row.text).join('\n') : plainText;
     if (!textToShare) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     try {

@@ -30,6 +30,15 @@ type Config struct {
 	ExecutablePath string
 	Run            Runner
 	OverwriteEnv   bool
+	PreviewPolicy  string
+}
+
+func (cfg Config) bridgeArgs() []string {
+	args := []string{"-qr=false"}
+	if cfg.PreviewPolicy != "" {
+		args = append(args, "-preview-policy="+cfg.PreviewPolicy)
+	}
+	return args
 }
 
 func defaultRunner(name string, args ...string) (string, error) {
@@ -134,7 +143,7 @@ func EnsureEnvFile(envPath, cloudflaredCfgPath string, overwrite bool) (created 
 }
 
 // RenderSystemdUnit renders the systemd user unit file pointing to execPath and envPath.
-func RenderSystemdUnit(execPath, envPath string) string {
+func RenderSystemdUnit(execPath, envPath string, args []string) string {
 	return fmt.Sprintf(`[Unit]
 Description=Kitty Mobile Bridge Daemon
 Documentation=https://github.com/stonega/kitty-mobile
@@ -144,13 +153,13 @@ Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=-%s
-ExecStart=%s -qr=false
+ExecStart=%s %s
 Restart=on-failure
 RestartSec=3
 
 [Install]
 WantedBy=default.target
-`, envPath, execPath)
+`, envPath, execPath, strings.Join(args, " "))
 }
 
 func xmlEscape(s string) string {
@@ -160,7 +169,11 @@ func xmlEscape(s string) string {
 }
 
 // RenderLaunchdPlist renders the macOS launchd user agent plist.
-func RenderLaunchdPlist(execPath, homeDir string, enableTunnel bool) string {
+func RenderLaunchdPlist(execPath, homeDir string, enableTunnel bool, args []string) string {
+	var arguments strings.Builder
+	for _, arg := range args {
+		fmt.Fprintf(&arguments, "    <string>%s</string>\n", xmlEscape(arg))
+	}
 	var envEntries strings.Builder
 	envEntries.WriteString("    <key>PATH</key>\n")
 	envEntries.WriteString("    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>\n")
@@ -181,8 +194,7 @@ func RenderLaunchdPlist(execPath, homeDir string, enableTunnel bool) string {
   <key>ProgramArguments</key>
   <array>
     <string>%s</string>
-    <string>-qr=false</string>
-  </array>
+%s  </array>
   <key>EnvironmentVariables</key>
   <dict>
 %s  </dict>
@@ -196,7 +208,7 @@ func RenderLaunchdPlist(execPath, homeDir string, enableTunnel bool) string {
   <string>%s</string>
 </dict>
 </plist>
-`, LaunchdLabel, xmlEscape(execPath), envEntries.String(), xmlEscape(outLog), xmlEscape(errLog))
+`, LaunchdLabel, xmlEscape(execPath), arguments.String(), envEntries.String(), xmlEscape(outLog), xmlEscape(errLog))
 }
 
 // Install writes the platform user service definition and enables/starts it.
@@ -228,7 +240,7 @@ func installLinux(cfg Config) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(unitPath), 0o755); err != nil {
 		return "", fmt.Errorf("create systemd user dir: %w", err)
 	}
-	unitContent := RenderSystemdUnit(cfg.ExecutablePath, envPath)
+	unitContent := RenderSystemdUnit(cfg.ExecutablePath, envPath, cfg.bridgeArgs())
 	if err := os.WriteFile(unitPath, []byte(unitContent), 0o644); err != nil {
 		return "", fmt.Errorf("write systemd unit %s: %w", unitPath, err)
 	}
@@ -268,7 +280,7 @@ func installDarwin(cfg Config) (string, error) {
 		return "", fmt.Errorf("create Logs dir: %w", err)
 	}
 
-	plistContent := RenderLaunchdPlist(cfg.ExecutablePath, cfg.HomeDir, hasCF)
+	plistContent := RenderLaunchdPlist(cfg.ExecutablePath, cfg.HomeDir, hasCF, cfg.bridgeArgs())
 	if err := os.WriteFile(plistPath, []byte(plistContent), 0o644); err != nil {
 		return "", fmt.Errorf("write launchd plist %s: %w", plistPath, err)
 	}

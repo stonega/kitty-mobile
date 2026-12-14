@@ -59,6 +59,18 @@ In **Settings**, edit the server and tap **Add LAN address** to enter the comput
 
 The app checks all saved LAN addresses in parallel and uses the first one that responds. If none respond, it tries the remote URL when configured.
 
+### Preview files in terminal output
+
+Update both Kitty Mobile and kitty-bridge. Tap a file, select the file or a folder, then request read-only access. On the computer, verify the path in the new Kitty window. Press **→** to select **Allow**, then **Enter** to open the preview on your phone. **Deny** is selected by default. Press **Esc** or close the window to decline. Press **L** to switch languages.
+
+The default `ask` policy requires a graphical desktop. If Kitty cannot start, the bridge tries Zenity on Linux or a system dialog on macOS. Temporary grants last up to one hour and end when the bridge stops. Manage remembered paths and pending requests in **Settings → File preview access**. Devices sharing a pairing token share these permissions.
+
+For automatic previews under the live Kitty working directory, append `-preview-policy auto` to your bridge command. Other paths still require approval. For a fixed allowlist, use `-preview-policy manual -preview-root "$HOME/path/to/project"`. Choose small, trusted project folders that contain no secrets.
+
+Tap a path such as `./README.md`, `src/app.ts:42:7`, `./output.png` or `./demo.mp4` in a terminal or Reader. Long-press a terminal path to copy it. Markdown links resolve beside the document. Relative paths in old output may refer to a different working directory, so check the proposed path in Reader or Scrollback. Tap the filename to copy its path. Back returns to the document or terminal.
+
+The [preview guide](docs/file-preview-plan.zh-CN.md) lists the 16 built-in categories and size limits. Media support depends on device codecs. For PDFs, unsupported formats or files over the preview limit, tap **Open with system**. This downloads a full temporary copy to your phone for an Android viewer or iOS Quick Look. If no viewer is available, choose **Save or share**.
+
 ### Preview a website or Expo project
 
 Update both the desktop bridge and the [native app](docs/reference.md#mobile-builds). Start a development server in Kitty. With **Settings → Development previews** enabled, the foreground app checks every few seconds and shows buttons on the matching session card and in its terminal. The bridge checks local listeners owned by Kitty processes, uses terminal URLs as hints and probes `/` or `/_expo/open`. Detached servers, SSH sessions and containers may not be detected.

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  Alert,
   Animated,
   AppState,
   BackHandler,
@@ -39,6 +40,11 @@ import {
   type TerminalThemeId,
 } from '../lib/promptStore';
 import { TerminalView } from '../components/TerminalView';
+import { FilePreview } from '../components/preview/FilePreview';
+import { parseTarget, type PreviewTarget } from '../lib/fileLinks';
+import type { Context as PreviewContext } from '../lib/preview/client';
+import { previewLabels } from '../lib/preview/labels';
+import * as Clipboard from 'expo-clipboard';
 import { DialogActions } from '../components/DialogActions';
 import { KittyLoader } from '../components/KittyLoader';
 import { ShortcutBar } from '../components/ShortcutBar';
@@ -119,7 +125,10 @@ export function TerminalScreen({
   onSelectWindow,
 }: TerminalScreenProps) {
   const palette = useAppTheme();
-  const { t } = useI18n();
+  const { t, resolvedLanguage } = useI18n();
+  const [preview, setPreview] = useState<{
+    session: string; target: PreviewTarget; ctx: PreviewContext;
+  } | null>(null);
   const sessionKey = draftKey(profileId, activeSelected.socket, activeSelected.window);
   const { width, height, fontScale } = useWindowDimensions();
   const compactTools = width < 436 * fontScale;
@@ -204,6 +213,7 @@ export function TerminalScreen({
 
   useEffect(() => {
     const { window, tabTitle } = activeSelectedRef.current;
+    setPreview(null);
     setAnsi('');
     setImageToast(null);
     setKittyColors(null);
@@ -505,6 +515,35 @@ export function TerminalScreen({
     [activeSelected.socket, activeSelected.window.id, config.token, config.url, activeUrlRef]
   );
 
+  const showFile = useCallback((raw: string, hidden: boolean, copyOnly = false) => {
+    const target = parseTarget(raw);
+    if (!target) return;
+    const labels = previewLabels(resolvedLanguage);
+    const copy = () => Clipboard.setStringAsync(target.path);
+    if (copyOnly) {
+      void copy().then(() => Alert.alert(labels.copied, target.path)).catch(() => {});
+      return;
+    }
+    const ctx = {
+      base: (activeUrlRef.current || config.url).replace(/\/+$/, ''),
+      token: config.token, socket: activeSelected.socket, id: activeSelected.window.id,
+      pid: activeSelected.window.pid, cwd,
+    };
+    const open = () => {
+      if (sessionKeyRef.current === sessionKey) setPreview({ session: sessionKey, target, ctx });
+    };
+    const relative = !/^(?:\/|~\/)/.test(target.path);
+    if (hidden || (relative && (scrollbackMode || readerMode))) {
+      const prefix = relative ? labels.history + '\n' + cwd + '/' : '';
+      Alert.alert(labels.preview, prefix + target.path, [
+        { text: labels.close, style: 'cancel' },
+        { text: labels.path, onPress: () => void copy().catch(() => {}) },
+        { text: labels.open, onPress: open },
+      ]);
+    } else open();
+  }, [resolvedLanguage, activeUrlRef, config.url, config.token, activeSelected.socket,
+    activeSelected.window.id, activeSelected.window.pid, cwd, sessionKey, sessionKeyRef, scrollbackMode, readerMode]);
+
   const handleLoadFullScrollback = useCallback(async (): Promise<string | null> => {
     try {
       const base = (activeUrlRef.current || config.url).trim().replace(/\/+$/, '');
@@ -513,7 +552,7 @@ export function TerminalScreen({
         id: String(activeSelected.window.id),
         extent: 'all',
       });
-      const res = await fetch(`${base}/api/window/plain?${params.toString()}`, {
+      const res = await fetch(`${base}/api/window/text?ansi=true&cursor=false&${params.toString()}`, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${config.token}`,
@@ -1027,6 +1066,7 @@ export function TerminalScreen({
             fontSize={fontSize}
             onClose={() => setReaderMode(false)}
             onLoadFullScrollback={handleLoadFullScrollback}
+            onPreview={showFile}
           />
         ) : (
           <View style={{ flex: 1 }}>
@@ -1036,6 +1076,7 @@ export function TerminalScreen({
               rows={rows}
               fontSize={fontSize}
               onFontSizeChange={handlePinchFontSize}
+              onPreview={showFile}
               scrollToBottom={scrollbackMode}
               theme={theme}
               customTheme={theme === 'kitty-sync' ? kittyColors : null}
@@ -1318,6 +1359,9 @@ export function TerminalScreen({
           disabled={!connected}
         />
       </View>
+
+      {preview?.session === sessionKey && preview.ctx.token === config.token &&
+        <FilePreview target={preview.target} ctx={preview.ctx} onClose={() => setPreview(null)} />}
 
       <PromptTemplatesSheet
         visible={templatesOpen}

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { fileLinks, systemFile } from '../src/lib/fileLinks.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -207,7 +208,17 @@ html, body {
     }
   };
 
+  ${systemFile.toString()}
+  ${fileLinks.toString()}
+  let lastTap = 0, copyOnly = false;
+  function activate(event, target, hidden) {
+    event.preventDefault();
+    if (!target || target.length > 4096 || term.hasSelection() || Date.now()-lastTap < 400) return;
+    lastTap = Date.now();
+    window.ReactNativeWebView?.postMessage(JSON.stringify({type:'preview', target, hidden, copyOnly}));
+  }
   const term = new Terminal({
+    linkHandler: {allowNonHttpProtocols:true, activate: (e, uri) => activate(e, uri, true)},
     cols: 120,
     rows: 40,
     fontSize: 11,
@@ -220,6 +231,89 @@ html, body {
     theme: THEMES['github-dark']
   });
   term.open(document.getElementById('terminal'));
+  function linksOnRow(row) {
+      const lines = term.buffer.active;
+      let top = row-1;
+      while (top>0 && row-top<32 && lines.getLine(top)?.isWrapped) top--;
+      let text = '';
+      const cells = [];
+      for (let y=top; y<top+64; y++) {
+        const line=lines.getLine(y);
+        if (!line || (y!==top && !line.isWrapped)) break;
+        for (let col=0; col<line.length; col++) {
+          const cell=line.getCell(col);
+          if (!cell?.getWidth()) continue;
+          const chars=cell.getChars() || ' ';
+          for (let j=0;j<chars.length;j++) cells.push({x:col+1, y:y+1});
+          text+=chars;
+        }
+      }
+      return fileLinks(text).map(hit=>({
+        text:hit.target, range:{start:cells[hit.start], end:cells[hit.end-1]},
+        activate:(e, target)=>activate(e, target, false)
+      })).filter(link=>link.range.start.y<=row && link.range.end.y>=row);
+  }
+  term.registerLinkProvider?.({provideLinks:(row,done)=>done(linksOnRow(row))});
+
+  // Draw affordances outside xterm's text so copying the line and ANSI
+  // attributes are unaffected. Process only visible rows with likely paths.
+  if (term.element) {
+    const screen=term.element.querySelector('.xterm-screen');
+    const marks=document.createElement('div');
+    marks.style.cssText='position:absolute;inset:0;pointer-events:none;z-index:4';
+    screen.appendChild(marks);
+    let scheduled=false;
+    const schedule=()=>{
+      if (scheduled) return;
+      scheduled=true;
+      requestAnimationFrame(()=>{
+        scheduled=false;
+        const box=screen.getBoundingClientRect();
+        if (!box.height || !box.width) return;
+        const h=box.height/term.rows, w=box.width/term.cols;
+        const buffer=term.buffer.active;
+        const frag=document.createDocumentFragment();
+        for(let i=Math.max(0,Math.floor(-box.top/h));i<term.rows && box.top+h*i<innerHeight;i++){
+          const y=i+buffer.viewportY+1;
+          const line=buffer.getLine(y-1);
+          if(!line || (!line.isWrapped && !buffer.getLine(y)?.isWrapped && !/[./]|README|Makefile|Dockerfile/.test(line.translateToString(true))))continue;
+          for(const {range:{start,end}} of linksOnRow(y)){
+            const a=start.y===y?start.x-1:0, b=end.y===y?end.x:term.cols;
+            const mark=document.createElement('i');
+            mark.style.cssText='position:absolute;border-bottom:1px solid #55b5ef99;left:'+a*w+'px;top:'+((i+1)*h-1)+'px;width:'+(b-a)*w+'px';
+            frag.append(mark);
+          }
+        }
+        marks.replaceChildren(frag);
+      });
+    };
+    term.onRender(schedule);
+    term.onScroll(schedule);
+    window.addEventListener('scroll',schedule,{passive:true});
+  }
+
+  // Some mobile WebViews synthesize a click without the mousemove xterm uses
+  // for hit testing. Replay only a stationary single touch. Never consume drags.
+  let finger;
+  document.addEventListener('touchstart', e=>{
+    finger=e.touches.length===1 ? {x:e.touches[0].clientX,y:e.touches[0].clientY,t:Date.now()} : null;
+  },{passive:true});
+  document.addEventListener('touchmove', e=>{
+    if (finger && (e.touches.length!==1 || Math.hypot(e.touches[0].clientX-finger.x,e.touches[0].clientY-finger.y)>7)) finger=null;
+  },{passive:true});
+  document.addEventListener('touchcancel', ()=>{finger=null;},{passive:true});
+  document.addEventListener('touchend', e=>{
+    const tap=finger;
+    finger=null;
+    if (!tap || e.touches.length || term.hasSelection()) return;
+    const el=document.elementFromPoint(tap.x,tap.y);
+    if (!el?.closest('.xterm-screen')) return;
+    copyOnly=Date.now()-tap.t>450;
+    for (const type of ['mousemove','mousedown','mouseup']) {
+      el.dispatchEvent(new MouseEvent(type,{bubbles:true,clientX:tap.x,clientY:tap.y,view:window}));
+    }
+    copyOnly=false;
+  },{passive:true});
 
   let lastAnsi = '';
   let lastCols = 0;

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Tap terminal paths to preview Markdown, code, images, video and other supported files in the app. Request read-only access from the phone, approve in an isolated Kitty window and manage grants in Settings. The bridge also supports fixed directories and optional automatic access under the live Kitty working directory.
+- Open PDFs and other unsupported files with a system viewer using a temporary local copy. If no viewer is available, save or share the copy.
 - Native mobile builds support on-device TinyASR dictation with downloadable language packs, a full-screen dot-matrix preview, one-tap sending and offline drafts.
 - Kitty Mobile keeps unsent text, the pending image and the Enter setting for each window in memory. Switch sessions or return to the list without moving the draft. Use **Filter → With drafts** to find it again.
 - The prompt editor stays available while disconnected. A send needs confirmation from the bridge before the app clears the draft and records a submitted prompt in history. An unconfirmed request stays visible for manual review.

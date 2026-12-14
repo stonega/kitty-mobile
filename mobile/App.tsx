@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
 import { DevProvider } from './src/components/DevPreviews';
+import { cleanPreviewCopies } from './src/lib/preview/transfers';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetchServerTheme, resolveBestEndpoint } from './src/lib/api';
@@ -66,6 +67,7 @@ import type {
 type Route = 'sessions' | 'terminal' | 'settings';
 
 export default function App() {
+  useEffect(cleanPreviewCopies, []);
   const [profiles, setProfiles] = useState<ServerProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
@@ -378,6 +380,7 @@ export default function App() {
           <DevProvider config={config} profile={activeProfile?.id}>
           {route === 'settings' && (
             <SettingsScreen
+              connection={config}
               profiles={profiles}
               activeProfileId={activeProfile?.id ?? null}
               onSaveProfiles={handleSaveProfiles}

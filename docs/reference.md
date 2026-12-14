@@ -44,6 +44,8 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 | `-socket-glob` | `KITTY_SOCKET_GLOB` | `/tmp/kitty-*` | Glob pattern of allowed Kitty Unix sockets |
 | `-public-url` | `KITTY_BRIDGE_PUBLIC_URL` | auto-detected tunnel or LAN URL | Public HTTPS URL embedded in the pairing QR code |
 | `-qr` |  | `true` | Print a pairing QR code when reachable from a phone (`url`, `local_url`, and `token`) |
+| `-preview-policy` | `KITTY_PREVIEW_POLICY` | `ask` | `ask` requires desktop approval for new paths. `auto` adds the live Kitty working directory. `manual` accepts only configured roots. The explicit flag also works with `-install-service` |
+| `-preview-root` | `KITTY_PREVIEW_ROOTS` | none | Repeat for each preapproved project folder. The environment variable accepts colon-separated paths |
 | `-version` |  |  | Print `kitty-bridge` version (e.g. `v0.12.0`) and exit |
 | `-print-token` |  |  | Print the current persisted auth token and exit |
 | `-rotate-token` |  |  | Generate and persist a new auth token, print it, and exit |
@@ -135,6 +137,14 @@ All endpoints except `GET /api/health` require `Authorization: Bearer <token>` (
 | Method & Path | Description |
 | :--- | :--- |
 | `GET /api/health` | Unauthenticated liveness check (`{ok: true}`) |
+| `POST /api/preview/open` | Resolve `{socket,id,pid,cwd,path,parent?}`. Returns file metadata and a short-lived ID, or 403 `access_required` with candidate scopes. Opening a path never starts a desktop prompt |
+| `GET /api/preview/access` | List policy, desktop roots, grants and the pending request for this bridge |
+| `POST /api/preview/requests` | Submit `{kind,path,persistent}` with kind `file` or `directory`. Returns 202 for a pending request or 200 for an existing matching grant. New grants and upgrades require local desktop approval |
+| `GET /api/preview/requests/{id}` | Check the decision. Reopen the original file after approval |
+| `DELETE /api/preview/requests/{id}` | Cancel a pending request. Returns the actual status if already decided |
+| `DELETE /api/preview/grants/{id}` | Revoke an approved grant and invalidate subsequent reads through its handles |
+| `GET /api/preview/{id}` | Read the file, with HEAD and Range support. Add `?view=summary` for Office or archive listings |
+| `DELETE /api/preview/{id}` | Release the preview ID. The desktop file stays unchanged |
 | `GET /api/sessions` | Discover running Kitty instances, tabs, and windows (with per-window `preview_line` output snippets), plus top-level `server_version` and `active_ws_clients` |
 | `GET /api/metrics` | Daemon metrics: `{version, uptime_sec, active_ws_clients, discovered_sockets, timestamp}` |
 | `GET /api/theme` | Fetch the active desktop Kitty window's live color palette (`{colors, socket, window_id}`, including `active_tab_background`, `active_tab_foreground`, and `active_border_color`) for app-wide theme syncing |
@@ -159,6 +169,14 @@ All endpoints except `GET /api/health` require `Authorization: Bearer <token>` (
 ---
 
 ## Security Model
+
+All preview routes require a native Bearer header and reject browser origins. The default policy starts with no implicit file access. Each bridge accepts one prompt at a time, with a two-minute deadline. The bridge opens a separate Kitty instance without the user's configuration or remote control. It checks that the process connecting to a private, one-use Unix socket is a child of the instance it started. The bridge only sends the display details after this check.
+
+Approval requires a graphical session. A Kitty launch failure falls back to Zenity on Linux or the macOS system dialog. Denying, closing, cancelling and timing out never trigger a second prompt. Temporary grants expire after one hour or when the bridge stops. Remembered grants are stored in a private, token-specific file beside the bridge's default token file. Rotating the token and restarting isolates new pairings. Manual mode ignores saved grants and disables requests.
+
+All clients with the same token can request ordinary files under shared directories, including paths never printed on screen. Directory access is recursive. Automatic mode checks the live Kitty window, PID and working directory on subsequent reads. A paired user can change a terminal's working directory, so use automatic mode only with trusted clients. These checks govern the preview API. Terminal control already allows commands under the desktop account. Avoid sharing a home directory, system directories or credentials. The bridge rejects symlinks, non-regular files and common secret names. These exclusions cannot identify all confidential files.
+
+File IDs expire after 15 minutes of inactivity or when evicted. Applications should release them when closing a view. Revocation blocks new reads through the grant. It cannot retract bytes already delivered, stop an in-flight transfer or override another permission covering the same path.
 
 - The bridge defaults to loopback. Both quick start modes and the default tunnel mode listen on all interfaces. Only use plain HTTP on a trusted network.
 - A public tunnel provides HTTPS and WSS to the tunnel provider. Keep the pairing QR and token private. Run `kitty-bridge -rotate-token` in a private terminal, restart the bridge and pair again if a generated token leaks.

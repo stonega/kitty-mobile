@@ -7,6 +7,7 @@ interface NativePreview {
   closePreview(port: number): void;
 }
 interface AndroidDev extends NativePreview {
+  openPreviewFile?(contentUri: string, title: string): Promise<boolean>;
   status(): DeviceStatus;
   openSettings(): void;
   startAdb(base: string, token: string, port: number, pair: boolean, pairingPort: number, code: string): Promise<void>;

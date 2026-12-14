@@ -25,6 +25,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/stonega/kitty-mobile/server/internal/dev"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
+	"github.com/stonega/kitty-mobile/server/internal/preview"
 )
 
 const (
@@ -47,14 +48,17 @@ var ansiEscapeRe = regexp.MustCompile(
 )
 
 type Config struct {
-	Token        string
-	SocketGlob   string
-	Version      string
-	PingInterval time.Duration
-	PongWait     time.Duration
+	PreviewRoots  []string
+	PreviewAccess preview.AccessConfig
+	Token         string
+	SocketGlob    string
+	Version       string
+	PingInterval  time.Duration
+	PongWait      time.Duration
 }
 
 type Server struct {
+	files           *preview.Store
 	cfg             Config
 	upgrader        websocket.Upgrader
 	mux             *http.ServeMux
@@ -92,11 +96,17 @@ func NewServer(cfg Config) *Server {
 		mux:       http.NewServeMux(),
 		startedAt: time.Now(),
 	}
+	cfg.PreviewAccess.Current = s.previewSessionCurrent
+	s.files = preview.NewWithAccess(cfg.PreviewRoots, cfg.PreviewAccess)
 	s.registerRoutes()
 	return s
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if strings.HasPrefix(r.URL.Path, "/api/preview/") {
+		s.mux.ServeHTTP(w, r)
+		return
+	}
 	// CORS headers for local web/Expo dev
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
@@ -109,6 +119,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("POST /api/preview/open", s.devAuth(s.openPreviewFile))
+	s.mux.HandleFunc("GET /api/preview/access", s.devAuth(s.previewAccess))
+	s.mux.HandleFunc("POST /api/preview/requests", s.devAuth(s.requestPreviewAccess))
+	s.mux.HandleFunc("GET /api/preview/requests/{id}", s.devAuth(s.previewRequestStatus))
+	s.mux.HandleFunc("DELETE /api/preview/requests/{id}", s.devAuth(s.previewRequestStatus))
+	s.mux.HandleFunc("DELETE /api/preview/grants/{id}", s.devAuth(s.revokePreviewAccess))
+	s.mux.HandleFunc("GET /api/preview/{id}", s.devAuth(s.files.ServeHTTP))
+	s.mux.HandleFunc("DELETE /api/preview/{id}", s.devAuth(s.files.ServeHTTP))
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/metrics", s.withAuth(s.handleMetrics))
 	s.mux.HandleFunc("GET /api/theme", s.withAuth(s.handleGetTheme))

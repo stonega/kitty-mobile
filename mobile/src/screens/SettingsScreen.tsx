@@ -14,6 +14,7 @@ import {
   View,
 } from 'react-native';
 import { DevSettings } from '../components/DevPreviews';
+import { PreviewAccessSettings } from '../components/preview/PreviewAccess';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -56,12 +57,14 @@ import type {
   AppThemePreset,
   HomeLayoutMode,
   ServerMetrics,
+  ServerConfig,
   ServerProfile,
   SessionDisplayMode,
   TerminalThemeColors,
 } from '../types/kitty';
 
 interface SettingsScreenProps {
+  connection: ServerConfig | null;
   profiles: ServerProfile[];
   activeProfileId: string | null;
   onSaveProfiles: (profiles: ServerProfile[], activeId: string | null) => Promise<void>;
@@ -115,6 +118,7 @@ function formatUptime(totalSec: number): string {
 }
 
 export function SettingsScreen({
+  connection,
   profiles,
   activeProfileId,
   onSaveProfiles,
@@ -492,6 +496,9 @@ export function SettingsScreen({
         )}
 
         <DevSettings />
+        {connection && Platform.OS !== 'web' && (
+          <PreviewAccessSettings key={activeProfileId + connection.url} base={connection.url} token={connection.token} />
+        )}
         <View style={[styles.preferences, { borderTopColor: palette.border }]}>
           <View style={styles.appearanceTitle}>
             <Ionicons name="layers-outline" size={16} color={palette.accent} />
