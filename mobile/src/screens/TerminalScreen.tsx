@@ -16,7 +16,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { DevLinks } from '../components/DevPreviews';
+import { useDevLinks } from '../components/DevPreviews';
 import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { Ionicons } from '@expo/vector-icons';
@@ -795,12 +795,14 @@ export function TerminalScreen({
   };
 
   const statusLabel = !connected ? 'OFFLINE' : status === 'running' ? 'LIVE' : 'IDLE';
-  const toolActions = {
-    Templates: () => setTemplatesOpen(true),
-    History: () => setHistoryOpen(true),
-    Reader: () => setReaderMode((v) => !v),
-    Scrollback: toggleScrollback,
-  };
+  const previews = useDevLinks(activeSelected.socket, activeSelected.window.id);
+  const tools = [
+    ...(connected && !scrollbackMode ? previews : []),
+    { label: 'Templates', icon: 'flash-outline', onPress: () => setTemplatesOpen(true) },
+    { label: 'History', icon: 'list-outline', onPress: () => setHistoryOpen(true) },
+    { label: 'Reader', icon: 'document-text-outline', active: readerMode, onPress: () => setReaderMode(v => !v) },
+    { label: 'Scrollback', icon: 'time-outline', active: scrollbackMode, onPress: toggleScrollback },
+  ] as const;
   const rootBackgroundColor =
     theme === 'kitty-sync' && kittyColors?.background
       ? kittyColors.background
@@ -929,22 +931,20 @@ export function TerminalScreen({
         </View>
 
         <ScrollView
+          key={sessionKey}
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.headerToolsRow}
         >
-          {([
-            { label: 'Templates', icon: 'flash-outline', active: false },
-            { label: 'History', icon: 'list-outline', active: false },
-            { label: 'Reader', icon: 'document-text-outline', active: readerMode },
-            { label: 'Scrollback', icon: 'time-outline', active: scrollbackMode },
-          ] as const).map(({ label, icon, active }) => {
-            const color = active ? palette.accent : palette.text;
+          {tools.map(tool => {
+            const { label, icon, onPress } = tool;
+            const active = 'active' in tool && tool.active;
+            const color = active || 'id' in tool ? palette.accent : palette.text;
             return (
               <TouchableOpacity
-                key={label}
+                key={'id' in tool ? tool.id : label}
                 activeOpacity={0.75}
-                onPress={toolActions[label]}
+                onPress={onPress}
                 accessibilityRole="button"
                 accessibilityState={{ selected: active }}
                 style={[
@@ -1019,7 +1019,6 @@ export function TerminalScreen({
         />
       )}
 
-      {connected && !scrollbackMode && <DevLinks socket={activeSelected.socket} windowId={activeSelected.window.id} />}
       <Animated.View style={{ flex: 1, transform: [{ translateX: swipeTranslateX }] }}>
         {readerMode ? (
           <PlainTextReader

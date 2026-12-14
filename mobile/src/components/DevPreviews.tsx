@@ -208,27 +208,39 @@ function PreviewWindow({ page, onClose }: { page: OpenPage; onClose: () => void 
   );
 }
 
-export function DevLinks({ socket, windowId }: { socket?: string; windowId?: number }) {
+export function useDevLinks(socket?: string, windowId?: number) {
   const context = useContext(Dev);
-  const p = useAppTheme();
   const { t } = useI18n();
-  const services = context?.services.filter(s => !socket || (s.socket === socket && s.windowId === windowId));
-  if (!context || !services?.length) return null;
-  const links = services.map(service => {
+  if (!context) return [];
+  const services = context.services.filter(s => !socket || (s.socket === socket && s.windowId === windowId));
+  return services.map(service => {
     const expo = service.kind === 'expo';
     const name = expo ? (service.runtimes?.includes('expo') ? 'Expo Go' : 'Dev Build') : t('dev.open');
-    return (
-      <Pressable key={service.id} accessibilityRole="button"
-        onPress={event => { event.stopPropagation(); context.open(service); }}
-        style={({ pressed }) => [styles.link, { backgroundColor: p.surfaceElevated, borderColor: p.border, opacity: pressed ? 0.65 : 1 }]}>
-        <Ionicons name={expo ? 'phone-portrait-outline' : 'globe-outline'} color={p.accent} size={15} />
-        <Text numberOfLines={1} ellipsizeMode="head" style={{ color: p.accent, fontSize: 13, fontWeight: '600', flexShrink: 1 }}>
-          {!socket && service.project ? service.project + ' · ' : ''}{name} :{service.port}
-        </Text>
-        <Ionicons name="arrow-forward" color={p.textMuted} size={14} />
-      </Pressable>
-    );
+    const prefix = !socket && service.project ? service.project + ' · ' : '';
+    return {
+      id: service.id,
+      label: `${prefix}${name} :${service.port}`,
+      icon: expo ? 'phone-portrait-outline' : 'globe-outline',
+      onPress: () => context.open(service),
+    } as const;
   });
+}
+
+export function DevLinks({ socket, windowId }: { socket?: string; windowId?: number }) {
+  const p = useAppTheme();
+  const services = useDevLinks(socket, windowId);
+  if (!services.length) return null;
+  const links = services.map(({ id, label, icon, onPress }) => (
+    <Pressable key={id} accessibilityRole="button"
+      onPress={event => { event.stopPropagation(); onPress(); }}
+      style={({ pressed }) => [styles.link, { backgroundColor: p.surfaceElevated, borderColor: p.border, opacity: pressed ? 0.65 : 1 }]}>
+      <Ionicons name={icon} color={p.accent} size={15} />
+      <Text numberOfLines={1} ellipsizeMode="head" style={{ color: p.accent, fontSize: 13, fontWeight: '600', flexShrink: 1 }}>
+        {label}
+      </Text>
+      <Ionicons name="arrow-forward" color={p.textMuted} size={14} />
+    </Pressable>
+  ));
   return socket ? (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.links}
       contentContainerStyle={styles.list}>
