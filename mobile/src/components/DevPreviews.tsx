@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Switch, Text, View } from 'react-native';
+import { Alert, AppState, Linking, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { WebView, type WebViewProps } from 'react-native-webview';
@@ -226,13 +226,13 @@ export function useDevLinks(socket?: string, windowId?: number) {
   });
 }
 
-export function DevLinks({ socket, windowId }: { socket?: string; windowId?: number }) {
+function DevLinks() {
   const p = useAppTheme();
-  const services = useDevLinks(socket, windowId);
+  const services = useDevLinks();
   if (!services.length) return null;
   const links = services.map(({ id, label, icon, onPress }) => (
     <Pressable key={id} accessibilityRole="button"
-      onPress={event => { event.stopPropagation(); onPress(); }}
+      onPress={onPress}
       style={({ pressed }) => [styles.link, { backgroundColor: p.surfaceElevated, borderColor: p.border, opacity: pressed ? 0.65 : 1 }]}>
       <Ionicons name={icon} color={p.accent} size={15} />
       <Text numberOfLines={1} ellipsizeMode="head" style={{ color: p.accent, fontSize: 13, fontWeight: '600', flexShrink: 1 }}>
@@ -241,12 +241,7 @@ export function DevLinks({ socket, windowId }: { socket?: string; windowId?: num
       <Ionicons name="arrow-forward" color={p.textMuted} size={14} />
     </Pressable>
   ));
-  return socket ? (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.links}
-      contentContainerStyle={styles.list}>
-      {links}
-    </ScrollView>
-  ) : <View style={[styles.list, { flexWrap: 'wrap', flexDirection: 'row' }]}>{links}</View>;
+  return <View style={styles.list}>{links}</View>;
 }
 
 export function DevSettings() {
@@ -277,8 +272,7 @@ export function DevSettings() {
 }
 
 const styles = StyleSheet.create({
-  list: { gap: 6, paddingHorizontal: 3 },
-  links: { flexGrow: 0, flexShrink: 0, maxHeight: 48, marginVertical: 4 },
+  list: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingHorizontal: 3 },
   link: { flexDirection: 'row', alignItems: 'center', gap: 5, borderRadius: 8, paddingHorizontal: 10, minHeight: 36, borderWidth: 1 },
   bar: { flexDirection: 'row', alignItems: 'center', gap: 16, paddingHorizontal: 14, minHeight: 50 },
   section: { marginVertical: 12, padding: 14, gap: 10, borderRadius: 12, borderWidth: 1 },

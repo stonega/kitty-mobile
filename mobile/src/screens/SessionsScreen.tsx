@@ -13,7 +13,6 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { DevLinks } from '../components/DevPreviews';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import {
@@ -1192,7 +1191,6 @@ export function SessionsScreen({
           {win.title || tab.title || `Window #${win.id}`}
         </Text>
 
-        {!selectMode && <DevLinks socket={inst.socket} windowId={win.id} />}
         {Boolean(win.preview_line?.trim()) && (
           <View
             style={[
@@ -1377,7 +1375,6 @@ export function SessionsScreen({
           {win.title || tab.title || `Window #${win.id}`}
         </Text>
 
-        {!selectMode && <DevLinks socket={inst.socket} windowId={win.id} />}
         {Boolean(win.preview_line?.trim()) ? (
           <View
             style={[
