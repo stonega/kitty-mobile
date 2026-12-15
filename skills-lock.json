@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "animate-expo": {
+      "commit": "8660acef2380863cd8a6f40febd208e4f396d0d2",
+      "computedHash": "a827c4dbec6d7975f9ab86f94df0807ecc84c2976e8f87bfcedc5d1572709d1e",
+      "skillPath": "skills/animate-expo/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}
