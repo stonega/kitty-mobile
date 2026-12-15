@@ -4,8 +4,8 @@
 </h1>
 
 <p align="center">
-  <strong>Take your terminal with you.</strong><br>
-  Start a task in <a href="https://sw.kovidgoyal.net/kitty/">Kitty</a> on your computer. Pick it up on your phone, right where you left off.
+  <strong>Take your Kitty with you.</strong><br>
+  Start a terminal session on your computer. Pick it up on your phone, right where you left off.
 </p>
 
 <p align="center">
@@ -34,7 +34,7 @@
 
 ## Quick start
 
-You need Kitty on Linux or macOS (x86-64 or ARM64) and an Android phone or iPhone. Connect over a trusted local network or [remotely](#remote-access) via Tailscale or Cloudflare Tunnel.
+You need [Kitty](https://sw.kovidgoyal.net/kitty/) on Linux or macOS (x86-64 or ARM64) and an Android phone or iPhone. Connect over a trusted local network or [remotely](#remote-access) via Tailscale or Cloudflare Tunnel.
 
 ### Start the desktop bridge
 
