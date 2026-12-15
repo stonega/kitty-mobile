@@ -6,7 +6,6 @@ import (
 	"image"
 	"io"
 	"log"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -146,7 +145,7 @@ type uiModel struct {
 func runTUI(ctx context.Context, base api.Config, version string) (*uiModel, error) {
 	model := &uiModel{
 		ctx: ctx, base: base, version: version, port: "8787", width: 80, height: 24,
-		zh: strings.HasPrefix(strings.ToLower(envOr("LC_ALL", envOr("LC_MESSAGES", os.Getenv("LANG")))), "zh"),
+		zh: usesChinese(),
 	}
 	// Keep server diagnostics out of the inline UI. Startup errors
 	// and interactive approval instructions are shown by the model.

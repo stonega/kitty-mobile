@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -32,6 +33,7 @@ type Config struct {
 	OverwriteEnv   bool
 	TailscalePort  uint16 // Zero keeps the default service configuration.
 	PreviewPolicy  string
+	PreviewRoots   []string
 }
 
 // Pin the private mode in the service definition, preserving any existing
@@ -40,6 +42,9 @@ func (cfg Config) bridgeArgs() []string {
 	args := []string{"-qr=false"}
 	if cfg.PreviewPolicy != "" {
 		args = append(args, "-preview-policy="+cfg.PreviewPolicy)
+	}
+	for _, root := range cfg.PreviewRoots {
+		args = append(args, "-preview-root="+root)
 	}
 	if cfg.TailscalePort != 0 {
 		args = append(args, "-tailscale", fmt.Sprintf("-addr=127.0.0.1:%d", cfg.TailscalePort),
@@ -151,6 +156,15 @@ func EnsureEnvFile(envPath, cloudflaredCfgPath string, overwrite bool) (created 
 
 // RenderSystemdUnit renders the systemd user unit file pointing to execPath and envPath.
 func RenderSystemdUnit(execPath, envPath string, args []string) string {
+	// Keep each configured path a single literal argument, including spaces,
+	// environment variable references and systemd specifiers.
+	escaped := make([]string, len(args))
+	for i, arg := range args {
+		if strings.HasPrefix(arg, "-preview-root=") {
+			arg = strconv.Quote(strings.NewReplacer("%", "%%", "$", "$$").Replace(arg))
+		}
+		escaped[i] = arg
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Kitty Mobile Bridge Daemon
 Documentation=https://github.com/stonega/kitty-mobile
@@ -166,7 +180,7 @@ RestartSec=3
 
 [Install]
 WantedBy=default.target
-`, envPath, execPath, strings.Join(args, " "))
+`, envPath, execPath, strings.Join(escaped, " "))
 }
 
 func xmlEscape(s string) string {

@@ -51,7 +51,7 @@ func parseMaintenance(fs *flag.FlagSet, args []string) (maintenanceOptions, erro
 	fs.Bool(stopCommand, false, "Stop the background bridge or installed user service")
 	fs.Bool(reinstall, false, "Reinstall this build locally and restart the running user service")
 	fs.Bool(serviceOnly, false, "Disable and remove only the user service")
-	fs.Bool(resetConfig, false, "Remove autostart and move pairing, grants and settings to a private backup")
+	fs.Bool(resetConfig, false, "Remove autostart and move pairing and settings to a private backup")
 	fs.Bool(uninstall, false, "Remove the user service and installed binary, keeping configuration")
 	removeConfig := fs.Bool(purge, false, "With -uninstall, permanently delete the bridge configuration directory")
 	fs.StringVar(&opt.installDir, "install-dir", "", "Installation directory for reinstall or uninstall (default ~/.local/bin)")
@@ -158,8 +158,8 @@ func (opt maintenanceOptions) run(zh bool) error {
 	case uninstall, purge:
 		fmt.Printf(t("Stop background bridges, remove the user service and remove %q.\n", "停止后台桥接并移除用户服务，删除 %q。\n"), bin)
 		if opt.action == purge {
-			fmt.Printf(t("Permanently delete %q, including the token, device key and preview grants.\n",
-				"永久删除 %q，包括令牌、设备密钥和预览授权。\n"), dir)
+			fmt.Printf(t("Permanently delete %q, including the token and device key.\n",
+				"永久删除 %q，包括令牌和设备密钥。\n"), dir)
 		} else {
 			fmt.Printf(t("Keep settings and pairing in %q.\n", "保留 %q 中的设置和配对。\n"), dir)
 		}

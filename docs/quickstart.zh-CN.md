@@ -105,11 +105,9 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 
 ## 在终端里点开电脑上的文件
 
-更新手机 App 和电脑上的 kitty-bridge。首次点按未授权的路径时，默认只申请当前文件。核对范围后点 **申请授权**，在电脑弹窗中确认，手机会自动打开预览。临时授权最多保留 1 小时，服务停止即失效。勾选 **记住授权** 可跨重启保留。在 **设置 → 文件预览权限** 中可申请目录、查看待审批请求或撤销授权。同一配对令牌下的设备共享这些权限。
+更新手机 App 和电脑上的 kitty-bridge，原有配对继续有效。点按文件路径即可在手机上只读预览，无需在电脑上确认，也不需要图形桌面。
 
-电脑会打开独立的 Kitty 窗口，默认选中 **拒绝**。核对完整路径和期限后，按 **→** 选择 **允许**，再按 **Enter** 确认。按 **Esc** 或关闭窗口可拒绝申请，按 **L** 切换中英文。仅在 Kitty 启动失败时，Linux 尝试 Zenity，macOS 尝试系统对话框。
-
-要自动允许 Kitty 当前工作目录，在原有启动命令末尾加 `-preview-policy auto`。无图形桌面时可以使用 `-preview-policy manual -preview-root "$HOME/项目目录"`，按需重复指定目录。
+**请只配对可信设备。** 默认情况下，已配对设备可以预览 bridge 能读取的普通文件，包括当前项目之外、从未在终端显示过的路径。要把预览限制在指定目录，请在 bridge 启动命令末尾加 `-preview-root "$HOME/项目目录"`，可重复指定多个目录。此限制仅适用于文件预览，已配对设备仍能执行终端命令。
 
 在 Kitty 里输出 `./README.md`、`src/app.ts:42:7`、`./output.png` 或 `./demo.mp4`，然后在手机终端或 Reader 里点按路径。长按终端路径可复制。点按预览顶部的文件名可查看完整路径。返回时会保留上一个文档或终端页面。查看[支持格式和使用限制](file-preview-plan.zh-CN.md)。
 
@@ -162,7 +160,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 | --- | --- |
 | `kitty-bridge reinstall` | 离线重装当前版本，重启运行中的后台服务。保留配对、配置和自启动设置 |
 | `kitty-bridge -uninstall-service` | 立即停止后台服务并取消自启动，保留程序和配置 |
-| `kitty-bridge reset-config` | 移除后台服务，将配置、令牌、设备密钥和预览授权移入私有备份。程序保留，下次启动需重新配对 |
+| `kitty-bridge reset-config` | 移除后台服务，将配置、令牌和设备密钥移入私有备份。程序保留，下次启动需重新配对 |
 | `kitty-bridge uninstall` | 移除后台服务和程序，保留配置和配对 |
 | `kitty-bridge uninstall --purge-config` | 同时永久删除当前桥接配置，需输入 `PURGE` 确认 |
 

@@ -8,13 +8,11 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
-	"github.com/stonega/kitty-mobile/server/internal/preview"
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 )
 
@@ -62,9 +60,6 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 		return fmt.Errorf("initialize auth token: %w", err)
 	}
 	cfg.api.Token = token
-	if p, err := tokenFilePath(); err == nil {
-		cfg.api.PreviewAccess.GrantFile = preview.GrantFile(filepath.Dir(p), token)
-	}
 	ln, err := net.Listen("tcp", cfg.addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", cfg.addr, err)
@@ -101,7 +96,6 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 	var releaseListener func()
 	defer func() {
 		cancel()
-		server.ClosePreviews()
 		shutdown, stop := context.WithTimeout(context.Background(), 5*time.Second)
 		defer stop()
 		server.CloseADB(shutdown)

@@ -18,7 +18,6 @@ import (
 	"syscall"
 
 	"github.com/stonega/kitty-mobile/server/internal/api"
-	"github.com/stonega/kitty-mobile/server/internal/preview"
 	"github.com/stonega/kitty-mobile/server/internal/service"
 	"golang.org/x/term"
 )
@@ -37,17 +36,21 @@ type pairingPayload struct {
 }
 
 func main() {
-	if len(os.Args) == 3 && os.Args[1] == approvalFlag {
-		runApproval(os.Args[2])
-		return
-	}
-	previewPolicy := flag.String("preview-policy", envOr("KITTY_PREVIEW_POLICY", "ask"), "Read-only previews: manual (roots only), ask (desktop approval), auto (Kitty working directory, ask elsewhere)")
-	previewRoots := filepath.SplitList(os.Getenv("KITTY_PREVIEW_ROOTS"))
-	flag.Func("preview-root", "Allow read-only file previews below this directory (repeatable)", func(value string) error {
+	previewPolicy := flag.String("preview-policy", envOr("KITTY_PREVIEW_POLICY", "auto"), "Read-only previews: auto (default) or manual (requires -preview-root)")
+	var rootFlags []string
+	flag.Func("preview-root", "Limit read-only previews to this directory (repeatable)", func(value string) error {
 		if value == "" {
 			return errors.New("empty preview root")
 		}
-		previewRoots = append(previewRoots, value)
+		// A service can have a different working directory from the installer.
+		if !strings.HasPrefix(value, "~/") {
+			abs, err := filepath.Abs(value)
+			if err != nil {
+				return err
+			}
+			value = abs
+		}
+		rootFlags = append(rootFlags, value)
 		return nil
 	})
 	addr := flag.String("addr", envOr("KITTY_BRIDGE_ADDR", "127.0.0.1:8787"), "HTTP listen address")
@@ -75,7 +78,7 @@ func main() {
 	}
 	command := maintenance.action
 	if command == setupCommand && maintenance.dryRun {
-		fmt.Println(setupReport(preview.UsesChinese(), *socketGlob))
+		fmt.Println(setupReport(usesChinese(), *socketGlob))
 		return
 	}
 	switch command {
@@ -83,18 +86,18 @@ func main() {
 		if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("TERM") == "dumb" {
 			log.Fatal("run kitty-bridge qrcode in a private terminal")
 		}
-		if err := printRunningQR(os.Stdout, existingToken(*token), preview.UsesChinese()); err != nil {
+		if err := printRunningQR(os.Stdout, existingToken(*token), usesChinese()); err != nil {
 			log.Fatal(err)
 		}
 		return
 	case startCommand, restartCommand, stopCommand:
-		if err := controlBridge(command, existingToken(*token), os.Stdout, preview.UsesChinese()); err != nil {
+		if err := controlBridge(command, existingToken(*token), os.Stdout, usesChinese()); err != nil {
 			log.Fatal(err)
 		}
 		return
 	case "", setupCommand:
 	default:
-		if err := maintenance.run(preview.UsesChinese()); err != nil {
+		if err := maintenance.run(usesChinese()); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -106,15 +109,26 @@ func main() {
 		return
 	}
 
-	policy := preview.Policy(*previewPolicy)
-	if policy != preview.Manual && policy != preview.Ask && policy != preview.Auto {
-		log.Fatal("-preview-policy must be manual, ask or auto")
+	previewRoots := rootFlags
+	if roots := os.Getenv("KITTY_PREVIEW_ROOTS"); roots != "" {
+		previewRoots = append(filepath.SplitList(roots), rootFlags...)
+	}
+	switch *previewPolicy {
+	case "auto":
+	case "ask": // Older installed services may still pass this flag.
+		log.Print("Preview approval has been removed. Use -preview-root to limit previews to specific directories.")
+	case "manual":
+		if previewRoots == nil {
+			previewRoots = []string{}
+		}
+	default:
+		log.Fatal("-preview-policy must be auto or manual")
 	}
 	if *installService {
 		if *quick {
 			log.Fatal("-quick is temporary. Start it in the foreground to scan the new QR.")
 		}
-		cfg := service.Config{}
+		cfg := service.Config{PreviewRoots: rootFlags}
 		flag.Visit(func(f *flag.Flag) {
 			if f.Name == "preview-policy" {
 				cfg.PreviewPolicy = *previewPolicy
@@ -184,9 +198,8 @@ func main() {
 	})
 	cfg := bridgeOptions{
 		api: api.Config{
-			PreviewRoots:  previewRoots,
-			PreviewAccess: preview.AccessConfig{Policy: policy, Confirm: confirmPreview},
-			Token:         *token, SocketGlob: *socketGlob, Version: version,
+			PreviewRoots: previewRoots,
+			Token:        *token, SocketGlob: *socketGlob, Version: version,
 		},
 		addr:      resolveListenAddr(*addr, addrExplicit, *enableTunnel, *tunnelName),
 		tailscale: *enableTailscale, cloudflare: *enableTunnel, quick: *quick,
@@ -209,7 +222,7 @@ func main() {
 		// Normal terminal input keeps each answer in scrollback and lets
 		// the shell handle Ctrl+C while a prompt is waiting for a line.
 		stopSignals()
-		if err := runSetup(cfg.api, os.Stdin, os.Stdout, preview.UsesChinese()); err != nil {
+		if err := runSetup(cfg.api, os.Stdin, os.Stdout, usesChinese()); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -344,6 +357,10 @@ func isLoopbackHost(host string) bool {
 		return true
 	}
 	return false
+}
+
+func usesChinese() bool {
+	return strings.HasPrefix(strings.ToLower(envOr("LC_ALL", envOr("LC_MESSAGES", os.Getenv("LANG")))), "zh")
 }
 
 func envOr(key, fallback string) string {

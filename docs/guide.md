@@ -201,11 +201,9 @@ Images require Kitty's `kitten` and [`screenshot`](https://sw.kovidgoyal.net/kit
 
 ### Preview files in terminal output
 
-Update both Kitty Mobile and kitty-bridge. Tap a file, select the file or a folder, then request read-only access. On the computer, verify the path in the new Kitty window. Press **→** to select **Allow**, then **Enter** to open the preview on your phone. **Deny** is selected by default. Press **Esc** or close the window to decline. Press **L** to switch languages.
+Update both Kitty Mobile and kitty-bridge. Your existing pairing still works. Tap a file path to open a read-only preview directly on your phone. The computer can run without a graphical desktop.
 
-The default `ask` policy requires a graphical desktop. If Kitty cannot start, the bridge tries Zenity on Linux or a system dialog on macOS. Temporary grants last up to one hour and end when the bridge stops. Manage remembered paths and pending requests in **Settings → File preview access**. Devices sharing a pairing token share these permissions.
-
-For automatic previews under the live Kitty working directory, append `-preview-policy auto` to your bridge command. Other paths still require approval. For a fixed allowlist, use `-preview-policy manual -preview-root "$HOME/path/to/project"`. Choose small, trusted project folders that contain no secrets.
+**Pair only devices you trust.** By default, a paired device can request ordinary files the bridge can read, including paths outside the current project and paths that never appeared in the terminal. To limit previews to a project, add `-preview-root "$HOME/path/to/project"` to the bridge command. Repeat the flag for multiple directories. These limits apply to previews only. Paired devices can still run terminal commands.
 
 Tap a path such as `./README.md`, `src/app.ts:42:7`, `./output.png` or `./demo.mp4` in a terminal or Reader. Long-press a terminal path to copy it. Markdown links resolve beside the document. Relative paths in old output may refer to a different working directory, so check the proposed path in Reader or Scrollback. Tap the filename to copy its path. Back returns to the document or terminal.
 
@@ -246,7 +244,7 @@ Run `kitty-bridge` and press **A → M** for **Manage installation**, or run one
 | --- | --- |
 | `kitty-bridge reinstall` | Reinstall the current build locally and restart the running service. Keep pairing, settings and autostart preferences. |
 | `kitty-bridge -uninstall-service` | Immediately stop and remove only the background service. |
-| `kitty-bridge reset-config` | Remove autostart and move settings, credentials and preview grants into a private backup. Keep the program and pair again. |
+| `kitty-bridge reset-config` | Remove autostart and move settings and credentials into a private backup. Keep the program and pair again. |
 | `kitty-bridge uninstall` | Remove the background service and program. Keep settings and pairing. |
 | `kitty-bridge uninstall --purge-config` | Also permanently delete the current bridge configuration. Type `PURGE` to confirm. |
 

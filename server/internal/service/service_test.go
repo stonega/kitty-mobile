@@ -74,7 +74,7 @@ func TestInspectAndControl(t *testing.T) {
 }
 
 func TestServicePreviewPolicy(t *testing.T) {
-	check := Config{PreviewPolicy: "auto", TailscalePort: 8787}
+	check := Config{PreviewPolicy: "auto", PreviewRoots: []string{"/work/a & b", "/work/100%-$HOME"}, TailscalePort: 8787}
 	args := check.bridgeArgs()
 	unit := RenderSystemdUnit("/bin/kitty-bridge", "/config/env", args)
 	plist := RenderLaunchdPlist("/bin/kitty-bridge", "/home/demo", false, args)
@@ -82,6 +82,12 @@ func TestServicePreviewPolicy(t *testing.T) {
 		if !strings.Contains(content, "-preview-policy=auto") || !strings.Contains(content, "-tailscale") {
 			t.Fatal(content)
 		}
+	}
+	if !strings.Contains(unit, `"-preview-root=/work/a & b" "-preview-root=/work/100%%-$$HOME"`) {
+		t.Fatal(unit)
+	}
+	if !strings.Contains(plist, "<string>-preview-root=/work/a &amp; b</string>") || !strings.Contains(plist, "<string>-preview-root=/work/100%-$HOME</string>") {
+		t.Fatal(plist)
 	}
 	if strings.Contains(strings.Join((Config{}).bridgeArgs(), " "), "-preview-policy") {
 		t.Fatal("default should preserve env settings")

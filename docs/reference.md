@@ -27,7 +27,7 @@ Quick start requires terminal output for pairing. For an install-only script, us
 
 ### Uninstall
 
-Run `kitty-bridge uninstall --dry-run` to see the affected paths, then `kitty-bridge uninstall` to remove the installed program and its user service. This keeps the pairing token, device key, preview grants and environment file. To also remove the current configuration directory, run `kitty-bridge uninstall --purge-config` and type `PURGE`. Previous backups remain private and separate.
+Run `kitty-bridge uninstall --dry-run` to see the affected paths, then `kitty-bridge uninstall` to remove the installed program and its user service. This keeps the pairing token, device key and environment file. To also remove the current configuration directory, run `kitty-bridge uninstall --purge-config` and type `PURGE`. Previous backups remain private and separate.
 
 The default installation directory is `~/.local/bin`. Use `--install-dir DIR` for a custom installation. On Linux, configuration lives under `${XDG_CONFIG_HOME:-$HOME/.config}/kitty-mobile`. On macOS, the native bridge uses `~/Library/Application Support/kitty-mobile`. Stop foreground instances before resetting or purging. The bridge refuses to clear a linked configuration directory or one containing subdirectories.
 
@@ -48,7 +48,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 | `-reinstall` | | off | Copy the running build into the install directory without downloading a release. Restart an active user service and preserve its options. |
 | `-reset-config` | | off | Remove the user service and move configuration into a private sibling backup. Run `kitty-bridge` to pair again. |
 | `-uninstall` | | off | Remove the user service and installed program, keeping configuration by default. |
-| `-purge-config` | | off | Only valid with `-uninstall`. Permanently remove the current configuration, including credentials and preview grants. |
+| `-purge-config` | | off | Only valid with `-uninstall`. Permanently remove the current configuration, including credentials. |
 | `-install-dir DIR` | | `~/.local/bin` | Select the directory for reinstall or uninstall. |
 | `-dry-run` | | off | Preview setup or a maintenance action without writing files. |
 | `-yes` | | off | Explicitly confirm a maintenance action in a script, including permanent deletion if selected. |
@@ -64,8 +64,8 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 | `-tunnel-name` | `KITTY_BRIDGE_TUNNEL_NAME` |  | Automatically start a managed named Cloudflare Tunnel (`cloudflared tunnel run <name>`) |
 | `-token` | `KITTY_BRIDGE_TOKEN` | auto-generated | Bearer auth token (persisted in `~/.config/kitty-mobile/token`) |
 | `-socket-glob` | `KITTY_SOCKET_GLOB` | `/tmp/kitty-*` | Glob pattern of allowed Kitty Unix sockets |
-| `-preview-policy` | `KITTY_PREVIEW_POLICY` | `ask` | `ask` requires desktop approval for new paths. `auto` adds the live Kitty working directory. `manual` accepts only configured roots. The explicit flag also works with `-install-service` |
-| `-preview-root` | `KITTY_PREVIEW_ROOTS` | none | Repeat for each preapproved project folder. The environment variable accepts colon-separated paths |
+| `-preview-policy` | `KITTY_PREVIEW_POLICY` | `auto` | Open eligible files directly. `manual` requires at least one preview root and disables previews if none are set. Legacy `ask` behaves like `auto` |
+| `-preview-root` | `KITTY_PREVIEW_ROOTS` | none | Restrict previews to these directories and their subdirectories. Repeat the flag or use colon-separated paths in the environment. Both preview flags work with `-install-service` |
 | `-public-url` | `KITTY_BRIDGE_PUBLIC_URL` | auto-detected tunnel or LAN URL | Remote URL for a separately managed HTTPS proxy or tunnel |
 | `-qr` |  | `true` | Print a pairing QR code when reachable from a phone (`url`, `local_url`, and `token`) |
 | `-version` |  |  | Print `kitty-bridge` version (e.g. `v0.12.0`) and exit |
@@ -255,12 +255,7 @@ The health check is public. Device discovery uses a token proof and signed reply
 | `GET /api/health` | Unauthenticated liveness check (`{ok: true}`) |
 | `POST /api/connections` | Verify an origin-bound, nonce-based token proof and return the device-signed live address list. This request does not send the bearer credential. |
 | `GET /api/sessions` | Discover running Kitty instances, tabs, and windows (with per-window `preview_line` output snippets), plus top-level `server_version` and `active_ws_clients` |
-| `POST /api/preview/open` | Resolve `{socket,id,pid,cwd,path,parent?}`. Returns file metadata and a short-lived ID, or 403 `access_required` with candidate scopes. Opening a path never starts a desktop prompt |
-| `GET /api/preview/access` | List policy, desktop roots, grants and the pending request for this bridge |
-| `POST /api/preview/requests` | Submit `{kind,path,persistent}` with kind `file` or `directory`. Returns 202 for a pending request or 200 for an existing matching grant. New grants and upgrades require local desktop approval |
-| `GET /api/preview/requests/{id}` | Check the decision. Reopen the original file after approval |
-| `DELETE /api/preview/requests/{id}` | Cancel a pending request. Returns the actual status if already decided |
-| `DELETE /api/preview/grants/{id}` | Revoke an approved grant and invalidate subsequent reads through its handles |
+| `POST /api/preview/open` | Resolve `{socket,id,pid,cwd,path,parent?}` and return file metadata with a short-lived ID. Returns 404 for unavailable paths, 409 for a stale session or working directory, and 403 when previews are disabled |
 | `GET /api/preview/{id}` | Read the file, with HEAD and Range support. Add `?view=summary` for Office or archive listings |
 | `DELETE /api/preview/{id}` | Release the preview ID. The desktop file stays unchanged |
 | `GET /api/metrics` | Daemon metrics: `{version, uptime_sec, active_ws_clients, discovered_sockets, timestamp}` |
@@ -293,13 +288,11 @@ The bridge runs a bundled, non-interactive kitten to locate graphics and request
 
 ## Security Model
 
-All preview routes require a native Bearer header and reject browser origins. The default policy starts with no implicit file access. Each bridge accepts one prompt at a time, with a two-minute deadline. The bridge opens a separate Kitty instance without the user's configuration or remote control. It checks that the process connecting to a private, one-use Unix socket is a child of the instance it started. The bridge only sends the display details after this check.
+File previews require a native Bearer header and reject browser origins. The bridge checks the Kitty socket, window ID and PID, and resolves relative paths against the live working directory or the parent document. A paired device can preview files directly without desktop approval. The bridge ignores any saved grants from previous versions.
 
-Approval requires a graphical session. A Kitty launch failure falls back to Zenity on Linux or the macOS system dialog. Denying, closing, cancelling and timing out never trigger a second prompt. Temporary grants expire after one hour or when the bridge stops. Remembered grants are stored in a private, token-specific file beside the bridge's default token file. Rotating the token and restarting isolates new pairings. Manual mode ignores saved grants and disables requests.
+By default, the bridge can serve ordinary files outside the current project, including paths that never appeared on screen. It excludes common system directories, symlinks, non-regular files and common secret names. These filters cannot identify all confidential files. Use `-preview-root` to restrict the preview API to specific directories. Paired devices can still run terminal commands under the desktop account.
 
-All clients with the same token can request ordinary files under shared directories, including paths never printed on screen. Directory access is recursive. Automatic mode checks the live Kitty window, PID and working directory on subsequent reads. A paired user can change a terminal's working directory, so use automatic mode only with trusted clients. These checks govern the preview API. Terminal control already allows commands under the desktop account. Avoid sharing a home directory, system directories or credentials. The bridge rejects symlinks, non-regular files and common secret names. These exclusions cannot identify all confidential files.
-
-File IDs expire after 15 minutes of inactivity or when evicted. Applications should release them when closing a view. Revocation blocks new reads through the grant. It cannot retract bytes already delivered, stop an in-flight transfer or override another permission covering the same path.
+Each read rechecks the Kitty window, PID, working directory and file metadata. File IDs expire after 15 minutes of inactivity or when evicted. Applications should release them when closing a view.
 
 - Noninteractive startup defaults to loopback. Tailscale and `-quick` keep a loopback listener. LAN and `-tunnel` default to all interfaces. Only use plain HTTP on a trusted network.
 - A public tunnel provides HTTPS and WSS to the tunnel provider. Keep the pairing QR and token private. Run `kitty-bridge -rotate-token` in a private terminal, restart the bridge and pair again if a generated token leaks.

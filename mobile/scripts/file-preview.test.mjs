@@ -10,13 +10,6 @@ import {
   release,
 } from '../src/lib/preview/client.ts';
 import { previewPage } from '../src/lib/preview/page.ts';
-import {
-  AccessRequired,
-  readAccess,
-  requestAccess,
-  requestStatus,
-  revoke,
-} from '../src/lib/preview/access.ts';
 
 test('terminal paths preserve exact ranges and parse line/column suffixes', () => {
   const line = '截图：./报告.png，see "dir/one two.jpg" and app.ts:23:4, (go/main.go#L9)';
@@ -148,52 +141,33 @@ test('unknown binary data offers system viewing while unknown text still opens i
   assert.equal((await readDocument(ctx, file, signal)).text, 'abc');
 });
 
-test('a blocked preview or inline image can never submit an access request by itself', async (t) => {
-  const choices = [
-    { path: file.path, kind: 'file', label: 'file' },
-    { path: ctx.cwd, kind: 'directory', label: 'project' },
-  ];
+test('a legacy bridge requiring approval prompts an update without retrying', async (t) => {
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls.push([url, options.method]);
-    return Response.json({ error: 'access_required', choices }, { status: 403 });
+    return Response.json({ error: 'access_required' }, { status: 403 });
   });
-  await assert.rejects(openFile(ctx, { path: 'one.ts' }, signal), (err) => {
-    assert.ok(err instanceof AccessRequired);
-    assert.deepEqual(err.choices, choices);
-    return true;
-  });
-  await assert.rejects(inlineImage(ctx, file, 'sibling.png', signal), AccessRequired);
+  await assert.rejects(openFile(ctx, { path: 'one.ts' }, signal), /upgrade/);
+  await assert.rejects(inlineImage(ctx, file, 'sibling.png', signal), /upgrade/);
   assert.deepEqual(calls, Array(2).fill([ctx.base + '/api/preview/open', 'POST']));
 });
 
-test('access management uses authenticated native requests and sends only the selected scope', async (t) => {
-  const choice = { kind: 'directory', path: ctx.cwd, label: 'project' };
-  const pending = { ...choice, id: file.id, persistent: true, status: 'pending', deadline: 123 };
-  const calls = [];
-  t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.ok(!url.includes(ctx.token));
+test('a file opens directly with a single authenticated request', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, ctx.base + '/api/preview/open');
+    assert.equal(options.method, 'POST');
     assert.equal(options.headers.Authorization, 'Bearer ' + ctx.token);
-    calls.push([options.method, url.slice(ctx.base.length + '/api/preview/'.length), options.body]);
-    if (url.endsWith('/access')) return Response.json({ policy: 'ask', roots: [], grants: [], pending });
-    if (url.includes('/grants/')) return new Response(null, { status: 204 });
-    return Response.json(options.method === 'DELETE' ? { ...pending, status: 'cancelled' } : pending);
+    assert.deepEqual(JSON.parse(options.body), {
+      path: file.path,
+      socket: ctx.socket,
+      id: ctx.id,
+      pid: ctx.pid,
+      cwd: ctx.cwd,
+    });
+    return Response.json(file);
   });
-  await assert.rejects(requestStatus(ctx, '../open', true), /invalid/);
-  await assert.rejects(readAccess({ ...ctx, base: 'http://public.example.org' }), /secure/);
-  await assert.rejects(revoke(ctx, 'bad'), /invalid/);
-  assert.deepEqual(await requestAccess(ctx, choice, true), pending);
-  assert.deepEqual((await readAccess(ctx)).pending, pending);
-  assert.equal((await requestStatus(ctx, file.id)).status, 'pending');
-  assert.equal((await requestStatus(ctx, file.id, true)).status, 'cancelled');
-  await revoke(ctx, file.id);
-  assert.deepEqual(calls, [
-    ['POST', 'requests', JSON.stringify({ kind: 'directory', path: ctx.cwd, persistent: true })],
-    ['GET', 'access', undefined],
-    ['GET', 'requests/' + file.id, undefined],
-    ['DELETE', 'requests/' + file.id, undefined],
-    ['DELETE', 'grants/' + file.id, undefined],
-  ]);
+  assert.deepEqual(await openFile(ctx, { path: file.path }, signal), file);
+  assert.equal(fetch.mock.callCount(), 1);
 });
 
 test('only the native client receives credentials and child paths use the parent reference', async (t) => {

@@ -106,7 +106,6 @@ func TestLiveDeviceRouteSnapshot(t *testing.T) {
 	}
 
 	s := api.NewServer(api.Config{Token: m.base.Token, Connections: a})
-	defer s.ClosePreviews()
 	nonce := strings.Repeat("a", 64)
 	challenge := func(origin, token string) *httptest.ResponseRecorder {
 		mac := hmac.New(sha256.New, []byte(token))

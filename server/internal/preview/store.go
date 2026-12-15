@@ -1,7 +1,8 @@
-// Package preview serves explicitly shared desktop files to paired native clients.
+// Package preview serves read-only previews of desktop files to paired native clients.
 package preview
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
@@ -10,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -33,15 +33,13 @@ type Info struct {
 }
 type entry struct {
 	Info
-	root, rel string
-	grantID   string
-	automatic bool
-	session   Session
-	stat      os.FileInfo
-	used      time.Time
+	cwd     string
+	session Session
+	stat    os.FileInfo
+	used    time.Time
 }
 type Store struct {
-	access  accessState
+	current func(context.Context, Session, string) bool
 	roots   []string
 	mu      sync.Mutex
 	entries map[string]entry
@@ -50,18 +48,20 @@ type Store struct {
 
 var denied = errors.New("file unavailable")
 
-func New(paths []string) *Store {
-	return NewWithAccess(paths, AccessConfig{})
-}
-
-func NewWithAccess(paths []string, cfg AccessConfig) *Store {
-	s := &Store{entries: make(map[string]entry), streams: make(chan struct{}, 12)}
-	s.initAccess(cfg)
+// A nil root list permits ordinary files by default. An explicit list limits
+// previews to those directories, even when all its entries are invalid.
+func New(paths []string, current func(context.Context, Session, string) bool) *Store {
+	s := &Store{current: current, entries: make(map[string]entry), streams: make(chan struct{}, 12)}
+	if paths != nil {
+		s.roots = make([]string, 0, len(paths))
+	}
 	for _, p := range paths {
 		if strings.HasPrefix(p, "~/") {
-			if home, err := os.UserHomeDir(); err == nil {
-				p = filepath.Join(home, p[2:])
+			home, err := os.UserHomeDir()
+			if err != nil {
+				continue
 			}
+			p = filepath.Join(home, p[2:])
 		}
 		if p == "" {
 			continue
@@ -72,7 +72,30 @@ func NewWithAccess(paths []string, cfg AccessConfig) *Store {
 	}
 	return s
 }
-func (s *Store) Enabled() bool { return len(s.roots) > 0 || s.access.Policy != Manual }
+
+func (s *Store) Enabled() bool { return s.roots == nil || len(s.roots) > 0 }
+
+func (s *Store) allows(path string) bool {
+	if restricted(path) {
+		return false
+	}
+	if s.roots != nil {
+		for _, root := range s.roots {
+			if rel, err := filepath.Rel(root, path); err == nil && rel != "." && filepath.IsLocal(rel) {
+				return true
+			}
+		}
+		return false
+	}
+	// Keep system trees outside the default preview scope.
+	lower := strings.ToLower(path)
+	for _, dir := range []string{"/etc", "/private/etc", "/dev", "/proc", "/sys", "/run", "/boot", "/usr", "/bin", "/sbin", "/root", "/system", "/library", "/var/lib", "/var/log", "/var/run", "/private/var/db"} {
+		if lower == dir || strings.HasPrefix(lower, dir+"/") {
+			return false
+		}
+	}
+	return true
+}
 
 func restricted(path string) bool {
 	for _, part := range strings.Split(strings.ToLower(path), "/") {
@@ -91,14 +114,7 @@ func restricted(path string) bool {
 
 // Walk from an open directory descriptor. Never follow a link (even one into a
 // private directory within the same project), including during concurrent renames.
-func openFile(root, rel string) (*os.File, os.FileInfo, error) {
-	if !filepath.IsLocal(rel) || rel == "." || restricted(rel) {
-		return nil, nil, denied
-	}
-	return openPath(filepath.Join(root, rel), false)
-}
-
-func openPath(path string, directory bool) (*os.File, os.FileInfo, error) {
+func openFile(path string) (*os.File, os.FileInfo, error) {
 	// macOS exposes these fixed aliases for the private system volume.
 	if runtime.GOOS == "darwin" && (strings.HasPrefix(path, "/var/") || strings.HasPrefix(path, "/tmp/")) {
 		path = "/private" + path
@@ -111,7 +127,7 @@ func openPath(path string, directory bool) (*os.File, os.FileInfo, error) {
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	for i, part := range parts {
 		mode := flags
-		if i < len(parts)-1 || directory {
+		if i < len(parts)-1 {
 			mode |= unix.O_DIRECTORY
 		}
 		next, err := unix.Openat(fd, part, mode, 0)
@@ -123,7 +139,7 @@ func openPath(path string, directory bool) (*os.File, os.FileInfo, error) {
 	}
 	f := os.NewFile(uintptr(fd), path)
 	st, err := f.Stat()
-	if err != nil || (!directory && !st.Mode().IsRegular()) {
+	if err != nil || !st.Mode().IsRegular() {
 		f.Close()
 		return nil, nil, denied
 	}
@@ -134,10 +150,6 @@ func (s *Store) lookup(id string, remove bool) (entry, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	e, ok := s.entries[id]
-	if e.grantID != "" {
-		s.access.prune()
-		ok = slices.ContainsFunc(s.access.grants, func(g Grant) bool { return g.ID == e.grantID })
-	}
 	if !ok || time.Since(e.used) > 15*time.Minute {
 		delete(s.entries, id)
 		return entry{}, false
@@ -152,12 +164,12 @@ func (s *Store) lookup(id string, remove bool) (entry, bool) {
 }
 func (s *Store) Open(session Session, cwd, path, parent string) (Info, error) {
 	liveCwd := filepath.Clean(cwd)
-	if path == "" || len(path) > 4096 || strings.IndexFunc(path, unicode.IsControl) >= 0 || strings.Contains(path, "://") || strings.HasPrefix(path, "//") {
+	if path == "" || len(path) > 4096 || strings.IndexFunc(path, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 || strings.Contains(path, "://") || strings.HasPrefix(path, "//") {
 		return Info{}, denied
 	}
 	if parent != "" {
 		p, ok := s.lookup(parent, false)
-		if !ok || p.session != session || (p.automatic && p.root != liveCwd) {
+		if !ok || p.session != session || p.cwd != liveCwd {
 			return Info{}, denied
 		}
 		cwd = filepath.Dir(p.Path)
@@ -175,18 +187,10 @@ func (s *Store) Open(session Session, cwd, path, parent string) (Info, error) {
 		path = filepath.Join(cwd, path)
 	}
 	path = filepath.Clean(path)
-	if restricted(path) {
+	if !filepath.IsAbs(path) || !s.allows(path) {
 		return Info{}, denied
 	}
-	root, grantID, automatic, err := s.permission(path, liveCwd)
-	if err != nil {
-		return Info{}, err
-	}
-	rel, err := filepath.Rel(root, path)
-	if err != nil {
-		return Info{}, denied
-	}
-	f, st, err := openFile(root, rel)
+	f, st, err := openFile(path)
 	if err != nil {
 		return Info{}, denied
 	}
@@ -206,7 +210,7 @@ func (s *Store) Open(session Session, cwd, path, parent string) (Info, error) {
 		}
 		delete(s.entries, oldest.ID)
 	}
-	s.entries[info.ID] = entry{Info: info, root: root, rel: rel, grantID: grantID, automatic: automatic, session: session, stat: st, used: time.Now()}
+	s.entries[info.ID] = entry{Info: info, cwd: liveCwd, session: session, stat: st, used: time.Now()}
 	s.mu.Unlock()
 	return info, nil
 }
@@ -274,12 +278,12 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "busy", 429)
 		return
 	}
-	if e.automatic && !s.access.Current(r.Context(), e.session, e.root) {
+	if s.current == nil || !s.current(r.Context(), e.session, e.cwd) {
 		s.lookup(e.ID, true)
 		http.Error(w, "expired", 410)
 		return
 	}
-	f, st, err := openFile(e.root, e.rel)
+	f, st, err := openFile(e.Path)
 	if err != nil {
 		http.Error(w, "unavailable", 404)
 		return

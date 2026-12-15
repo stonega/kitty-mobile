@@ -4,7 +4,7 @@ Kitty Mobile connects to kitty-bridge on a computer you choose. You do not need 
 
 ## Your computer and network
 
-The app uses the addresses, device key and access token in a pairing code or a profile you enter to connect and reconnect. The bridge receives your terminal input, images you send and requests for sessions, files and previews. It returns terminal output, session details, diagnostics and requested content. Anyone with the pairing code may be able to control your terminal. Keep it private.
+The app uses the addresses, device key and access token in a pairing code or a profile you enter to connect and reconnect. The bridge receives your terminal input, images you send and requests for sessions, files and previews. It returns terminal output, session details, diagnostics and requested content. By default, a paired device can preview ordinary files the bridge can read, including files outside the current project, without asking you to approve each request. Anyone with the pairing code may be able to control your terminal and read files. Keep it private.
 
 Direct HTTP connections on a local network are unencrypted. Use them only on networks you trust. If you choose Tailscale, Cloudflare or another provider, that provider handles traffic according to its own privacy policy. Websites you preview and programs you use in the terminal can also contact their own services.
 

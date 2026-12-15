@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Paired devices now open read-only file previews directly, including for files outside the current project. The desktop prompt and the app’s file access settings have been removed. Use `-preview-root` to restrict previews to specific directories. Update both the bridge and the app.
+
 ## [0.15.0] - 2026-12-14
 
 ### Added

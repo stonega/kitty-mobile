@@ -14,7 +14,6 @@ import {
   View,
 } from 'react-native';
 import { DevSettings } from '../components/DevPreviews';
-import { PreviewAccessSettings } from '../components/preview/PreviewAccess';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
@@ -488,9 +487,6 @@ export function SettingsScreen({
         )}
 
         <DevSettings />
-        {connection && Platform.OS !== 'web' && (
-          <PreviewAccessSettings key={activeProfileId + connection.url} base={connection.url} token={connection.token} />
-        )}
         <View style={[styles.preferences, { borderTopColor: palette.border }]}>
           <View style={styles.appearanceTitle}>
             <Ionicons name="layers-outline" size={16} color={palette.accent} />

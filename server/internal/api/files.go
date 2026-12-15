@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -41,11 +40,6 @@ func (s *Server) openPreviewFile(w http.ResponseWriter, r *http.Request) {
 	}
 	session := preview.Session{Socket: req.Socket, Window: req.ID, PID: req.PID}
 	info, err := s.files.Open(session, meta.Cwd, req.Path, req.Parent)
-	var required *preview.Required
-	if errors.As(err, &required) {
-		writeJSON(w, 403, map[string]any{"error": required.Error(), "choices": required.Choices})
-		return
-	}
 	if err != nil {
 		fail(404, "unavailable")
 		return
@@ -53,56 +47,9 @@ func (s *Server) openPreviewFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, info)
 }
 
-func (s *Server) ClosePreviews() { s.files.Close() }
-
 func (s *Server) previewSessionCurrent(ctx context.Context, session preview.Session, cwd string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	meta, err := kitty.GetWindowMeta(ctx, session.Socket, session.Window)
 	return err == nil && meta.PID == session.PID && filepath.Clean(meta.Cwd) == cwd
-}
-
-func (s *Server) previewAccess(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, 200, s.files.Access())
-}
-
-func (s *Server) requestPreviewAccess(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		preview.Scope
-		Persistent bool `json:"persistent"`
-	}
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192))
-	dec.DisallowUnknownFields()
-	if dec.Decode(&req) != nil {
-		writeJSON(w, 400, map[string]string{"error": "invalid"})
-		return
-	}
-	pending, err := s.files.Request(req.Scope, req.Persistent)
-	switch {
-	case errors.Is(err, preview.ErrBusy):
-		writeJSON(w, 429, map[string]string{"error": "busy"})
-	case err != nil:
-		writeJSON(w, 403, map[string]string{"error": "unavailable"})
-	case pending.Status == "approved":
-		writeJSON(w, 200, pending)
-	default:
-		writeJSON(w, 202, pending)
-	}
-}
-
-func (s *Server) previewRequestStatus(w http.ResponseWriter, r *http.Request) {
-	req, ok := s.files.Status(r.PathValue("id"), r.Method == http.MethodDelete)
-	if !ok {
-		writeJSON(w, 404, map[string]string{"error": "expired"})
-		return
-	}
-	writeJSON(w, 200, req)
-}
-
-func (s *Server) revokePreviewAccess(w http.ResponseWriter, r *http.Request) {
-	if err := s.files.Revoke(r.PathValue("id")); err != nil {
-		writeJSON(w, 500, map[string]string{"error": "storage"})
-		return
-	}
-	w.WriteHeader(204)
 }

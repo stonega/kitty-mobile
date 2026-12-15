@@ -1,6 +1,5 @@
 import { trustedTransport } from '../development.ts';
 import { systemFile, type PreviewTarget } from '../fileLinks.ts';
-import { accessRequired } from './access.ts';
 
 export type Context = {
   base: string;
@@ -54,10 +53,7 @@ export async function openFile(
     body: JSON.stringify({ path: target.path, socket, id, pid, cwd, parent }),
   });
   const file = await res.json().catch(() => null);
-  if (res.status === 403) {
-    const required = accessRequired(file);
-    if (required) throw required;
-  }
+  if (res.status === 403 && file?.error === 'access_required') throw Error('upgrade');
   if (!res.ok) throw Error(file?.error || (res.status === 404 ? 'upgrade' : 'unavailable'));
   if (
     !file ||

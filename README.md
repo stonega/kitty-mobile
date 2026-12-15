@@ -52,7 +52,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 2. Open **Settings → Add Server → Scan kitty-bridge Pairing QR** in Kitty Mobile. Scan the code and tap **Test & Add**.
 3. Open a session on your phone. Run `pwd` in the same desktop shell to see the output on both screens.
 
-**Keep the QR code private.** It contains your terminal access token. Run `kitty-bridge qrcode` to show it again or `kitty-bridge stop` to stop sharing.
+**Keep the QR code private.** It contains your access token. Paired devices can run terminal commands and [preview files](docs/guide.md#preview-files-in-terminal-output) outside the current project by default. Run `kitty-bridge qrcode` to show it again or `kitty-bridge stop` to stop sharing.
 
 ## Remote access
 

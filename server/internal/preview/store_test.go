@@ -35,9 +35,9 @@ func TestPreviewScopeAndLifetime(t *testing.T) {
 	if err := os.Symlink(dir, filepath.Join(root, "link")); err != nil {
 		t.Fatal(err)
 	}
-	s := New([]string{root})
+	s := New([]string{root}, nil)
 	session := Session{Socket: "test", Window: 7, PID: 9}
-	if New(nil).Enabled() || New([]string{"", "/"}).Enabled() {
+	if New([]string{}, nil).Enabled() || New([]string{"", "/"}, nil).Enabled() {
 		t.Fatal("unexpected global access")
 	}
 	for _, unsafe := range []string{"../outside.md", "link/outside.md", ".env.test", "file://elsewhere/app.ts", "app.ts\x00", "//remote/app.ts"} {
@@ -52,7 +52,10 @@ func TestPreviewScopeAndLifetime(t *testing.T) {
 	if _, err = s.Open(Session{PID: 4}, dir, "../app.ts", info.ID); err == nil {
 		t.Fatal("foreign parent accepted")
 	}
-	if _, err = s.Open(session, dir, "../app.ts", info.ID); err != nil {
+	if _, err = s.Open(session, dir, "../app.ts", info.ID); err == nil {
+		t.Fatal("stale working directory accepted")
+	}
+	if _, err = s.Open(session, root, "../app.ts", info.ID); err != nil {
 		t.Fatal(err)
 	}
 	e := s.entries[info.ID]
@@ -60,5 +63,41 @@ func TestPreviewScopeAndLifetime(t *testing.T) {
 	s.entries[info.ID] = e
 	if _, ok := s.lookup(info.ID, false); ok {
 		t.Fatal("expired ID accepted")
+	}
+}
+
+func TestDefaultPreviews(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	project := filepath.Join(home, "project")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"readme.md", "project/file.txt", ".env.local", "private.pem", "device.key", "token", "preview-grants-old.json", "a\u202eb"} {
+		if err := os.WriteFile(filepath.Join(home, name), []byte("ok"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(home, filepath.Join(project, "link")); err != nil {
+		t.Fatal(err)
+	}
+	s := New(nil, nil)
+	if !s.Enabled() {
+		t.Fatal("previews disabled by default")
+	}
+	for _, name := range []string{"file.txt", "~/readme.md", "../readme.md", filepath.Join(home, "readme.md")} {
+		if _, err := s.Open(Session{}, project, name, ""); err != nil {
+			t.Errorf("open %q: %v", name, err)
+		}
+	}
+	for _, name := range []string{"project", ".env.local", "private.pem", "device.key", "token", "preview-grants-old.json", "a\u202eb", "project/link/readme.md"} {
+		if _, err := s.Open(Session{}, home, name, ""); err == nil {
+			t.Errorf("opened %q", name)
+		}
+	}
+	for _, path := range []string{"/etc/hosts", "/proc/self/status", "/sys/kernel", "/dev/null", "/private/etc/hosts", "/var/log/system.log"} {
+		if s.allows(path) {
+			t.Errorf("allowed %q", path)
+		}
 	}
 }

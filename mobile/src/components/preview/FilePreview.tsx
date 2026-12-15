@@ -12,8 +12,6 @@ import { type Context, type FileInfo, openFile, release, source } from '../../li
 import { type PreviewTarget } from '../../lib/fileLinks';
 import { previewLabels, errorLabel } from '../../lib/preview/labels';
 import { DocumentView } from './DocumentView';
-import { AccessRequired } from '../../lib/preview/access';
-import { RequestAccess } from './PreviewAccess';
 import { Movie, Picture, Sound } from './Media';
 
 type Entry = { target: PreviewTarget; parent?: string };
@@ -52,7 +50,6 @@ function EntryView({
   const { resolvedLanguage } = useI18n();
   const labels = previewLabels(resolvedLanguage);
   const [file, setFile] = useState<FileInfo>();
-  const [access, setAccess] = useState<AccessRequired>();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
@@ -68,14 +65,12 @@ function EntryView({
           return;
         }
         opened = info;
-        setAccess(undefined);
         setError('');
         setFile(info);
       })
       .catch((e) => {
         if (controller.signal.aborted) return;
-        if (e instanceof AccessRequired) setAccess(e);
-        else setError(errorLabel(labels, e));
+        setError(errorLabel(labels, e));
       });
     return () => {
       controller.abort();
@@ -83,7 +78,7 @@ function EntryView({
     };
   }, [ctx, target, parent, reload, labels]);
   const media = useMemo(() => (file ? source(ctx, file) : null), [ctx, file]);
-  const path = file?.path || access?.choices[0]?.path || target.path;
+  const path = file?.path || target.path;
   const name = path.split('/').pop() || path;
   const isVisual = file?.kind === 'image' || file?.kind === 'video';
   const transferring = useRef(false);
@@ -154,7 +149,6 @@ function EntryView({
     </View>
   );
   const refresh = useCallback(() => {
-    setAccess(undefined);
     setError('');
     setFile(undefined);
     setBusy(false);
@@ -209,9 +203,7 @@ function EntryView({
           </>
         )}
       </View>
-      {access ? (
-        <RequestAccess ctx={ctx} choices={access.choices} onApproved={refresh} onCancel={onClose} />
-      ) : !!error ? (
+      {error ? (
         <View style={styles.notice}>
           <Ionicons name="document-outline" color={p.textMuted} size={38} />
           <Text selectable style={{ textAlign: 'center', color: p.text, fontSize: 16 }}>
