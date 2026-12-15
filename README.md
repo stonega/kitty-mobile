@@ -38,7 +38,7 @@ You need [Kitty](https://sw.kovidgoyal.net/kitty/) on Linux or macOS (x86-64 or 
 
 ### Start the desktop bridge
 
-Run the [installer](scripts/install.sh) in Kitty as your regular user, or follow the [coding agent setup](docs/guide.md#agent-setup). The command below installs `kitty-bridge` and `cloudflared`, then starts the setup wizard.
+Run the [installer](scripts/install.sh) in Kitty as your regular user, or follow the [coding agent setup](docs/guide.md#agent-setup). It downloads the [prebuilt bridge](https://github.com/stonega/kitty-mobile/releases/latest) for your computer, verifies its SHA-256 checksum, installs `cloudflared` if needed and starts setup. No Go toolchain is required.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
@@ -56,7 +56,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 
 **Keep the QR code private.** It contains the access token that lets a device run commands on your computer. Run `~/.local/bin/kitty-bridge qrcode` to show the code again or `~/.local/bin/kitty-bridge stop` to stop the background bridge.
 
-**File previews depend on the version.** [v0.15.0](https://github.com/stonega/kitty-mobile/blob/v0.15.0/README.md#preview-files-in-terminal-output) asks for desktop approval by default. When both the app and bridge are built from `main`, paired devices can [preview files](docs/guide.md#preview-files-in-terminal-output) outside the current project without approval.
+**Update the app and bridge together.** Starting with v0.16.0, paired devices can [preview files](docs/guide.md#preview-files-in-terminal-output) outside the current project without desktop approval. Use `-preview-root` to limit previews to specific directories. Paired devices can still run terminal commands.
 
 ## Remote access
 

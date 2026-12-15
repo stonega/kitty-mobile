@@ -24,8 +24,9 @@ build-server:
 test-server:
 	cd server && go vet ./... && go test -race -v ./...
 
-install-local:
-	INSTALL_DIR="$(INSTALL_DIR)" sh scripts/install.sh --from-source --source-dir .
+install-local: build-server
+	mkdir -p "$(INSTALL_DIR)"
+	install -m 0755 server/bin/kitty-bridge "$(INSTALL_DIR)/kitty-bridge"
 
 uninstall-local:
 	INSTALL_DIR="$(INSTALL_DIR)" sh scripts/uninstall.sh

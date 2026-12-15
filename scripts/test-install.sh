@@ -6,15 +6,27 @@ cd "$(dirname "$0")/.."
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export HOME="$work/home" INSTALL_DIR="$work/bin dir" PATH="$work/tools:$PATH"
-export KITTY_CONF="$HOME/.config/kitty/kitty.conf" KITTY_MOBILE_VERSION=vtest
-export KITTY_MOBILE_SOURCE_DIR="" KITTY_MOBILE_WITH_CLOUDFLARED=0
+export KITTY_CONF="$HOME/.config/kitty/kitty.conf" KITTY_MOBILE_VERSION=latest
+export KITTY_MOBILE_REPO=example/kitty-mobile KITTY_MOBILE_WITH_CLOUDFLARED=0
 unset KITTY_BRIDGE_TUNNEL KITTY_BRIDGE_TUNNEL_NAME KITTY_BRIDGE_PUBLIC_URL KITTY_BRIDGE_TAILSCALE
 mkdir -p "$work/tools" "$INSTALL_DIR" "$(dirname "$KITTY_CONF")"
 printf '%s\n' '#!/bin/sh' 'if [ "$1" = -help ]; then echo "  -tailscale"; echo "  -setup"; exit; fi' \
-  'if [ "$1" = setup ] && [ ! -t 0 ]; then exit 1; fi' 'echo "launched $*"' > "$work/kitty-bridge"
-chmod +x "$work/kitty-bridge"
-tar -czf "$HOME/release.tar.gz" -C "$work" kitty-bridge
-printf '%s\n' '#!/bin/sh' 'cp "$HOME/release.tar.gz" "$3"' > "$work/tools/curl"
+  'if [ "$1" = setup ] && [ ! -t 0 ]; then exit 1; fi' 'echo "launched $*"' > "$HOME/kitty-bridge"
+chmod +x "$HOME/kitty-bridge"
+tar -czf "$HOME/release.tar.gz" -C "$HOME" kitty-bridge
+cat > "$work/tools/curl" <<'EOF'
+#!/bin/sh
+set -eu
+echo "$4" >> "$HOME/requests"
+case "$4" in
+  */checksums.txt) cp "$HOME/checksums.txt" "$3" ;;
+  */kitty-bridge_v0.15.0_*.tar.gz) cp "$HOME/release.tar.gz" "$3" ;;
+  */kitty-bridge_linux_*|*/kitty-bridge_darwin_*) cp "$HOME/kitty-bridge" "$3" ;;
+  *) exit 1 ;;
+esac
+EOF
+printf '%s\n' '#!/bin/sh' 'touch "$HOME/attempted-build"' 'exit 1' > "$work/tools/go"
+chmod +x "$work/tools/go"
 touch "$INSTALL_DIR/cloudflared" "$work/tools/tailscale"
 chmod +x "$work/tools/curl" "$INSTALL_DIR/cloudflared" "$work/tools/tailscale"
 
@@ -32,6 +44,42 @@ no_launch() {
     exit 1
   fi
 }
+
+# Exercise real checksum verification and the direct, stable download URL.
+case "$(uname -s)" in Linux) os=linux ;; Darwin) os=darwin ;; esac
+case "$(uname -m)" in x86_64|amd64) arch=amd64 ;; arm64|aarch64) arch=arm64 ;; esac
+asset="kitty-bridge_${os}_${arch}"
+if command -v sha256sum >/dev/null; then
+  digest=$(sha256sum "$HOME/kitty-bridge" | awk '{print $1}')
+else
+  digest=$(shasum -a 256 "$HOME/kitty-bridge" | awk '{print $1}')
+fi
+printf '%s  %s\n' "$digest" "$asset" > "$HOME/checksums.txt"
+sh scripts/install.sh > "$work/log" 2>&1
+expect 'SHA256 checksum verified'
+grep -Fxq "https://github.com/example/kitty-mobile/releases/latest/download/$asset" "$HOME/requests"
+cmp "$HOME/kitty-bridge" "$INSTALL_DIR/kitty-bridge"
+test -x "$INSTALL_DIR/kitty-bridge"
+run_installer --version v0.16.0
+grep -Fxq "https://github.com/example/kitty-mobile/releases/download/v0.16.0/$asset" "$HOME/requests"
+run_installer --version v0.15.0
+cmp "$HOME/kitty-bridge" "$INSTALL_DIR/kitty-bridge"
+
+# A failed download or invalid checksum must leave the installed binary intact.
+mv "$HOME/kitty-bridge" "$work/before"
+if sh scripts/install.sh > "$work/log" 2>&1; then exit 1; fi
+expect 'Failed to download'
+test ! -e "$HOME/attempted-build"
+cmp "$work/before" "$INSTALL_DIR/kitty-bridge"
+echo 'corrupt binary' > "$HOME/kitty-bridge"
+if sh scripts/install.sh > "$work/log" 2>&1; then exit 1; fi
+expect 'SHA256 mismatch'
+cmp "$work/before" "$INSTALL_DIR/kitty-bridge"
+mv "$work/before" "$HOME/kitty-bridge"
+: > "$HOME/checksums.txt"
+if sh scripts/install.sh > "$work/log" 2>&1; then exit 1; fi
+expect 'Missing SHA256 checksum'
+cmp "$HOME/kitty-bridge" "$INSTALL_DIR/kitty-bridge"
 
 printf 'font_size 13\n' > "$KITTY_CONF"
 run_installer --lan
@@ -108,14 +156,14 @@ install_tty --lan
 expect 'KITTY_SOCKET_GLOB'
 no_launch
 
-# A pinned old binary must never replace an installation capable of private pairing.
+# An incompatible binary must never replace an installation capable of private pairing.
 cp "$INSTALL_DIR/kitty-bridge" "$work/before"
-printf '%s\n' '#!/bin/sh' 'echo "  -tunnel"' > "$work/kitty-bridge"
-tar -czf "$HOME/release.tar.gz" -C "$work" kitty-bridge
+printf '%s\n' '#!/bin/sh' 'echo "  -tunnel"' > "$HOME/kitty-bridge"
 if sh scripts/install.sh --no-verify --tailscale > "$work/log" 2>&1; then exit 1; fi
 expect 'release lacks -tailscale'
 cmp "$work/before" "$INSTALL_DIR/kitty-bridge"
 if sh scripts/install.sh --no-verify --setup > "$work/log" 2>&1; then exit 1; fi
 expect 'lacks kitty-bridge setup'
 cmp "$work/before" "$INSTALL_DIR/kitty-bridge"
+test ! -e "$HOME/attempted-build"
 echo "Installer checks passed."

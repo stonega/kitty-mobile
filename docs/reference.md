@@ -4,7 +4,9 @@
 
 ## Installer
 
-Run `sh scripts/install.sh --help` from a checkout for all options. Without flags the installer installs the bridge and prints the next steps. It checks release archives against SHA-256 checksums when available and can fall back to a source build with Go.
+Run `sh scripts/install.sh --help` from a checkout for all options. Without flags the installer downloads the prebuilt bridge for your OS and CPU from [GitHub Releases](https://github.com/stonega/kitty-mobile/releases/latest), installs it and prints the next steps. It checks the download against `checksums.txt` before replacing an existing binary. If the download or verification fails, the installer stops. No Go toolchain is required.
+
+Starting with v0.16.0, each release includes standalone `kitty-bridge_<os>_<arch>` files for Linux and macOS (`darwin`) on `amd64` and `arm64`. Older pinned versions use the prebuilt binary in the release archive.
 
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
@@ -13,17 +15,15 @@ Run `sh scripts/install.sh --help` from a checkout for all options. Without flag
 | `--lan` |  | off | Configure Kitty and start foreground pairing on a trusted LAN |
 | `--tailscale` |  | off | Configure Kitty and pair over private HTTPS through an installed Tailscale client. Connect both devices to one tailnet first. |
 | `--tunnel` |  | off | Add cloudflared and start foreground pairing over LAN and a public Quick Tunnel. Review existing Cloudflare configs manually. |
-| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.12.0`) |
-| `--repo OWNER/REPO` | `KITTY_MOBILE_REPO` | `stonega/kitty-mobile` | GitHub repository for releases/source |
-| `--from-source` |  | off | Force building from Go source |
-| `--source-dir DIR` | `KITTY_MOBILE_SOURCE_DIR` |  | Local repository path for source build |
+| `--version TAG` | `KITTY_MOBILE_VERSION` | `latest` | Release tag to install (e.g. `v0.16.0`) |
+| `--repo OWNER/REPO` | `KITTY_MOBILE_REPO` | `stonega/kitty-mobile` | GitHub repository for releases |
 | `--with-cloudflared` | `KITTY_MOBILE_WITH_CLOUDFLARED` | `0` | Download and install official `cloudflared` into `INSTALL_DIR` (skips if already installed) |
 | `--configure-kitty` | `KITTY_CONF` | `$HOME/.config/kitty/kitty.conf` | Add missing remote control settings with a backup. Respects `KITTY_CONFIG_DIRECTORY` and `XDG_CONFIG_HOME`. |
 | `--service` |  | off | Install & enable `systemd --user` (Linux) or `launchd` (macOS) service |
 | `--no-verify` |  | off | Skip SHA-256 checksum verification |
 | `-h`, `--help` |  |  | Show installer usage |
 
-Quick start requires terminal output for pairing. For an install-only script, use `--configure-kitty` with optional `--with-cloudflared`. To build from the current checkout, add `--source-dir .`.
+Quick start requires terminal output for pairing. For an install-only script, use `--configure-kitty` with optional `--with-cloudflared`. Developers can build and install from a checkout separately with `make install-local`.
 
 ### Uninstall
 
@@ -185,7 +185,7 @@ The [release workflow](../.github/workflows/release.yml) runs on version tags. S
 
 1. Save a dedicated [Expo access token](https://expo.dev/settings/access-tokens) as the [Actions secret](https://github.com/stonega/kitty-mobile/settings/secrets/actions) `EXPO_TOKEN`. Limit access to the account that owns the project.
 2. Push the version tag. After the desktop release succeeds, EAS signs a universal Android APK with the project's keystore. GitHub Actions adds `kitty-mobile-<tag>-android.apk` and its `.sha256` file to the [same release](https://github.com/stonega/kitty-mobile/releases). Keep using the same signing key for updates.
-3. If a mobile job fails, rerun that job in GitHub Actions. The desktop archives and `checksums.txt` stay in place.
+3. If a mobile job fails, rerun that job in GitHub Actions. The desktop binaries, archives and `checksums.txt` stay in place.
 
 For a manual Android release without an `EXPO_TOKEN` in Actions, run `bunx eas-cli@28.3.1 build -p android -e production` from `mobile/` on the exact release commit. Check the EAS commit and version, then attach `kitty-mobile-<tag>-android.apk` and its `sha256sum` output in `kitty-mobile-<tag>-android.apk.sha256` to the release. The Android job requires both files and verifies the checksum, APK structure and signature. Rerun the Android job if you attach the files after it starts.
 

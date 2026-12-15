@@ -11,10 +11,8 @@ set -eu
 REPO="${KITTY_MOBILE_REPO:-stonega/kitty-mobile}"
 VERSION="${KITTY_MOBILE_VERSION:-latest}"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
-SOURCE_DIR="${KITTY_MOBILE_SOURCE_DIR:-}"
 KITTY_CONF="${KITTY_CONF:-${KITTY_CONFIG_DIRECTORY:-${XDG_CONFIG_HOME:-$HOME/.config}/kitty}/kitty.conf}"
 
-FROM_SOURCE=0
 START_MODE=""
 KITTY_READY=1
 CONFIGURE_KITTY=0
@@ -58,24 +56,22 @@ Quick start (choose one, interactive setup requires a terminal):
   --tunnel             Also install cloudflared and start a public Quick Tunnel + LAN
                        Existing Cloudflare configs require manual review before startup
 
+Download the prebuilt kitty-bridge binary for your platform.
 Without a quick start flag the installer never starts a foreground bridge.
 
 Options:
   --install-dir DIR    Install binary into DIR (default: $HOME/.local/bin or $INSTALL_DIR)
-  --version TAG        Release tag to install, e.g. v0.5.0 (default: latest or $KITTY_MOBILE_VERSION)
+  --version TAG        Release tag to install, e.g. v0.16.0 (default: latest or $KITTY_MOBILE_VERSION)
   --repo OWNER/REPO    GitHub repository (default: stonega/kitty-mobile or $KITTY_MOBILE_REPO)
-  --from-source        Build kitty-bridge from source instead of downloading a release
-  --source-dir DIR     Local repo root or server/ directory for source build ($KITTY_MOBILE_SOURCE_DIR)
   --with-cloudflared   Download and install cloudflared into INSTALL_DIR for built-in tunnel support
   --configure-kitty    Safely append allow_remote_control and listen_on to kitty.conf (with backup)
   --service            Install and enable user background service (systemd on Linux, launchd on macOS)
-  --no-verify          Skip SHA256 checksum verification for downloaded release tarballs
+  --no-verify          Skip SHA256 checksum verification for downloaded release files
   -h, --help           Show this help message
 
 Environment variables:
   KITTY_MOBILE_REPO              GitHub repository (default: stonega/kitty-mobile)
   KITTY_MOBILE_VERSION           Release version tag or "latest" (default: latest)
-  KITTY_MOBILE_SOURCE_DIR        Local source directory (implies --from-source)
   KITTY_MOBILE_WITH_CLOUDFLARED  Set to 1 to also install cloudflared (default: 0)
   INSTALL_DIR                    Target binary directory (default: $HOME/.local/bin)
   KITTY_CONF                     Path to kitty.conf (respects KITTY_CONFIG_DIRECTORY and XDG_CONFIG_HOME)
@@ -127,21 +123,6 @@ while [ "$#" -gt 0 ]; do
       REPO="${1#*=}"
       shift
       ;;
-    --from-source)
-      FROM_SOURCE=1
-      shift
-      ;;
-    --source-dir)
-      [ "$#" -ge 2 ] || die "--source-dir requires a value"
-      SOURCE_DIR="$2"
-      FROM_SOURCE=1
-      shift 2
-      ;;
-    --source-dir=*)
-      SOURCE_DIR="${1#*=}"
-      FROM_SOURCE=1
-      shift
-      ;;
     --with-cloudflared)
       WITH_CLOUDFLARED=1
       shift
@@ -179,10 +160,6 @@ if [ "$START_MODE" = tailscale ]; then
   fi
 fi
 
-if [ -n "$SOURCE_DIR" ]; then
-  FROM_SOURCE=1
-fi
-
 detect_platform() {
   UNAME_S="$(uname -s)"
   UNAME_M="$(uname -m)"
@@ -212,17 +189,6 @@ http_get() {
   fi
 }
 
-http_get_stdout() {
-  URL="$1"
-  if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$URL"
-  elif command -v wget >/dev/null 2>&1; then
-    wget -qO- "$URL"
-  else
-    return 127
-  fi
-}
-
 sha256_file() {
   FILE="$1"
   if command -v sha256sum >/dev/null 2>&1; then
@@ -236,133 +202,42 @@ sha256_file() {
   fi
 }
 
-resolve_latest_tag() {
-  API_URL="https://api.github.com/repos/${REPO}/releases/latest"
-  JSON="$(http_get_stdout "$API_URL" 2>/dev/null)" || return 1
-  TAG="$(printf '%s\n' "$JSON" | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
-  [ -n "$TAG" ] || return 1
-  printf '%s' "$TAG"
-}
-
 download_release() {
-  TAG="$VERSION"
-  if [ "$TAG" = "latest" ]; then
-    log "Resolving latest release for ${REPO}..."
-    TAG="$(resolve_latest_tag)" || return 1
+  BASE_URL="https://github.com/${REPO}/releases"
+  ASSET="kitty-bridge_${OS}_${ARCH}"
+  if [ "$VERSION" = latest ]; then
+    BASE_URL="${BASE_URL}/latest/download"
+  else
+    BASE_URL="${BASE_URL}/download/${VERSION}"
+    # Releases before v0.16.0 only shipped the prebuilt binary in a tarball.
+    case "$VERSION" in
+      v0.[0-9].*|v0.1[0-5].*|cli-v0.14.0) ASSET="kitty-bridge_${VERSION}_${OS}_${ARCH}.tar.gz" ;;
+    esac
   fi
 
-  ARCHIVE="kitty-bridge_${TAG}_${OS}_${ARCH}.tar.gz"
-  BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
-  ARCHIVE_PATH="${TMP_DIR}/${ARCHIVE}"
-  CHECKSUMS_PATH="${TMP_DIR}/checksums.txt"
-
-  log "Downloading ${ARCHIVE} from ${REPO} (${TAG})..."
-  http_get "${BASE_URL}/${ARCHIVE}" "$ARCHIVE_PATH" || return 1
+  DOWNLOAD="${TMP_DIR}/release"
+  log "Downloading ${ASSET} from ${REPO} (${VERSION})..."
+  http_get "${BASE_URL}/${ASSET}" "$DOWNLOAD" || die "Failed to download ${BASE_URL}/${ASSET}"
+  [ -s "$DOWNLOAD" ] || die "Empty download for ${ASSET}"
 
   if [ "$VERIFY_CHECKSUM" -eq 1 ]; then
-    if http_get "${BASE_URL}/checksums.txt" "$CHECKSUMS_PATH" 2>/dev/null; then
-      EXPECTED="$(awk -v file="$ARCHIVE" '$2 == file || $2 == "*" file {print $1; exit}' "$CHECKSUMS_PATH")"
-      if [ -n "$EXPECTED" ]; then
-        if ACTUAL="$(sha256_file "$ARCHIVE_PATH")"; then
-          if [ "$ACTUAL" != "$EXPECTED" ]; then
-            die "SHA256 mismatch for ${ARCHIVE}: expected ${EXPECTED}, got ${ACTUAL}"
-          fi
-          log "SHA256 checksum verified."
-        else
-          warn "No sha256sum/shasum/openssl found; skipping checksum verification."
-        fi
-      else
-        warn "checksums.txt did not contain an entry for ${ARCHIVE}; skipping verification."
-      fi
-    else
-      warn "checksums.txt not available for ${TAG}; skipping checksum verification."
-    fi
+    CHECKSUMS_PATH="${TMP_DIR}/checksums.txt"
+    http_get "${BASE_URL}/checksums.txt" "$CHECKSUMS_PATH" || die "Failed to download ${BASE_URL}/checksums.txt"
+    EXPECTED="$(awk -v file="$ASSET" '$2 == file || $2 == "*" file {print $1; exit}' "$CHECKSUMS_PATH")"
+    [ -n "$EXPECTED" ] || die "Missing SHA256 checksum for ${ASSET}"
+    ACTUAL="$(sha256_file "$DOWNLOAD")" || die "Install sha256sum, shasum or openssl to verify the download."
+    [ "$ACTUAL" = "$EXPECTED" ] || die "SHA256 mismatch for ${ASSET}: expected ${EXPECTED}, got ${ACTUAL}"
+    log "SHA256 checksum verified."
   fi
 
-  EXTRACT_DIR="${TMP_DIR}/extract"
-  mkdir -p "$EXTRACT_DIR"
-  tar -xzf "$ARCHIVE_PATH" -C "$EXTRACT_DIR" || return 1
-
-  if [ -f "${EXTRACT_DIR}/kitty-bridge" ]; then
-    BUILT_BIN="${EXTRACT_DIR}/kitty-bridge"
-    return 0
-  fi
-
-  FOUND_BIN="$(find "$EXTRACT_DIR" -type f -name kitty-bridge | head -n 1)"
-  if [ -n "$FOUND_BIN" ] && [ -f "$FOUND_BIN" ]; then
-    BUILT_BIN="$FOUND_BIN"
-    return 0
-  fi
-
-  return 1
-}
-
-resolve_server_dir() {
-  CANDIDATE="$1"
-  if [ -d "${CANDIDATE}/server/cmd/kitty-bridge" ]; then
-    (CDPATH= cd -- "${CANDIDATE}/server" && pwd)
-    return 0
-  fi
-  if [ -d "${CANDIDATE}/cmd/kitty-bridge" ] && [ -f "${CANDIDATE}/go.mod" ]; then
-    (CDPATH= cd -- "${CANDIDATE}" && pwd)
-    return 0
-  fi
-  return 1
-}
-
-build_from_source() {
-  if ! command -v go >/dev/null 2>&1; then
-    die "Go toolchain ('go') is required to build from source. Install Go from https://go.dev/dl/ and re-run."
-  fi
-
-  SERVER_DIR=""
-  if [ -n "$SOURCE_DIR" ]; then
-    SERVER_DIR="$(resolve_server_dir "$SOURCE_DIR")" || die "Invalid --source-dir: $SOURCE_DIR (expected repo root or server/ directory)"
-  elif [ -d "./server/cmd/kitty-bridge" ]; then
-    SERVER_DIR="$(resolve_server_dir ".")"
-  elif [ -n "$SCRIPT_DIR" ] && [ -d "${SCRIPT_DIR}/../server/cmd/kitty-bridge" ]; then
-    SERVER_DIR="$(resolve_server_dir "${SCRIPT_DIR}/..")"
-  else
-    CLONE_DIR="${TMP_DIR}/src"
-    if command -v git >/dev/null 2>&1; then
-      log "Cloning https://github.com/${REPO}.git..."
-      if [ "$VERSION" != "latest" ]; then
-        git clone --depth 1 --branch "$VERSION" "https://github.com/${REPO}.git" "$CLONE_DIR" || \
-          git clone --depth 1 "https://github.com/${REPO}.git" "$CLONE_DIR" || \
-          die "Failed to clone https://github.com/${REPO}.git"
-      else
-        git clone --depth 1 "https://github.com/${REPO}.git" "$CLONE_DIR" || \
-          die "Failed to clone https://github.com/${REPO}.git"
-      fi
-      SERVER_DIR="$(resolve_server_dir "$CLONE_DIR")" || die "Repository does not contain server/cmd/kitty-bridge"
-    else
-      TAR_REF="main"
-      if [ "$VERSION" != "latest" ]; then
-        TAR_REF="$VERSION"
-      fi
-      SRC_TAR="${TMP_DIR}/source.tar.gz"
-      log "Downloading source archive for ${REPO} (${TAR_REF})..."
-      http_get "https://github.com/${REPO}/archive/${TAR_REF}.tar.gz" "$SRC_TAR" || \
-        die "Failed to download source archive and git is not installed."
-      mkdir -p "$CLONE_DIR"
-      tar -xzf "$SRC_TAR" -C "$CLONE_DIR"
-      TOP_DIR="$(find "$CLONE_DIR" -mindepth 1 -maxdepth 1 -type d | head -n 1)"
-      [ -n "$TOP_DIR" ] || die "Failed to unpack source archive"
-      SERVER_DIR="$(resolve_server_dir "$TOP_DIR")" || die "Source archive does not contain server/cmd/kitty-bridge"
-    fi
-  fi
-
-  BUILD_VERSION="$VERSION"
-  if [ "$BUILD_VERSION" = "latest" ]; then
-    BUILD_VERSION="$(cd "$SERVER_DIR" && git describe --tags --always 2>/dev/null || echo dev)"
-  fi
-
-  BUILT_BIN="${TMP_DIR}/kitty-bridge"
-  log "Building kitty-bridge (${BUILD_VERSION}) from source in ${SERVER_DIR}..."
-  (
-    cd "$SERVER_DIR"
-    CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${BUILD_VERSION}" -o "$BUILT_BIN" ./cmd/kitty-bridge
-  )
+  RELEASE_BIN="$DOWNLOAD"
+  case "$ASSET" in
+    *.tar.gz)
+      RELEASE_BIN="${TMP_DIR}/kitty-bridge"
+      tar -xOzf "$DOWNLOAD" kitty-bridge > "$RELEASE_BIN" || die "Failed to extract kitty-bridge from ${ASSET}"
+      ;;
+  esac
+  chmod 0755 "$RELEASE_BIN"
 }
 
 check_path() {
@@ -443,10 +318,6 @@ check_and_configure_kitty() {
 
 find_packaging_file() {
   REL_PATH="$1"
-  if [ -n "$SOURCE_DIR" ] && [ -f "${SOURCE_DIR}/${REL_PATH}" ]; then
-    printf '%s' "${SOURCE_DIR}/${REL_PATH}"
-    return 0
-  fi
   if [ -f "./${REL_PATH}" ]; then
     printf '%s' "./${REL_PATH}"
     return 0
@@ -686,41 +557,19 @@ pairing_steps() {
 main() {
   detect_platform
   TMP_DIR="$(mktemp -d 2>/dev/null || mktemp -d -t kitty-mobile)"
-  BUILT_BIN=""
-
   log "Detected platform: ${OS}/${ARCH}"
+  download_release
 
-  if [ "$FROM_SOURCE" -eq 1 ]; then
-    build_from_source
-  else
-    if ! download_release; then
-      warn "Prebuilt release download failed for ${REPO} (${VERSION}, ${OS}/${ARCH})."
-      if command -v go >/dev/null 2>&1; then
-        log "Falling back to building from source with Go..."
-        build_from_source
-      else
-        die "Release download failed and 'go' is not installed for source fallback. Install Go or check https://github.com/${REPO}/releases."
-      fi
-    elif [ "$START_MODE" = tailscale ]; then
-      REQUIRED_FLAG="-tailscale"
-      if ! "$BUILT_BIN" -help 2>&1 | grep -q "^[[:space:]]*${REQUIRED_FLAG}\$"; then
-        if [ "$VERSION" != latest ] || ! command -v go >/dev/null 2>&1; then
-          die "This release lacks ${REQUIRED_FLAG}. Use --from-source with Go or a newer release."
-        fi
-        log "This release predates ${REQUIRED_FLAG}. Building the latest bridge from source with Go."
-        build_from_source
-      fi
-    fi
+  if [ "$START_MODE" = tailscale ] && ! "$RELEASE_BIN" -help 2>&1 | grep -q '^[[:space:]]*-tailscale$'; then
+    die "This release lacks -tailscale. Install a newer release."
   fi
-
-  [ -n "$BUILT_BIN" ] && [ -f "$BUILT_BIN" ] || die "kitty-bridge binary was not produced."
-  if [ "$START_MODE" = setup ] && ! "$BUILT_BIN" -help 2>&1 | grep -q '^[[:space:]]*-setup$'; then
-    die "This build lacks kitty-bridge setup. Install a release that includes setup or build from updated source with --from-source."
+  if [ "$START_MODE" = setup ] && ! "$RELEASE_BIN" -help 2>&1 | grep -q '^[[:space:]]*-setup$'; then
+    die "This release lacks kitty-bridge setup. Install a newer release."
   fi
 
   mkdir -p "$INSTALL_DIR"
   TARGET_BIN="${INSTALL_DIR}/kitty-bridge"
-  cp "$BUILT_BIN" "${TARGET_BIN}.tmp"
+  cp "$RELEASE_BIN" "${TARGET_BIN}.tmp"
   chmod 0755 "${TARGET_BIN}.tmp"
   mv "${TARGET_BIN}.tmp" "$TARGET_BIN"
   log "Installed kitty-bridge to ${TARGET_BIN}"
