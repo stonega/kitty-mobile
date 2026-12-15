@@ -1,0 +1,18 @@
+{
+  "configVersion": 0,
+  "apple": {
+    "version": "0.15.0",
+    "categories": ["DEVELOPER_TOOLS"],
+    "info": {
+      "en-US": {
+        "title": "Kitty Mobile",
+        "subtitle": "Control your desktop terminal",
+        "description": "Check a build, read the last lines of a log or reply to a coding agent from your iPhone or iPad. Kitty Mobile connects to the Kitty terminal sessions already running on your Mac or Linux computer.\n\nScan a pairing code to see your sessions in a grid or list. Open a window to scroll through its output, send keystrokes or pick up an unfinished draft. Save prompts you use often, attach a screenshot or dictate a message with optional on-device speech recognition.\n\nTap a file path to request a preview from your computer. You can also open a development site running on your desktop and check the result on your device.\n\nRequires Kitty and the open-source kitty-bridge companion on macOS or Linux. Start on the same trusted Wi-Fi network, or configure remote access with Tailscale or Cloudflare Tunnel. No Kitty Mobile account is required.",
+        "keywords": ["shell", "console", "developer", "command line", "linux", "mac", "coding", "logs", "dictation", "remote"],
+        "marketingUrl": "https://github.com/stonega/kitty-mobile",
+        "supportUrl": "https://github.com/stonega/kitty-mobile/issues",
+        "privacyPolicyUrl": "https://github.com/stonega/kitty-mobile/blob/main/mobile/PRIVACY.md"
+      }
+    }
+  }
+}

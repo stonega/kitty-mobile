@@ -4,7 +4,8 @@
 </h1>
 
 <p align="center">
-  Control <a href="https://sw.kovidgoyal.net/kitty/">Kitty</a> sessions from Android or iPhone.
+  <strong>Take your terminal with you.</strong><br>
+  Start a task in <a href="https://sw.kovidgoyal.net/kitty/">Kitty</a> on your computer. Pick it up on your phone, right where you left off.
 </p>
 
 <p align="center">
@@ -25,44 +26,47 @@
   <a href="docs/media/kitty-mobile.mp4?raw=true"><strong>▶ Watch with sound (20s)</strong></a>
 </p>
 
-## What you can do
+## Away from your desk?
 
-- **Monitor sessions.** Open a terminal from the grid and scroll through its output.
-- **Reply to a coding agent.** [Reuse a prompt](docs/guide.md#reuse-a-prompt), attach an image or [dictate on your phone](docs/guide.md#dictate-a-prompt).
-- **Inspect the result.** Tap a [file path](docs/guide.md#preview-files-in-terminal-output) or [preview a local website or Expo app](docs/guide.md#preview-a-website-or-expo-project).
+- **Check on a build.** See your sessions in a list or grid, follow live output, and scroll back to the first error.
+- **Keep your coding agent working.** [Dictate your next prompt](docs/guide.md#dictate-a-prompt), attach a screenshot, or [reuse a saved prompt](docs/guide.md#reuse-a-prompt).
+- **See what changed.** Tap a [file path](docs/guide.md#preview-files-in-terminal-output) to read the code or [open a local website or Expo app](docs/guide.md#preview-a-website-or-expo-project) on your phone.
 
 ## Quick start
 
-Connect your phone and your Linux or macOS computer to the same trusted Wi-Fi network. No account is required.
+You need Kitty on Linux or macOS (x86-64 or ARM64) and an Android phone or iPhone. Connect over a trusted local network or [remotely](#remote-access) via Tailscale or Cloudflare Tunnel.
 
 ### Start the desktop bridge
 
-Run the [installer](scripts/install.sh) in Kitty as your regular user, or follow the [coding agent setup](docs/guide.md#agent-setup).
+Run the [installer](scripts/install.sh) in Kitty as your regular user, or follow the [coding agent setup](docs/guide.md#agent-setup). The command below installs `kitty-bridge` and `cloudflared`, then starts the setup wizard.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
 ```
 
-1. Review the proposed `kitty.conf` changes. Press **Y** to back up an existing file and add missing settings. If anything changed, open a **new Kitty process** for the sessions you want to share.
-2. Leave **LAN · Same Wi-Fi** enabled and remote connections off. Choose **C · Continue** and start the bridge. A pairing QR code appears.
+1. If setup proposes changes to `kitty.conf`, review them and type **Y** followed by **Enter** to apply them. Setup backs up an existing file first. After a change, open a **new Kitty process** for the sessions you want to share.
+2. In **Configure connections**, use **↑/↓** to move and **Space** to toggle connections. **LAN · Same Wi-Fi** is on by default, works over Ethernet and requires no account. Disable LAN on untrusted networks. For remote access, enable Tailscale or Cloudflare Tunnel.
+3. Select **C · Continue** and press **Enter**. Choose **Start now** and press **Enter** to display the pairing QR code.
 
 ### Pair your phone
 
-1. Install the [Android APK](https://github.com/stonega/kitty-mobile/releases/latest) or [build the native app](docs/reference.md#mobile-builds). You can also [try Expo Go](docs/guide.md#run-the-app-with-expo-go) on Android or iPhone without voice input.
-2. Open **Settings → Add Server → Scan kitty-bridge Pairing QR** in Kitty Mobile. Scan the code and tap **Test & Add**.
-3. Open a session on your phone. Run `pwd` in the same desktop shell to see the output on both screens.
+1. On Android, install the `.apk` under **Assets** on the [latest release](https://github.com/stonega/kitty-mobile/releases/latest). On either platform, you can [build the native app](docs/reference.md#manual-builds) or [try Expo Go](docs/guide.md#run-the-app-with-expo-go). Built-in dictation requires the native app.
+2. In Kitty Mobile, tap **Configure Connection** for your first computer or **Settings → Add** for another. Tap **Scan kitty-bridge Pairing QR**, scan the code and tap **Test & Add**.
+3. Open an idle shell on your phone and run `pwd`. Check that the output also appears in the same Kitty session on your computer.
 
-**Keep the QR code private.** It contains your access token. Paired devices can run terminal commands and [preview files](docs/guide.md#preview-files-in-terminal-output) outside the current project by default. Run `kitty-bridge qrcode` to show it again or `kitty-bridge stop` to stop sharing.
+**Keep the QR code private.** It contains the access token that lets a device run commands on your computer. Run `~/.local/bin/kitty-bridge qrcode` to show the code again or `~/.local/bin/kitty-bridge stop` to stop the background bridge.
+
+**File previews depend on the version.** [v0.15.0](https://github.com/stonega/kitty-mobile/blob/v0.15.0/README.md#preview-files-in-terminal-output) asks for desktop approval by default. When both the app and bridge are built from `main`, paired devices can [preview files](docs/guide.md#preview-files-in-terminal-output) outside the current project without approval.
 
 ## Remote access
 
 ### Tailscale
 
-[Connect both devices to the same tailnet](docs/guide.md#tailscale) for private HTTPS access over Wi-Fi or mobile data.
+Sign in with a Tailscale account and [connect both devices to the same tailnet](docs/guide.md#tailscale) for private HTTPS access over Wi-Fi or mobile data.
 
 ### Cloudflare Tunnel
 
-Use a Quick Tunnel for a temporary public URL or a named tunnel for a fixed hostname. [Set up Cloudflare Tunnel](docs/guide.md#cloudflare-tunnel).
+Use a Quick Tunnel for a temporary public URL without an account. For a fixed hostname, a named tunnel requires a Cloudflare account and a domain managed by Cloudflare. [Set up Cloudflare Tunnel](docs/guide.md#cloudflare-tunnel).
 
 ## Resources
 

@@ -43,6 +43,7 @@ import { AppSheet, SheetFooter } from '../components/AppSheet';
 import { TailscaleGuide } from '../components/TailscaleGuide';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../lib/i18n';
+import { privacyPolicy } from '../lib/preview/generated/privacyPolicy';
 import { hasPhotoAccess } from '../lib/captureImages';
 import { dictation } from '../lib/speechModels';
 import { ConnectionRows, ServerCard } from '../components/ServerCard';
@@ -159,6 +160,7 @@ export function SettingsScreen({
   const [testing, setTesting] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string; retryTailnet?: boolean; synced?: boolean } | null>(null);
   const [editorOpen, setEditorOpen] = useState(profiles.length === 0);
+  const [privacyOpen, setPrivacyOpen] = useState(false);
   const [setupGuideOpen, setSetupGuideOpen] = useState(profiles.length === 0);
   const [manualInputOpen, setManualInputOpen] = useState(profiles.length > 0);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
@@ -198,6 +200,10 @@ export function SettingsScreen({
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (privacyOpen) {
+        setPrivacyOpen(false);
+        return true;
+      }
       if (scannerOpen) {
         setScannerOpen(false);
         return true;
@@ -210,7 +216,7 @@ export function SettingsScreen({
       return true;
     });
     return () => sub.remove();
-  }, [scannerOpen, editorOpen, onBack]);
+  }, [privacyOpen, scannerOpen, editorOpen, onBack]);
 
   const [metricsRevision, setMetricsRevision] = useState(0);
   const [diagnostics, setDiagnostics] = useState<{
@@ -948,7 +954,38 @@ export function SettingsScreen({
             ) : null}
           </View>
         )}
+        <TouchableOpacity
+          accessibilityRole="button"
+          onPress={() => setPrivacyOpen(true)}
+          style={[styles.qrBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <Ionicons name="shield-checkmark-outline" size={18} color={palette.accent} />
+          <Text style={[styles.qrBtnText, { color: palette.accent }]}>{t('settings.privacyPolicy')}</Text>
+        </TouchableOpacity>
       </ScrollView>
+
+      <AppSheet
+        visible={privacyOpen}
+        onClose={() => setPrivacyOpen(false)}
+        title={t('settings.privacyPolicy')}
+        icon="shield-checkmark-outline"
+      >
+        <ScrollView style={styles.editorScroll} contentContainerStyle={styles.content} nestedScrollEnabled>
+          {privacyPolicy.split(/\r?\n\r?\n/).slice(1).map((block, index) => {
+            const heading = block.startsWith('## ');
+            return (
+              <Text
+                key={index}
+                accessibilityRole={heading ? 'header' : undefined}
+                selectable
+                style={[heading ? styles.diagTitle : styles.policyText, { color: palette.text }]}
+              >
+                {heading ? block.slice(3) : block}
+              </Text>
+            );
+          })}
+        </ScrollView>
+      </AppSheet>
 
       <AppSheet
         visible={editorOpen}
@@ -1592,6 +1629,10 @@ const styles = StyleSheet.create({
   editorScroll: {
     flexGrow: 0,
     flexShrink: 1,
+  },
+  policyText: {
+    fontSize: 15,
+    lineHeight: 22,
   },
   resetFormText: {
     color: '#79c0ff',

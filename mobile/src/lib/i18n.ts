@@ -157,6 +157,7 @@ const zh = {
 
   // Settings Screen
   'settings.title': '服务器连接',
+  'settings.privacyPolicy': '隐私政策',
   'settings.addConnection': '添加服务器连接',
   'settings.savedServers': '已保存的服务器 ({count})',
   'settings.appearanceTitle': '外观与首页布局',
@@ -372,6 +373,7 @@ const en: TranslationMap = {
   'terminal.connecting': 'Connecting to Kitty terminal...',
 
   'settings.title': 'Server & Console',
+  'settings.privacyPolicy': 'Privacy Policy',
   'settings.addConnection': 'Add Server Connection',
   'settings.savedServers': 'Saved Servers ({count})',
   'settings.appearanceTitle': 'Appearance & Layout',
@@ -584,6 +586,7 @@ const ja: TranslationMap = {
   'terminal.connecting': 'Kitty 端末に接続中...',
 
   'settings.title': 'サーバー接続',
+  'settings.privacyPolicy': 'プライバシーポリシー',
   'settings.addConnection': 'サーバー接続を追加',
   'settings.savedServers': '保存済みサーバー ({count})',
   'settings.appearanceTitle': '外観とレイアウト',
@@ -796,6 +799,7 @@ const ko: TranslationMap = {
   'terminal.connecting': 'Kitty 터미널에 연결 중...',
 
   'settings.title': '서버 연결',
+  'settings.privacyPolicy': '개인정보 처리방침',
   'settings.addConnection': '서버 연결 추가',
   'settings.savedServers': '저장된 서버 ({count})',
   'settings.appearanceTitle': '외관 및 레이아웃',
@@ -1008,6 +1012,7 @@ const de: TranslationMap = {
   'terminal.connecting': 'Verbinde mit Kitty-Terminal...',
 
   'settings.title': 'Server & Konsole',
+  'settings.privacyPolicy': 'Datenschutzerklärung',
   'settings.addConnection': 'Server hinzufügen',
   'settings.savedServers': 'Gespeicherte Server ({count})',
   'settings.appearanceTitle': 'Design & Layout',
@@ -1220,6 +1225,7 @@ const es: TranslationMap = {
   'terminal.connecting': 'Conectando con terminal Kitty...',
 
   'settings.title': 'Servidor y consola',
+  'settings.privacyPolicy': 'Política de privacidad',
   'settings.addConnection': 'Añadir conexión',
   'settings.savedServers': 'Servidores guardados ({count})',
   'settings.appearanceTitle': 'Apariencia y diseño',

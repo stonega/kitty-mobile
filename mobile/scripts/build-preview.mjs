@@ -24,6 +24,8 @@ const viewer = buildSync({
   format: 'iife',
 });
 write('reader', viewer.outputFiles[0].text);
+// Keep the in-app policy available before pairing, even without a network.
+write('privacyPolicy', fs.readFileSync(root + 'PRIVACY.md', 'utf8').trim());
 write('style', fs.readFileSync(root + 'scripts/preview/reader.css', 'utf8'));
 write('diagrams', fs.readFileSync(root + 'node_modules/mermaid/dist/mermaid.min.js', 'utf8'));
 write('sqlite', fs.readFileSync(root + 'node_modules/sql.js/dist/sql-asm.js', 'utf8'));
