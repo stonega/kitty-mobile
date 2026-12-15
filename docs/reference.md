@@ -1,6 +1,6 @@
 # Kitty Mobile reference
 
-[Quick start](../README.md) · [Tailscale Serve](#tailscale-serve) · [Cloudflare Tunnel](../README.md#cloudflare-tunnel) · [API](#api-overview)
+[Quick start](../README.md) · [Tailscale Serve](#tailscale-serve) · [Cloudflare Tunnel](guide.md#cloudflare-tunnel) · [API](#api-overview)
 
 ## Installer
 
@@ -89,7 +89,7 @@ A v2 JSON QR keeps `url`, `local_url` (when applicable) and `token`. It adds `v`
 
 For a running LAN bridge on all interfaces, the bridge looks up the current private IPv4 address whenever it generates a QR or signs an address list. A visible QR in the interactive picker refreshes automatically. Run `kitty-bridge qrcode` again to replace a code printed before a Wi-Fi change.
 
-The app checks paired computers on foreground entry and every 30 seconds while active, pausing during server edits. It uses permitted remote addresses for inactive computers. [Rescan to recover](../README.md#use-one-computer-on-several-networks) if all saved addresses are offline. With the same device key and token, a QR containing a LAN address triggers automatic verification and saving. Keep the original device key when rotating credentials. Restart all bridge processes after rotation. Only processes with the same token contribute to the same address list.
+The app checks paired computers on foreground entry and every 30 seconds while active, pausing during server edits. It uses permitted remote addresses for inactive computers. [Rescan to recover](guide.md#use-one-computer-on-several-networks) if all saved addresses are offline. With the same device key and token, a QR containing a LAN address triggers automatic verification and saving. Keep the original device key when rotating credentials. Restart all bridge processes after rotation. Only processes with the same token contribute to the same address list.
 
 ### Interactive startup
 
@@ -112,7 +112,7 @@ Review the enabled connections and press **Y** followed by **Enter** to start th
 
 For a running background bridge, select **Restart now** to apply all changes, **Keep running** to show the current QR without saving edits or **Quit** to leave without pairing. For a foreground bridge or a bridge managed outside setup, you can show its QR and leave its process running. Setup prints the private QR and exits. Kitty animates the pixel cat’s eyes independently. The QR remains in terminal history. Closing the setup terminal leaves the bridge running. To stop it, run `kitty-bridge stop`. Setup leaves login autostart unchanged. Use the [user service](#background-service) for persistent autostart.
 
-For later starts, run `kitty-bridge` in a terminal to [pick a connection](../README.md#manual-setup). The picker appears inline. No port opens until you choose. With redirected I/O, `TERM=dumb`, `-qr=false`, a connection flag or configured network settings, normal startup runs without a picker. Without network settings it listens on loopback. Service and token commands bypass the picker. Explicit `setup` requires a terminal unless previewing and lets you choose a connection independently of inherited network settings.
+For later starts, run `kitty-bridge` in a terminal to [pick a connection](guide.md#manual-setup). The picker appears inline. No port opens until you choose. With redirected I/O, `TERM=dumb`, `-qr=false`, a connection flag or configured network settings, normal startup runs without a picker. Without network settings it listens on loopback. Service and token commands bypass the picker. Explicit `setup` requires a terminal unless previewing and lets you choose a connection independently of inherited network settings.
 
 Keys **1–4** select phone connections. Press **A** to open **Advanced settings → This computer only**. Check the loopback address, optionally change its port with **P**, then press **Enter** to start. This mode runs without a tunnel or pairing QR. Press **Esc** before starting to restore the previous selection.
 
@@ -150,7 +150,7 @@ The built-in installer can enable tunnels when it finds `~/.cloudflared/config.y
 
 ### Tailscale Serve
 
-Follow the [Tailscale quick start](../README.md#tailscale). The bridge runs [foreground Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) with `--https=8787` targeting `http://127.0.0.1:8787`. It checks the local node name and existing port mappings before starting. It never invokes Funnel, resets Serve or changes Tailscale permissions. Stop any independent public proxies that point at the same local port.
+Follow the [Tailscale quick start](guide.md#tailscale). The bridge runs [foreground Serve](https://tailscale.com/docs/reference/tailscale-cli/serve) with `--https=8787` targeting `http://127.0.0.1:8787`. It checks the local node name and existing port mappings before starting. It never invokes Funnel, resets Serve or changes Tailscale permissions. Stop any independent public proxies that point at the same local port.
 
 - **Permissions**. Use a current Tailscale CLI. On Linux your account needs [operator permission](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission) to manage Serve. On macOS the bridge also checks the [bundled CLI](https://tailscale.com/docs/reference/tailscale-cli?tab=macos).
 - **Connection**. Check `tailscale status`, MagicDNS, HTTPS and tailnet access rules for TCP port 8787. On the phone open the printed HTTPS address followed by `/api/health`. The pairing QR still contains a secret. Keep it private.

@@ -1,6 +1,6 @@
 # Kitty Mobile 快速上手
 
-[English](../README.md) · [Tailscale](#tailscale) · [固定域名与已有隧道](../README.md#cloudflare-tunnel) · [重装与卸载](#重装与卸载) · [参数](reference.md)
+[English](../README.md) · [Tailscale](#tailscale) · [固定域名与已有隧道](guide.md#cloudflare-tunnel) · [重装与卸载](#重装与卸载) · [参数](reference.md)
 
 电脑需要 Linux 或 macOS（AMD64 或 ARM64）和 [Kitty](https://sw.kovidgoyal.net/kitty/)。手动安装和交给 Agent 二选一。
 
@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 | 连接方式 | `setup` 向导 | 日常菜单 | 使用场景 |
 | --- | --- | --- | --- |
 | Tailscale | **1** | **4** | 需要 Tailscale 账号。手机和电脑都要安装 Tailscale 并接入同一私网。 |
-| Cloudflare 固定域名 | **2** | **3** | 需要 Cloudflare 账号和托管在 Cloudflare 的域名。可以在向导中为[命名隧道](../README.md#cloudflare-tunnel)新建本地配置。 |
+| Cloudflare 固定域名 | **2** | **3** | 需要 Cloudflare 账号和托管在 Cloudflare 的域名。可以在向导中为[命名隧道](guide.md#cloudflare-tunnel)新建本地配置。 |
 | Cloudflare 临时隧道 | **3** | **2** | 临时公网 HTTPS 地址，手机无需安装 VPN。如果地址变化且其他连接都不可用，请重新扫码更新。 |
 | LAN · 同一 Wi-Fi | **4**（默认启用） | **1** | 可信局域网内通过 HTTP 直连。桥接会监听所有网络接口，请勿在路由器上开放此端口。 |
 
@@ -178,4 +178,4 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 - 局域网运行 `~/.local/bin/kitty-bridge -addr 0.0.0.0:8787`。
 - Tailscale 运行 `~/.local/bin/kitty-bridge -tailscale`，保持两端 Tailscale 在线。
 - Cloudflare 运行 `~/.local/bin/kitty-bridge -tunnel`。如果尚未配置隧道，程序会创建临时公网地址，无需账号或域名。地址变化后重新扫码。
-- 需要固定域名时，按 [Cloudflare Tunnel 配置指南](../README.md#cloudflare-tunnel) 把域名指向 `http://127.0.0.1:8787`。
+- 需要固定域名时，按 [Cloudflare Tunnel 配置指南](guide.md#cloudflare-tunnel) 把域名指向 `http://127.0.0.1:8787`。
