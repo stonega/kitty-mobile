@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fileLinks, parseTarget, readerLines, systemFile } from '../src/lib/fileLinks.ts';
+import {
+  fileLinks,
+  parseTarget,
+  parseTerminalTarget,
+  readerLines,
+  systemFile,
+} from '../src/lib/fileLinks.ts';
 import {
   localName,
   openFile,
@@ -33,10 +39,13 @@ test('terminal paths preserve exact ranges and parse line/column suffixes', () =
   assert.equal(parseTarget('./a%20b').path, './a%20b');
 });
 
-test('terminal and Reader recognize files handled by system viewers without capturing web links', () => {
+test('system files stay separate from web links ending in file extensions', () => {
   const line = '"年度 报告.PDF" book.epub x.7z legacy.doc video.avi ./blob.unknown https://example.org/x.pdf';
   const names = ['年度 报告.PDF', 'book.epub', 'x.7z', 'legacy.doc', 'video.avi', './blob.unknown'];
-  for (const hits of [fileLinks(line), readerLines(line, (s) => s)[0].links]) {
+  const reader = readerLines(line, (s) => s)[0].links;
+  assert.deepEqual(reader.map(h => h.target), [...names, 'https://example.org/x.pdf']);
+  assert.equal(parseTarget(reader.at(-1).target), null);
+  for (const hits of [fileLinks(line), reader.slice(0, -1)]) {
     assert.deepEqual(
       hits.map((hit) => hit.target),
       names,
@@ -74,12 +83,15 @@ test('no remote URLs, arbitrary schemes, controls, or ambiguous file authorities
   assert.deepEqual(fileLinks('https://example.org/x.png ssh://host/home/file.ts'), []);
 });
 
+function stripLinkAnsi(s) {
+  return s.replace(/\x1b\][^\x1b\x07]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[\d*m/g, '');
+}
+
 test('Reader preserves explicit OSC targets and does not follow the display label', () => {
-  const strip = (s) => s.replace(/\x1b\][^\x1b\x07]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[\d+m/g, '');
   for (const end of ['\x07', '\x1b\\']) {
     const [row] = readerLines(
       'a \x1b]8;id=1;file:///real.md' + end + '\x1b[34m./label.png\x1b[0m\x1b]8;;' + end + ' after.txt',
-      strip,
+      stripLinkAnsi,
     );
     assert.equal(row.text, 'a ./label.png after.txt');
     assert.deepEqual(
@@ -90,6 +102,46 @@ test('Reader preserves explicit OSC targets and does not follow the display labe
       row.links.map((x) => row.text.slice(x.start, x.end)),
       ['./label.png', 'after.txt'],
     );
+  }
+});
+
+test('terminal and Reader keep the web destination behind an OSC 8 label', () => {
+  const url = 'https://sw.kovidgoyal.net/kitty/kittens/panel/?lang=zh#usage';
+  for (const terminator of ['\x07', '\x1b\\']) {
+    const [row] = readerLines(
+      '请看 \x1b]8;;' + url + terminator + '\x1b[4mKitty 官方文档\x1b]8;;' + terminator + '\x1b[24m。',
+      stripLinkAnsi,
+    );
+    assert.equal(row.text, '请看 Kitty 官方文档。');
+    assert.equal(row.links.length, 1);
+    const { start, end, target } = row.links[0];
+    assert.equal(row.text.slice(start, end), 'Kitty 官方文档');
+    assert.deepEqual(parseTerminalTarget(target), { url });
+    assert.equal(parseTarget(target), null);
+  }
+});
+
+test('terminal links distinguish web URLs from files and reject unsafe destinations', () => {
+  const url = 'http://example.org:8080/doc.md#L12';
+  assert.deepEqual(parseTerminalTarget(url), { url });
+  assert.deepEqual(parseTerminalTarget('file:///tmp/doc.md#L12'), {
+    path: '/tmp/doc.md', line: 12, column: 1,
+  });
+  for (const value of [
+    'javascript:alert(1)',
+    'intent://host',
+    'data:text/plain,example',
+    'file://remote/a',
+    '//example.org',
+    'https:///example.org',
+    'https://',
+    'https://host:99999',
+    'https://trusted.example@other.example/',
+    'https://example.org\\other',
+    'https://example.org/\na',
+    'https://example.org/' + 'x'.repeat(4096),
+  ]) {
+    assert.equal(parseTerminalTarget(value), null, value);
   }
 });
 

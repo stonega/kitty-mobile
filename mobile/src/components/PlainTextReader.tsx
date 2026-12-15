@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Platform,
   ScrollView,
@@ -11,11 +11,12 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
-import { readerLines } from '../lib/fileLinks';
+import { readerLines, type LinkRequest } from '../lib/fileLinks';
 import { KittyLoader } from './KittyLoader';
 
 interface PlainTextReaderProps {
-  onPreview?: (target: string, hidden: boolean) => void;
+  onLinks: (request: LinkRequest) => void;
+  listLinksRef: React.RefObject<(() => void) | null>;
   ansi: string;
   fontSize?: number;
   onClose?: () => void;
@@ -87,7 +88,8 @@ export function PlainTextReader({
   fontSize = 12,
   onClose,
   onLoadFullScrollback,
-  onPreview,
+  onLinks,
+  listLinksRef,
 }: PlainTextReaderProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [filterOnly, setFilterOnly] = useState(false);
@@ -107,6 +109,15 @@ export function PlainTextReader({
     : lines, [lines, lowerQuery]);
   const matchCount = lowerQuery ? matchedLines.length : 0;
   const displayed = filterOnly ? matchedLines : lines;
+  useEffect(() => {
+    listLinksRef.current = () => onLinks({
+      mode: 'list',
+      links: displayed.flatMap(({ links, text }) => links.map(({ start, end, target }) => ({
+        target, label: text.slice(start, end),
+      }))),
+    });
+    return () => { listLinksRef.current = null; };
+  }, [displayed, listLinksRef, onLinks]);
   const renderedContent = useMemo(() => {
     if (!plainText || !displayed.length) return null;
     const nodes: React.ReactNode[] = [];
@@ -120,7 +131,8 @@ export function PlainTextReader({
         nodes.push(
           <Text key={'link-' + key++} accessibilityRole="link"
             style={{ color: '#79c0ff', textDecorationLine: 'underline' }}
-            onPress={() => onPreview?.(target, label !== target)}>
+            onPress={() => onLinks({ mode: 'tap', links: [{ target, label }] })}
+            onLongPress={() => onLinks({ mode: 'menu', links: [{ target, label }] })}>
             {renderHighlightedLine(label, lowerQuery, key++)}
           </Text>
         );
@@ -129,7 +141,7 @@ export function PlainTextReader({
       nodes.push(...renderHighlightedLine(text.slice(from), lowerQuery, key++));
     });
     return nodes;
-  }, [plainText, displayed, lowerQuery, onPreview]);
+  }, [plainText, displayed, lowerQuery, onLinks]);
 
   const handleShare = async () => {
     const textToShare =

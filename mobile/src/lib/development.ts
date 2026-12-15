@@ -25,6 +25,15 @@ function localHost(host: string) {
   return /^(?:localhost|\[::1\]|0\.0\.0\.0)$/.test(host) || /^127\.\d+\.\d+\.\d+$/.test(host);
 }
 
+// A terminal's localhost is the desktop. Only use an already discovered
+// service for this window, and never derive a relay port from terminal text.
+export function desktopLink(url: URL) {
+  if (!localHost(url.hostname.replace(/\.$/, ''))) return null;
+  const path = url.pathname + url.search + url.hash;
+  const supported = url.protocol === 'http:' && !!url.port && /^\/(?!\/)/.test(path);
+  return { port: supported ? Number(url.port) : null, path };
+}
+
 function lanHost(host: string) {
   return localHost(host) || host.endsWith('.local') ||
     /^(?:10\.\d+|192\.168|172\.(?:1[6-9]|2\d|3[01]))\.\d+\.\d+$/.test(host);

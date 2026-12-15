@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  Alert,
   Animated,
   AppState,
   BackHandler,
@@ -44,10 +43,10 @@ import {
 } from '../lib/promptStore';
 import { TerminalView } from '../components/TerminalView';
 import { FilePreview } from '../components/preview/FilePreview';
-import { parseTarget, type PreviewTarget } from '../lib/fileLinks';
+import { parseTerminalTarget, validLinks, type LinkRequest, type PreviewTarget } from '../lib/fileLinks';
 import type { Context as PreviewContext } from '../lib/preview/client';
 import { previewLabels } from '../lib/preview/labels';
-import * as Clipboard from 'expo-clipboard';
+import { TerminalLinksSheet } from '../components/TerminalLinksSheet';
 import { DialogActions } from '../components/DialogActions';
 import { KittyLoader } from '../components/KittyLoader';
 import { ShortcutBar } from '../components/ShortcutBar';
@@ -132,6 +131,10 @@ export function TerminalScreen({
 }: TerminalScreenProps) {
   const palette = useAppTheme();
   const { t, resolvedLanguage } = useI18n();
+  const listLinksRef = useRef<(() => void) | null>(null);
+  const [linkSheet, setLinkSheet] = useState<{
+    session: string; cwd: string; request: LinkRequest;
+  } | null>(null);
   const [preview, setPreview] = useState<{
     session: string; target: PreviewTarget; ctx: PreviewContext;
   } | null>(null);
@@ -223,6 +226,7 @@ export function TerminalScreen({
   useEffect(() => {
     const { window, tabTitle } = activeSelectedRef.current;
     setPreview(null);
+    setLinkSheet(null);
     setLiveAnsi('');
     setGraphics(null);
     setImageToast(null);
@@ -238,6 +242,11 @@ export function TerminalScreen({
     setDismissedApprovalKey(null);
     setErrorMsg(null);
   }, [activeSelectedRef, sessionKey]);
+
+  useEffect(() => {
+    // Relative paths shown in an open menu belong to the original directory.
+    setLinkSheet(current => current && current.cwd !== cwd ? null : current);
+  }, [cwd]);
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
@@ -258,6 +267,10 @@ export function TerminalScreen({
         setSwitcherOpen(false);
         return true;
       }
+      if (linkSheet) {
+        setLinkSheet(null);
+        return true;
+      }
       if (readerMode) {
         setReaderMode(false);
         return true;
@@ -276,6 +289,7 @@ export function TerminalScreen({
     historyOpen,
     switcherOpen,
     readerMode,
+    linkSheet,
     scrollbackMode,
     onBack,
   ]);
@@ -550,34 +564,32 @@ export function TerminalScreen({
     [activeSelected.socket, activeSelected.window.id, config.token, config.url, activeUrlRef]
   );
 
-  const showFile = useCallback((raw: string, hidden: boolean, copyOnly = false) => {
-    const target = parseTarget(raw);
-    if (!target) return;
-    const labels = previewLabels(resolvedLanguage);
-    const copy = () => Clipboard.setStringAsync(target.path);
-    if (copyOnly) {
-      void copy().then(() => Alert.alert(labels.copied, target.path)).catch(() => {});
-      return;
-    }
+  const openTerminalFile = useCallback((target: PreviewTarget) => {
+    if (sessionKeyRef.current !== sessionKey) return;
     const ctx = {
       base: (activeUrlRef.current || config.url).replace(/\/+$/, ''),
       token: config.token, socket: activeSelected.socket, id: activeSelected.window.id,
       pid: activeSelected.window.pid, cwd,
     };
-    const open = () => {
-      if (sessionKeyRef.current === sessionKey) setPreview({ session: sessionKey, target, ctx });
-    };
-    const relative = !/^(?:\/|~\/)/.test(target.path);
-    if (hidden || (relative && (scrollbackMode || readerMode))) {
-      const prefix = relative ? labels.history + '\n' + cwd + '/' : '';
-      Alert.alert(labels.preview, prefix + target.path, [
-        { text: labels.close, style: 'cancel' },
-        { text: labels.path, onPress: () => void copy().catch(() => {}) },
-        { text: labels.open, onPress: open },
-      ]);
-    } else open();
-  }, [resolvedLanguage, activeUrlRef, config.url, config.token, activeSelected.socket,
-    activeSelected.window.id, activeSelected.window.pid, cwd, sessionKey, sessionKeyRef, scrollbackMode, readerMode]);
+    setPreview({ session: sessionKey, target, ctx });
+  }, [activeUrlRef, config.url, config.token, activeSelected.socket, activeSelected.window.id,
+    activeSelected.window.pid, cwd, sessionKey, sessionKeyRef]);
+
+  const showTerminalLinks = useCallback(({ mode, links: raw }: LinkRequest) => {
+    if (sessionKeyRef.current !== sessionKey) return;
+    const links = validLinks(raw);
+    if (!links.length && mode !== 'list') return;
+    if (mode === 'tap' && links.length === 1) {
+      const link = links[0];
+      const target = parseTerminalTarget(link.target);
+      if (target && 'path' in target && link.label === link.target && !/^file:/i.test(link.target) &&
+          (!(readerMode || scrollbackMode) || /^(?:\/|~\/)/.test(target.path))) {
+        openTerminalFile(target);
+        return;
+      }
+    }
+    setLinkSheet({ session: sessionKey, cwd, request: { mode, links } });
+  }, [sessionKeyRef, sessionKey, readerMode, scrollbackMode, cwd, openTerminalFile]);
 
   const handleLoadFullScrollback = useCallback(async (): Promise<string | null> => {
     try {
@@ -871,6 +883,7 @@ export function TerminalScreen({
   const statusLabel = !connected ? 'OFFLINE' : status === 'running' ? 'LIVE' : 'IDLE';
   const previews = useDevLinks(activeSelected.socket, activeSelected.window.id);
   const tools = [
+    { label: previewLabels(resolvedLanguage).links, icon: 'link-outline', onPress: () => listLinksRef.current?.() },
     ...(connected && !scrollbackMode ? previews : []),
     { label: 'Templates', icon: 'flash-outline', onPress: () => setTemplatesOpen(true) },
     { label: 'History', icon: 'list-outline', onPress: () => setHistoryOpen(true) },
@@ -1101,18 +1114,21 @@ export function TerminalScreen({
             fontSize={fontSize}
             onClose={() => setReaderMode(false)}
             onLoadFullScrollback={handleLoadFullScrollback}
-            onPreview={showFile}
+            onLinks={showTerminalLinks}
+            listLinksRef={listLinksRef}
           />
         ) : (
           <View style={{ flex: 1 }}>
             <TerminalView
+              key={sessionKey}
               ansi={ansi}
               graphics={connected && !scrollbackMode ? graphics : null}
               cols={cols}
               rows={rows}
               fontSize={fontSize}
               onFontSizeChange={handlePinchFontSize}
-              onPreview={showFile}
+              onLinks={showTerminalLinks}
+              listLinksRef={listLinksRef}
               scrollToBottom={scrollbackMode}
               theme={theme}
               customTheme={theme === 'kitty-sync' ? kittyColors : null}
@@ -1396,6 +1412,10 @@ export function TerminalScreen({
         />
       </View>
 
+      {linkSheet?.session === sessionKey && linkSheet.cwd === cwd && (
+        <TerminalLinksSheet request={linkSheet.request} cwd={cwd} services={connected ? previews : []}
+          onOpenFile={openTerminalFile} onClose={() => setLinkSheet(null)} />
+      )}
       {preview?.session === sessionKey && preview.ctx.token === config.token &&
         <FilePreview target={preview.target} ctx={preview.ctx} onClose={() => setPreview(null)} />}
 

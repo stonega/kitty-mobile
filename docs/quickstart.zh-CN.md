@@ -109,7 +109,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 
 **请只配对可信设备。** 默认情况下，已配对设备可以预览 bridge 能读取的普通文件，包括当前项目之外、从未在终端显示过的路径。要把预览限制在指定目录，请在 bridge 启动命令末尾加 `-preview-root "$HOME/项目目录"`，可重复指定多个目录。此限制仅适用于文件预览，已配对设备仍能执行终端命令。
 
-在 Kitty 里输出 `./README.md`、`src/app.ts:42:7`、`./output.png` 或 `./demo.mp4`，然后在手机终端或 Reader 里点按路径。长按终端路径可复制。点按预览顶部的文件名可查看完整路径。返回时会保留上一个文档或终端页面。查看[支持格式和使用限制](file-preview-plan.zh-CN.md)。
+在 Kitty 里输出 `./README.md`、`src/app.ts:42:7`、`./output.png` 或 `./demo.mp4`，然后在手机终端或 Reader 里点按路径。长按路径或链接可复制、分享。点按工具栏的 **链接**，可以从列表中选择目标。网页打开前会显示实际网址。点按预览顶部的文件名可查看完整路径。返回时会保留上一个文档或终端页面。查看[支持格式和使用限制](file-preview-plan.zh-CN.md)。
 
 遇到 PDF、无法解码的媒体或超过内置预览上限的文件，点 **用系统打开**。App 会把完整副本临时下载到手机，交给 Android 上的查看器或 iOS 快速查看。找不到可用的查看器时，可以选 **保存或分享**。大文件会占用流量和手机空间。
 

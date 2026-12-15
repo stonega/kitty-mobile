@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
 import { XTERM_HTML } from '../lib/xtermHtml';
+import type { LinkRequest } from '../lib/fileLinks';
 import type { TerminalGraphics, TerminalThemeColors } from '../types/kitty';
 
 const TypedWebView = WebView as unknown as React.ComponentType<
@@ -26,7 +27,8 @@ interface TerminalViewProps {
   rows: number;
   fontSize: number;
   onFontSizeChange?: (size: number) => void;
-  onPreview?: (target: string, hidden: boolean, copyOnly?: boolean) => void;
+  onLinks: (request: LinkRequest) => void;
+  listLinksRef: React.RefObject<(() => void) | null>;
   scrollToBottom?: boolean;
   theme?: string;
   customTheme?: TerminalThemeColors | null;
@@ -42,7 +44,8 @@ export function TerminalView({
   scrollToBottom = false,
   theme,
   customTheme,
-  onPreview,
+  onLinks,
+  listLinksRef,
 }: TerminalViewProps) {
   const webViewRef = useRef<WebView>(null);
   const [ready, setReady] = useState(false);
@@ -54,6 +57,12 @@ export function TerminalView({
       `window.__kittyRender && window.__kittyRender(${serialized}); true;`
     );
   };
+
+  useEffect(() => {
+    if (!ready) return;
+    listLinksRef.current = () => sendPayload({ type: 'links' });
+    return () => { listLinksRef.current = null; };
+  }, [ready, listLinksRef]);
 
   useEffect(() => {
     if (!ready) return;
@@ -108,8 +117,9 @@ export function TerminalView({
             const msg = JSON.parse(event.nativeEvent.data);
             if (msg.type === 'ready') {
               setReady(true);
-            } else if (msg.type === 'preview' && typeof msg.target === 'string') {
-              onPreview?.(msg.target, !!msg.hidden, !!msg.copyOnly);
+            } else if (msg.type === 'links' && Array.isArray(msg.links) &&
+              ['list', 'tap', 'nearby', 'menu'].includes(msg.mode)) {
+              onLinks({ links: msg.links, mode: msg.mode });
             } else if (msg.type === 'fontSizeChange' && typeof msg.size === 'number') {
               onFontSizeChange?.(msg.size);
             }

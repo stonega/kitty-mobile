@@ -219,6 +219,11 @@ export function useDevLinks(socket?: string, windowId?: number) {
     const prefix = !socket && service.project ? service.project + ' · ' : '';
     return {
       id: service.id,
+      port: service.port,
+      openPath: (path: string) => {
+        const target = { ...service, path };
+        if (isService(target)) context.open(target);
+      },
       label: `${prefix}${name} :${service.port}`,
       icon: expo ? 'phone-portrait-outline' : 'globe-outline',
       onPress: () => context.open(service),
