@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   BackHandler,
@@ -40,6 +40,7 @@ import {
   useAppTheme,
 } from '../lib/appTheme';
 import { AppSheet, SheetFooter } from '../components/AppSheet';
+import { OpenSourceCredits, type Credit } from '../components/OpenSourceCredits';
 import { TailscaleGuide } from '../components/TailscaleGuide';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { useI18n } from '../lib/i18n';
@@ -94,6 +95,7 @@ interface SettingsScreenProps {
   onBack: () => void;
 }
 
+const PROJECT_URL = 'https://github.com/stonega/kitty-mobile';
 const DESKTOP_INSTALL_CMD =
   'curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup';
 const DESKTOP_START_CMD = '~/.local/bin/kitty-bridge start';
@@ -161,6 +163,7 @@ export function SettingsScreen({
   const [statusMsg, setStatusMsg] = useState<{ ok: boolean; text: string; retryTailnet?: boolean; synced?: boolean } | null>(null);
   const [editorOpen, setEditorOpen] = useState(profiles.length === 0);
   const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [credits, setCredits] = useState<'list' | Credit | null>(null);
   const [setupGuideOpen, setSetupGuideOpen] = useState(profiles.length === 0);
   const [manualInputOpen, setManualInputOpen] = useState(profiles.length > 0);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
@@ -197,6 +200,15 @@ export function SettingsScreen({
     await saveCaptureSince(enabled ? Date.now() : 0);
   };
 
+  const goBack = useCallback(() => {
+    if (credits) setCredits(credits === 'list' ? null : 'list');
+    else onBack();
+  }, [credits, onBack]);
+
+  function openGitHub() {
+    void Linking.openURL(PROJECT_URL).catch(() => Alert.alert(t('common.linkError'), PROJECT_URL));
+  }
+
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
@@ -212,11 +224,11 @@ export function SettingsScreen({
         setEditorOpen(false);
         return true;
       }
-      onBack();
+      goBack();
       return true;
     });
     return () => sub.remove();
-  }, [privacyOpen, scannerOpen, editorOpen, onBack]);
+  }, [privacyOpen, scannerOpen, editorOpen, goBack]);
 
   const [metricsRevision, setMetricsRevision] = useState(0);
   const [diagnostics, setDiagnostics] = useState<{
@@ -438,14 +450,22 @@ export function SettingsScreen({
   return (
     <View style={[styles.container, { backgroundColor: palette.bg }]}>
       <View style={[styles.header, { backgroundColor: palette.surface, borderBottomColor: palette.border }]}>
-        <TouchableOpacity onPress={onBack} style={styles.backBtn}>
+        <TouchableOpacity onPress={goBack} style={styles.backBtn} hitSlop={6}
+          accessibilityRole="button" accessibilityLabel={t('common.back')}>
           <Ionicons name="chevron-back" size={22} color={palette.text} />
         </TouchableOpacity>
-        <Text style={[styles.headerTitle, { color: palette.text }]}>{t('settings.title')}</Text>
-        <View style={{ width: 34 }} />
+        <Text accessibilityRole="header" style={[styles.headerTitle, { color: palette.text }]}>
+          {!credits ? t('settings.title') : credits === 'list' ? t('settings.credits') : credits.name}
+        </Text>
+        {credits === 'list' ? (
+          <TouchableOpacity onPress={openGitHub} style={styles.backBtn} hitSlop={6}
+            accessibilityRole="link" accessibilityLabel={t('settings.github')}>
+            <Ionicons name="logo-github" size={22} color={palette.accent} />
+          </TouchableOpacity>
+        ) : <View style={{ width: 34 }} />}
       </View>
 
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+      <ScrollView style={credits && styles.hidden} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         {profiles.length === 0 ? (
           <TouchableOpacity
             onPress={startNewProfile}
@@ -962,7 +982,26 @@ export function SettingsScreen({
           <Ionicons name="shield-checkmark-outline" size={18} color={palette.accent} />
           <Text style={[styles.qrBtnText, { color: palette.accent }]}>{t('settings.privacyPolicy')}</Text>
         </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="button"
+          onPress={() => setCredits('list')}
+          style={[styles.qrBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <Ionicons name="code-slash-outline" size={18} color={palette.accent} />
+          <Text style={[styles.qrBtnText, { color: palette.accent }]}>{t('settings.credits')}</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          accessibilityRole="link"
+          onPress={openGitHub}
+          style={[styles.qrBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+        >
+          <Ionicons name="logo-github" size={18} color={palette.accent} />
+          <Text style={[styles.qrBtnText, { color: palette.accent }]}>{t('settings.github')}</Text>
+          <Ionicons name="open-outline" size={15} color={palette.accent} />
+        </TouchableOpacity>
       </ScrollView>
+
+      {credits && <OpenSourceCredits selected={credits === 'list' ? null : credits} onSelect={setCredits} />}
 
       <AppSheet
         visible={privacyOpen}
@@ -1314,6 +1353,7 @@ export function SettingsScreen({
 }
 
 const styles = StyleSheet.create({
+  hidden: { display: 'none' },
   container: {
     flex: 1,
     backgroundColor: '#0d1117',
