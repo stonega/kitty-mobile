@@ -93,9 +93,11 @@ The app checks paired computers on foreground entry and every 30 seconds while a
 
 ### Interactive startup
 
-Run `kitty-bridge setup` in a private terminal to review `kitty.conf` and pair a phone. Answer each prompt with a letter or number and press **Enter**. Each result stays in scrollback. To check settings without changing them or opening a listener, use `kitty-bridge setup --dry-run`. From a checkout, run `make build-server` and use `./server/bin/kitty-bridge setup`.
+Run `kitty-bridge setup` in a private terminal to review `kitty.conf` and pair a phone. Use **↑/↓** or a letter or number shortcut to select a menu item and press **Enter** to confirm. Each result stays in scrollback. To check settings without changing them or opening a listener, use `kitty-bridge setup --dry-run`. From a checkout, run `make build-server` and use `./server/bin/kitty-bridge setup`.
 
-Setup checks `KITTY_CONF` first, then `KITTY_CONFIG_DIRECTORY/kitty.conf`, then `kitty/kitty.conf` under `XDG_CONFIG_HOME` or `~/.config`. Review the proposed `allow_remote_control socket-only` and `listen_on unix:/tmp/kitty` lines. Press **Y** to add missing lines after backing up an existing file. Custom settings may need manual review. Press **R** to check again, **S** to skip the check or **Q** to exit. After a change, open a new Kitty process for the sessions you want to share.
+Setup checks `KITTY_CONF` first, then `KITTY_CONFIG_DIRECTORY/kitty.conf`, then `kitty/kitty.conf` under `XDG_CONFIG_HOME` or `~/.config`. Review the proposed `allow_remote_control socket-only` and `listen_on unix:/tmp/kitty` lines. Choose **Y · Allow** to proceed or **Q · Quit** to exit without changes.
+
+If the proposed lines could override existing or included settings, setup asks for confirmation with **Quit** selected. Choose **Y · Confirm** and press **Enter** to proceed. Setup backs up an existing `kitty.conf` and appends the reviewed lines, leaving included files untouched. If only **Quit** is available, check the reported issue and run setup again. After a change, open a new Kitty process for the sessions you want to share.
 
 **Configure connections** lists **1** Tailscale, **2** Cloudflare Named Tunnel, **3** Cloudflare Quick Tunnel and **4** LAN. These numbers are setup shortcuts. Review and the QR details show LAN first to match the phone. Use **↑↓** to move, **Space** to toggle the highlighted connection and **Enter** to edit it. Toggling preserves the port and hostname and leaves running connections alone until you confirm changes. In the editor, use **P** to change the port where available. Use **L** to switch languages and **Q** to quit. Select **C · Continue** to review the whole list.
 

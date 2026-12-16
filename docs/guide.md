@@ -22,12 +22,14 @@ Use your regular account on the computer running Kitty. **No sign-up or domain i
 curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
 ```
 
-The [installer](../scripts/install.sh) installs `kitty-bridge` and `cloudflared`, then runs `kitty-bridge setup` in your current terminal. Type each answer and press **Enter**. Each step stays in the terminal history.
+The [installer](../scripts/install.sh) installs `kitty-bridge` and `cloudflared`, then runs `kitty-bridge setup` in your current terminal. Use **↑/↓** or a shortcut to select an option and press **Enter** to confirm. Each step stays in the terminal history.
 
-1. Review the proposed changes to `kitty.conf`. Type **Y** to back up an existing file and add the missing settings, **S** to skip or **R** to check again. If you changed the settings, open a new Kitty process for the sessions you want to share.
+1. Review the proposed changes to `kitty.conf`. Choose **Y · Allow** to proceed or **Q · Quit** to exit without changes. If settings may conflict, a second prompt defaults to **Quit**. Choose **Y · Confirm** to override the listed settings. Setup backs up an existing file before appending the changes. After a change, open a new Kitty process for the sessions you want to share.
 2. In **Configure connections**, use **↑↓** to move, **Space** to toggle a connection and **Enter** to edit its settings. The fourth row is **LAN · Same Wi-Fi**, enabled by default for trusted networks. You can change its port or disable it. For LAN only, leave all remote connections off and choose **C · Continue**. Setup guides you through missing provider settings. Review shows which connections are running and which are pending. If a bridge is running, you can scan its current QR here.
 3. Start all enabled connections together or save the settings for later. If the bridge is running, **Restart now** applies the changes. **Keep running** shows the current QR without saving changes.
 4. Scan the [pairing QR](#pair-your-phone) when it appears. Setup prints scanning instructions and returns to the shell. The pixel cat blinks in Kitty. Other terminals show a text QR. Keep the QR and terminal history private.
+
+The installer finishes by showing the installation folder (default `~/.local/bin`). If the folder is missing from `PATH`, run the printed `export` command now. Add the same line to `~/.zshrc` for zsh or `~/.bashrc` for bash so new terminals can find `kitty-bridge`.
 
 You can close the setup terminal. The background bridge runs until you run `kitty-bridge stop` or the session ends. If you saved the settings for later, run `kitty-bridge start` and then `kitty-bridge qrcode` to pair. For login autostart, see [Background service](reference.md#background-service).
 

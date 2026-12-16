@@ -31,6 +31,8 @@ const (
 	cloudflareMenu
 	editMenu
 	disableMenu
+	kittyMenu
+	confirmKittyMenu
 )
 
 type setupOption struct {
@@ -41,6 +43,7 @@ type setupOption struct {
 type setupPrompt struct {
 	ui       *uiModel
 	plan     connectionPlan
+	kitty    setupPlan
 	menu     setupMenu
 	width    int
 	color    bool
@@ -49,8 +52,12 @@ type setupPrompt struct {
 }
 
 func (w *setupWizard) prompt(menu setupMenu) string {
-	p := &setupPrompt{ui: w.uiModel, plan: w.plan, menu: menu, width: 80}
-	if menu == connectionMenu {
+	return w.runPrompt(&setupPrompt{menu: menu})
+}
+
+func (w *setupWizard) runPrompt(p *setupPrompt) string {
+	p.ui, p.plan, p.width = w.uiModel, w.plan, 80
+	if p.menu == connectionMenu {
 		p.selected = w.connectionCursor
 		w.connectionCursor = 0
 	}
@@ -60,10 +67,10 @@ func (w *setupWizard) prompt(menu setupMenu) string {
 		_, options := p.options()
 		for {
 			key := w.ask("")
-			if key == "" {
+			if key == "" && p.menu != kittyMenu {
 				return options[p.selected].key
 			}
-			if key == "q" || (key == "l" && menu == connectionMenu) {
+			if key == "q" || (key == "l" && (p.menu == connectionMenu || p.menu == kittyMenu)) {
 				return key
 			}
 			if key == "yes" || key == "no" {
@@ -169,6 +176,26 @@ func (p *setupPrompt) options() (string, []setupOption) {
 	t := p.ui.t
 	quit := setupOption{"q", t("Quit", "退出"), t("Leave connections unchanged", "保持当前连接不变"), dim}
 	switch p.menu {
+	case kittyMenu, confirmKittyMenu:
+		if p.kitty.err != nil || (p.kitty.conflict != "" && p.kitty.overrides == "") {
+			quit.detail = t("Check kitty.conf, then run setup again", "检查 kitty.conf 后重新运行向导")
+			return t("Review Kitty settings", "检查 Kitty 设置"), []setupOption{quit}
+		}
+		quit.detail = t("Exit setup without changes", "退出向导，不做更改")
+		if p.menu == confirmKittyMenu {
+			return t("Override existing Kitty settings?", "确认覆盖现有 Kitty 设置吗？"), []setupOption{
+				quit,
+				{"y", t("Confirm", "确认"), t("Back up kitty.conf and append these lines", "备份 kitty.conf 并追加以上设置"), warn},
+			}
+		}
+		detail := t("Add the settings shown above", "添加上方列出的设置")
+		if p.kitty.overrides != "" {
+			detail = t("Review changes before applying", "下一步确认是否应用更改")
+		}
+		return t("Kitty remote control", "Kitty 远程控制"), []setupOption{
+			{"y", t("Allow", "允许"), detail, accent},
+			quit,
+		}
 	case disableMenu:
 		return t("All connections disabled", "所有连接均已停用"), []setupOption{
 			{"y", t("Save and stop", "保存并停止"), t("Stop all setup-managed connections", "停止向导管理的所有连接"), warn},
@@ -262,7 +289,9 @@ func (p *setupPrompt) View() tea.View {
 	}
 	title, options := p.options()
 	step := "[3/4]"
-	if p.menu == connectionMenu || (p.menu >= providerMenu && p.menu <= editMenu) {
+	if p.menu == kittyMenu || p.menu == confirmKittyMenu {
+		step = "[1/4]"
+	} else if p.menu == connectionMenu || (p.menu >= providerMenu && p.menu <= editMenu) {
 		step = "[2/4]"
 	}
 	nameWidth := 0
@@ -275,7 +304,10 @@ func (p *setupPrompt) View() tea.View {
 		style(dim, t("Use ↑/↓ to choose, Enter to confirm.", "用 ↑/↓ 选择，按 Enter 确认。")),
 		"",
 	}
-	if p.menu == connectionMenu {
+	if p.menu == kittyMenu || p.menu == confirmKittyMenu {
+		lines[1] = style(dim, t("↑/↓ Move   Enter Confirm   L 中文", "↑/↓ 移动   Enter 确认   L English"))
+		lines = append(lines, p.ui.kittyDetails(p.kitty), "")
+	} else if p.menu == connectionMenu {
 		lines[1] = style(dim, t("↑/↓ Move   Space Toggle   Enter Edit", "↑/↓ 移动   空格 开关   Enter 编辑"))
 		lines[2] = style(dim, t("Enabled connections run together. Your phone tries LAN first, then 1–3.", "已启用的连接会同时运行。手机优先尝试局域网，再依次尝试 1–3。"))
 		lines = append(lines, "")

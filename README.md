@@ -44,9 +44,11 @@ Run the [installer](scripts/install.sh) in Kitty as your regular user, or follow
 curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
 ```
 
-1. If setup proposes changes to `kitty.conf`, review them and type **Y** followed by **Enter** to apply them. Setup backs up an existing file first. After a change, open a **new Kitty process** for the sessions you want to share.
+1. If setup proposes changes to `kitty.conf`, review them, select **Allow** with **↑/↓** and press **Enter**. If settings conflict, select **Confirm** to override them. Setup backs up an existing file first. After a change, open a **new Kitty process** for the sessions you want to share.
 2. In **Configure connections**, use **↑/↓** to move and **Space** to toggle connections. **LAN · Same Wi-Fi** is on by default, works over Ethernet and requires no account. Disable LAN on untrusted networks. For remote access, enable Tailscale or Cloudflare Tunnel.
 3. Select **C · Continue** and press **Enter**. Choose **Start now** and press **Enter** to display the pairing QR code.
+
+The installer shows the installation folder at the end (default `~/.local/bin`). If it's missing from `PATH`, run the printed `export` command and add it to `~/.zshrc` for zsh or `~/.bashrc` for bash.
 
 ### Pair your phone
 

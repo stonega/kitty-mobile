@@ -11,7 +11,8 @@ export KITTY_MOBILE_REPO=example/kitty-mobile KITTY_MOBILE_WITH_CLOUDFLARED=0
 unset KITTY_BRIDGE_TUNNEL KITTY_BRIDGE_TUNNEL_NAME KITTY_BRIDGE_PUBLIC_URL KITTY_BRIDGE_TAILSCALE
 mkdir -p "$work/tools" "$INSTALL_DIR" "$(dirname "$KITTY_CONF")"
 printf '%s\n' '#!/bin/sh' 'if [ "$1" = -help ]; then echo "  -tailscale"; echo "  -setup"; exit; fi' \
-  'if [ "$1" = setup ] && [ ! -t 0 ]; then exit 1; fi' 'echo "launched $*"' > "$HOME/kitty-bridge"
+  'if [ "$1" = setup ]; then [ -t 0 ] && [ "$(command -v cloudflared)" = "$INSTALL_DIR/cloudflared" ] || exit 1; fi' \
+  'echo "launched $*"' > "$HOME/kitty-bridge"
 chmod +x "$HOME/kitty-bridge"
 tar -czf "$HOME/release.tar.gz" -C "$HOME" kitty-bridge
 cat > "$work/tools/curl" <<'EOF'
@@ -38,6 +39,13 @@ expect() {
   grep -Fq -- "$1" "$work/log" || { cat "$work/log"; echo "Missing: $1"; exit 1; }
 }
 
+expect_path_reminder() {
+  expect "kitty-bridge is installed in $INSTALL_DIR"
+  expect '~/.zshrc'
+  # The summary must follow the wizard, even when setup had a temporary PATH.
+  tail -n 1 "$work/log" | grep -Fq "export PATH=\"$INSTALL_DIR:\$PATH\"" || { cat "$work/log"; exit 1; }
+}
+
 no_launch() {
   if grep -q '^launched' "$work/log"; then
     cat "$work/log"
@@ -57,6 +65,7 @@ fi
 printf '%s  %s\n' "$digest" "$asset" > "$HOME/checksums.txt"
 sh scripts/install.sh > "$work/log" 2>&1
 expect 'SHA256 checksum verified'
+expect_path_reminder
 grep -Fxq "https://github.com/example/kitty-mobile/releases/latest/download/$asset" "$HOME/requests"
 cmp "$HOME/kitty-bridge" "$INSTALL_DIR/kitty-bridge"
 test -x "$INSTALL_DIR/kitty-bridge"
@@ -111,8 +120,14 @@ export TERM=xterm-256color
 run_installer --setup
 expect 'Output is redirected'
 expect '" setup'
+expect_path_reminder
 test "$(cat "$KITTY_CONF")" = 'font_size 14'
 no_launch
+PATH="$INSTALL_DIR:$PATH" run_installer --setup
+expect "kitty-bridge is installed in $INSTALL_DIR"
+if grep -Fq 'export PATH=' "$work/log"; then cat "$work/log"; exit 1; fi
+test ! -e "$HOME/.zshrc"
+test ! -e "$HOME/.bashrc"
 
 # util-linux script provides a real terminal for the foreground paths in CI.
 if [ "$(uname -s)" = Linux ] && command -v script >/dev/null; then
@@ -127,6 +142,7 @@ if [ "$(uname -s)" = Linux ] && command -v script >/dev/null; then
   expect 'launched -addr 0.0.0.0:8787 -tunnel'
   install_tty --setup
   expect 'launched setup'
+  expect_path_reminder
   KITTY_BRIDGE_TAILSCALE=1 install_tty --lan
   expect 'launched -addr 0.0.0.0:8787 -tailscale=false'
   install_tty --configure-kitty

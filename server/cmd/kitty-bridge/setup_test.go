@@ -36,8 +36,8 @@ func TestSetupReviewAndCancel(t *testing.T) {
 			t.Fatal(s)
 		}
 		out := setupTranscript(t, m, input)
-		if !strings.Contains(out, "[1/4]") || strings.Contains(out, "[3/4]") {
-			t.Fatal("started a connection before selection")
+		if !strings.Contains(out, "[1/4]") || strings.Contains(out, "[2/4]") {
+			t.Fatal("advanced without allowing remote control")
 		}
 		if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatal("setup wrote settings without confirmation")
@@ -75,7 +75,7 @@ func TestSetupNewAndExistingConfig(t *testing.T) {
 			t.Fatal("expected private file")
 		}
 		out = setupTranscript(t, m, "q\n")
-		if strings.Contains(out, "Y Apply") || !strings.Contains(out, "Kitty settings ready") || !strings.Contains(out, "Configure connection") {
+		if strings.Contains(out, "Y  Allow") || !strings.Contains(out, "Kitty settings ready") || !strings.Contains(out, "Configure connection") {
 			t.Fatal("ready settings should advance directly to connection choices")
 		}
 		got, err := os.ReadFile(path)
@@ -88,8 +88,8 @@ func TestSetupNewAndExistingConfig(t *testing.T) {
 
 func TestSetupRemoteChoices(t *testing.T) {
 	m := testModel(t)
-	out := setupTranscript(t, m, "s\n2\np\n9876\ny\nb\n1\ny\nb\n3\ny\nq\n")
-	for _, label := range []string{"Skipped", "› 1  Tailscale", "2  Cloudflare · Named", "3  Cloudflare · Quick", "On by default", "Temporary public HTTPS", "Port 9876", "Set up Cloudflare Named Tunnel", "Install cloudflared", "Set up Tailscale", "Install Tailscale", "Setup cancelled"} {
+	out := setupTranscript(t, m, "y\n2\np\n9876\ny\nb\n1\ny\nb\n3\ny\nq\n")
+	for _, label := range []string{"Kitty settings ready", "› 1  Tailscale", "2  Cloudflare · Named", "3  Cloudflare · Quick", "On by default", "Temporary public HTTPS", "Port 9876", "Set up Cloudflare Named Tunnel", "Install cloudflared", "Set up Tailscale", "Install Tailscale", "Setup cancelled"} {
 		if !strings.Contains(out, label) {
 			t.Fatalf("missing %q in %s", label, out)
 		}
@@ -106,7 +106,7 @@ func TestSetupConnectionShortcuts(t *testing.T) {
 	}{{"", tailnet}, {"1", tailnet}, {"3", quickTunnel}} {
 		m := testModel(t)
 		writeSetupTool(t, "tailscale", `if [ "$1" = status ]; then echo '{"BackendState":"Running","Self":{"DNSName":"demo.example.ts.net."}}'; else echo '{}'; fi`)
-		out := setupTranscript(t, m, "s\n"+tc.key+"\ny\nc\nn\n")
+		out := setupTranscript(t, m, "y\n"+tc.key+"\ny\nc\nn\n")
 		choices, err := savedConnections(m.base.Token)
 		if err != nil || len(choices) != 2 || choices[0].Mode != tc.want || choices[1].Mode != lan || choices[1].Disabled ||
 			!strings.Contains(out, "[3/4] Start the background bridge") || strings.Contains(out, "Starting the background") {
@@ -119,7 +119,7 @@ func TestSetupRequiresStartConfirmation(t *testing.T) {
 	for _, answer := range []string{"", "q\n", "start\nq\n"} {
 		m := testModel(t)
 		m.base.Token = ""
-		out := setupTranscript(t, m, "s\nc\n"+answer)
+		out := setupTranscript(t, m, "y\nc\n"+answer)
 		if !strings.Contains(out, "[3/4] Start the background bridge?") ||
 			!strings.Contains(out, "Setup cancelled") || strings.Contains(out, "Starting the background") ||
 			strings.Contains(out, "[4/4]") || existingToken("") != "" {
@@ -161,7 +161,7 @@ func TestSetupSaveForLaterKeepsRunningBridge(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	review := setupTranscript(t, m, "s\nc\nq\n")
+	review := setupTranscript(t, m, "y\nc\nq\n")
 	if !strings.Contains(review, "Your phone tries LAN first") ||
 		strings.Index(review, "[pending] LAN") > strings.Index(review, "[running] Cloudflare") {
 		t.Fatal("review must list LAN first without changing setup shortcuts")
@@ -171,11 +171,11 @@ func TestSetupSaveForLaterKeepsRunningBridge(t *testing.T) {
 		strings.Contains(review, "[4/4]") || len(d.endpoints()) != 1 {
 		t.Fatal("review must show only the current QR before confirmation and leave the bridge alone")
 	}
-	out := setupTranscript(t, m, "s\n3\nd\nc\nn\n")
+	out := setupTranscript(t, m, "3\nd\nc\nn\n")
 	if !strings.Contains(out, "kitty-bridge restart") || len(d.endpoints()) != 1 {
 		t.Fatal("deferring changes should leave the current bridge running", out)
 	}
-	out = setupTranscript(t, m, "s\nc\nr\n")
+	out = setupTranscript(t, m, "c\nr\n")
 	if !strings.Contains(out, "› Y  Restart now") || !strings.Contains(out, "[4/4]") || len(d.endpoints()) != 1 || strings.Contains(out, "Restarting the background") || strings.Count(out, "=^.^=") != 1 {
 		t.Fatal("keeping a bridge should show the current QR without restarting", out)
 	}
@@ -224,7 +224,7 @@ status)
 up) : > "$HOME/connected" ;;
 serve) [ "$2" = status ] || exit 99; echo '{}' ;;
 esac`)
-	out := setupTranscript(t, m, "s\n\ny\nu\nc\nn\n")
+	out := setupTranscript(t, m, "y\n\ny\nu\nc\nn\n")
 	for _, label := range []string{"Set up Tailscale", "U  Connect", "Enabled  Tailscale", "Settings saved"} {
 		if !strings.Contains(out, label) {
 			t.Fatal("Tailscale setup did not return to the selected connection", out)
@@ -248,8 +248,8 @@ func TestSetupNamedConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "config.yml")
-	input := "s\n2\ny\nc\n" + id + "\nkitty.example.test\n"
-	setupTranscript(t, m, input+"n\nq\n")
+	input := "2\ny\nc\n" + id + "\nkitty.example.test\n"
+	setupTranscript(t, m, "y\n"+input+"n\nq\n")
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("created config without confirmation")
 	}
@@ -262,14 +262,14 @@ func TestSetupNamedConfig(t *testing.T) {
 	if err := os.Rename(path, filepath.Join(dir, "config.yaml")); err != nil {
 		t.Fatal(err)
 	}
-	out = setupTranscript(t, m, "s\n2\np\n9876\ny\np\n8787\nc\nn\n")
+	out = setupTranscript(t, m, "y\n2\np\n9876\ny\np\n8787\nc\nn\n")
 	if _, err := os.Stat(path); !os.IsNotExist(err) || strings.Contains(out, "Create config") || !strings.Contains(out, "Settings saved") {
 		t.Fatal("should keep config.yaml and recheck with the corrected port", out)
 	}
 	if err := os.Remove(filepath.Join(dir, id+".json")); err != nil {
 		t.Fatal(err)
 	}
-	out = setupTranscript(t, m, "s\n2\ny\nq\n")
+	out = setupTranscript(t, m, "2\ny\nq\n")
 	if !strings.Contains(out, "credentials-file") || strings.Contains(out, "[3/4]") {
 		t.Fatal("a missing credentials file must lead to the provider setup step")
 	}
@@ -287,9 +287,106 @@ func TestSetupRestartChecksBeforeStopping(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer release()
-	out := setupTranscript(t, m, "s\nc\ny\nq\n")
+	out := setupTranscript(t, m, "y\nc\ny\nq\n")
 	if !strings.Contains(out, "Restart now") || !strings.Contains(out, "Install cloudflared") || len(d.endpoints()) != 1 {
 		t.Fatal("missing executable must not stop a running bridge", out)
+	}
+}
+
+func TestKittyPromptNavigation(t *testing.T) {
+	p := &setupPrompt{ui: &uiModel{}, menu: kittyMenu, width: 80, kitty: setupPlan{
+		path: "/home/user/.config/kitty/kitty.conf", exists: true,
+		additions: "allow_remote_control socket-only\nlisten_on unix:/tmp/kitty\n",
+	}}
+	view := p.View()
+	if view.AltScreen || !strings.Contains(view.Content, "[1/4] Kitty remote control") ||
+		!strings.Contains(view.Content, "private backup") || !strings.Contains(view.Content, p.kitty.additions) {
+		t.Fatal("missing inline review", view.Content)
+	}
+	for _, step := range []struct {
+		code rune
+		want string
+	}{
+		{tea.KeyDown, "› Q  Quit"}, {tea.KeyUp, "› Y  Allow"}, {tea.KeyUp, "› Q  Quit"},
+		{'s', "› Q  Quit"}, {'r', "› Q  Quit"}, {'l', "› Q  退出"}, {'y', "› Y  允许"}, {'l', "› Y  Allow"},
+	} {
+		_, cmd := p.Update(tea.KeyPressMsg{Code: step.code})
+		if cmd != nil || p.answer != "" || !strings.Contains(p.View().Content, step.want) {
+			t.Fatal("selection should wait for Enter", p.View().Content)
+		}
+	}
+	if _, cmd := p.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd == nil || p.answer != "y" {
+		t.Fatal("Enter should confirm Allow")
+	}
+}
+
+func TestKittyPromptManualReview(t *testing.T) {
+	for _, plan := range []setupPlan{{conflict: "listen_on"}, {err: errors.New("unreadable file")}} {
+		p := &setupPrompt{ui: &uiModel{}, menu: kittyMenu, kitty: plan, width: 40}
+		p.Update(tea.KeyPressMsg{Code: 'y'})
+		view := p.View().Content
+		_, options := p.options()
+		if lg.Width(view) > p.width || len(options) != 1 || !strings.Contains(view, "› Q  Quit") {
+			t.Fatal("manual review should only offer Quit", view)
+		}
+		if _, cmd := p.Update(tea.KeyPressMsg{Code: tea.KeyEnter}); cmd == nil || p.answer != "q" {
+			t.Fatal("expected Quit")
+		}
+	}
+}
+
+func TestSetupConfirmKittyOverride(t *testing.T) {
+	m := testModel(t)
+	path := filepath.Join(t.TempDir(), "kitty.conf")
+	t.Setenv("KITTY_CONF", path)
+	const original = "include private.conf\nallow_remote_control no\nlisten_on unix:/tmp/private"
+	const changes = "allow_remote_control socket-only\nlisten_on unix:/tmp/kitty\n"
+	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{"y\n", "y\nq\n", "y\n\ny\n"} {
+		out := setupTranscript(t, m, input)
+		if !strings.Contains(out, "Override existing Kitty settings?") || !strings.Contains(out, "› Q  Quit") ||
+			!strings.Contains(out, changes) || strings.Contains(out, "private") || strings.Contains(out, "[2/4]") {
+			t.Fatal("expected a separate confirmation with Quit selected", out)
+		}
+		if b, err := os.ReadFile(path); err != nil || string(b) != original {
+			t.Fatal("changed config before confirmation", err)
+		}
+		if files, err := filepath.Glob(path + ".bak.*"); err != nil || len(files) != 0 {
+			t.Fatal("created backup before confirmation", files, err)
+		}
+	}
+	out := setupTranscript(t, m, "y\ny\nq\n")
+	if !strings.Contains(out, "[2/4]") || strings.Contains(out, "private") {
+		t.Fatal("expected to proceed after confirmation", out)
+	}
+	files, err := filepath.Glob(path + ".bak.*")
+	if err != nil || len(files) != 1 {
+		t.Fatal("expected one backup", files, err)
+	}
+	if b, err := os.ReadFile(files[0]); err != nil || string(b) != original {
+		t.Fatal("backup does not match original", err)
+	}
+	if b, err := os.ReadFile(path); err != nil || string(b) != original+"\n# Added by kitty-mobile\n"+changes {
+		t.Fatal("expected only the reviewed lines to be appended", err)
+	}
+	if out := setupTranscript(t, m, "q\n"); !strings.Contains(out, "Kitty settings ready") || strings.Contains(out, "Y  Allow") {
+		t.Fatal("confirmed settings should be recognized on the next run", out)
+	}
+}
+
+func TestKittyOverrideRespectsSocketGlob(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kitty.conf")
+	t.Setenv("KITTY_CONF", path)
+	if err := os.WriteFile(path, []byte("allow_remote_control no\nlisten_on unix:/tmp/custom\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if plan := inspectSetup("/tmp/custom-*"); plan.overrides != "allow_remote_control socket-only\n" {
+		t.Fatal("must preserve a compatible custom socket")
+	}
+	if plan := inspectSetup("/tmp/other-*"); plan.conflict != "listen_on" || plan.overrides != "" || plan.additions != "" {
+		t.Fatal("must not propose a socket that the bridge cannot find")
 	}
 }
 
@@ -575,7 +672,7 @@ func TestSetupMultipleConnections(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte("tunnel: test\ningress:\n  - hostname: kitty.example.test\n    service: http://127.0.0.1:8787\n  - service: http_status:404\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	out := setupTranscript(t, m, "s\n3\ny\n2\ny\n1\ny\nc\nn\n")
+	out := setupTranscript(t, m, "y\n3\ny\n2\ny\n1\ny\nc\nn\n")
 	for _, hint := range []string{"Tailscale account", "Install on phone and computer", "Cloudflare account", "Domain managed by Cloudflare", "No account or domain", "Trusted networks only", "LAN will use port 8788", "All public routes start"} {
 		if !strings.Contains(out, hint) {
 			t.Fatalf("missing setup guidance %q", hint)
@@ -598,7 +695,7 @@ func TestSetupMultipleConnections(t *testing.T) {
 	if first[3].Port != "8788" || first[1].Port != "8787" || first[0].Port != "8787" {
 		t.Fatal("named and Wi-Fi listener conflict")
 	}
-	setupTranscript(t, m, "s\n2\nb\n1\np\n9443\ny\n3\nd\nc\nn\n")
+	setupTranscript(t, m, "2\nb\n1\np\n9443\ny\n3\nd\nc\nn\n")
 	next := settings()
 	if next[0].Port != "9443" || next[1] != first[1] || !next[2].Disabled || next[3] != first[3] {
 		t.Fatal("editing one provider changed unrelated connections", next)
@@ -610,7 +707,7 @@ func TestSetupDisableLastConnection(t *testing.T) {
 	if err := saveConnections(m.base.Token, []setupChoice{{Mode: quickTunnel, Port: "8787"}}); err != nil {
 		t.Fatal(err)
 	}
-	out := setupTranscript(t, m, "s\n3\nd\n4\nd\nc\ny\n")
+	out := setupTranscript(t, m, "y\n3\nd\n4\nd\nc\ny\n")
 	if !strings.Contains(out, "Save and stop") || strings.Contains(out, "[4/4]") {
 		t.Fatal("disabling all connections must not open a listener", out)
 	}
@@ -622,7 +719,7 @@ func TestSetupDisableLastConnection(t *testing.T) {
 
 func TestSetupDefaultLAN(t *testing.T) {
 	m := testModel(t)
-	out := setupTranscript(t, m, "s\nc\nn\n")
+	out := setupTranscript(t, m, "y\nc\nn\n")
 	choices, err := savedConnections(m.base.Token)
 	if err != nil || len(choices) != 1 || choices[0] != (setupChoice{Mode: lan, Port: "8787"}) || len(routesForToken(m.base.Token)) != 0 {
 		t.Fatalf("Continue without any edits should save only LAN: %v %v", choices, err)
@@ -630,8 +727,8 @@ func TestSetupDefaultLAN(t *testing.T) {
 	if !strings.Contains(out, "4  LAN · Same Wi-Fi") || !strings.Contains(out, "[on]") || strings.Contains(out, "Continue [on]") || !strings.Contains(out, "On by default") || !strings.Contains(out, "HTTP on all interfaces · Port 8787") {
 		t.Fatal("expected editable LAN row enabled by default with port review", out)
 	}
-	setupTranscript(t, m, "s\n4\nd\nc\nn\n")
-	out = setupTranscript(t, m, "s\nc\nn\n")
+	setupTranscript(t, m, "4\nd\nc\nn\n")
+	out = setupTranscript(t, m, "c\nn\n")
 	choices, err = savedConnections(m.base.Token)
 	if err != nil || len(choices) != 1 || !choices[0].Disabled || strings.Contains(out, "On by default") || !strings.Contains(out, "4  LAN · Same Wi-Fi") {
 		t.Fatal("explicitly disabled LAN must stay disabled", out)

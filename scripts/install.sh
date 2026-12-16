@@ -240,18 +240,16 @@ download_release() {
   chmod 0755 "$RELEASE_BIN"
 }
 
-check_path() {
+print_install_summary() {
+  printf '\n'
+  log "kitty-bridge is installed in ${INSTALL_DIR}"
   case ":${PATH:-}:" in
-    *":${INSTALL_DIR}:"*)
-      return 0
-      ;;
-    *)
-      printf '\n'
-      warn "${INSTALL_DIR} is not in your PATH."
-      printf 'Add it to your shell profile (~/.bashrc, ~/.zshrc, or ~/.profile):\n'
-      printf '  export PATH="%s:$PATH"\n' "$INSTALL_DIR"
-      ;;
+    *":${INSTALL_DIR}:"*) return 0 ;;
   esac
+  printf 'This folder is missing from PATH. To run kitty-bridge by name, run the line below.\n'
+  printf 'For future terminals, also add it to ~/.zshrc (zsh) or ~/.bashrc (bash).\n'
+  # Keep custom directory names literal when the command is pasted into a shell.
+  printf '  export PATH="%s:$PATH"\n' "$(printf '%s' "$INSTALL_DIR" | sed 's/["`$\\]/\\&/g')"
 }
 
 check_and_configure_kitty() {
@@ -499,13 +497,12 @@ install_cloudflared() {
 
 pairing_steps() {
   if [ "$START_MODE" = setup ]; then
-    export PATH="${INSTALL_DIR}:$PATH"
     log "Review Kitty settings and pair your phone in a private terminal."
     printf '  "%s" setup\n' "$TARGET_BIN"
     if [ -t 1 ] && [ -t 2 ] && [ "${TERM:-}" != dumb ] && ( : </dev/tty ) 2>/dev/null; then
       # curl | sh consumes stdin. Read setup answers from the controlling terminal.
-      cleanup
-      exec "$TARGET_BIN" setup </dev/tty
+      # Only setup needs the extended PATH. Return here to report the user's PATH.
+      PATH="${INSTALL_DIR}:$PATH" "$TARGET_BIN" setup </dev/tty
     else
       log "Output is redirected or no terminal is available. Run the command above to start pairing."
     fi
@@ -519,7 +516,6 @@ pairing_steps() {
     fi
     log "Keep Tailscale connected on both devices. Approve HTTPS if prompted. The Serve address is private to your tailnet."
   elif [ "$WITH_CLOUDFLARED" -eq 1 ] && [ "$START_MODE" != lan ]; then
-    export PATH="${INSTALL_DIR}:$PATH"
     set -- "$@" -tunnel
     if [ -f "$HOME/.cloudflared/config.yml" ] || [ -f "$HOME/.cloudflared/config.yaml" ]; then
       warn "Found an existing Cloudflare config. Review it before starting a tunnel."
@@ -548,8 +544,13 @@ pairing_steps() {
   printf '  "%s" %s\n' "$TARGET_BIN" "$*"
   log "In Kitty Mobile, open Settings > Add Server > Scan kitty-bridge Pairing QR, then tap Test & Add. Keep the QR private."
   if [ -n "$START_MODE" ] && [ "$KITTY_READY" -eq 1 ] && [ -t 1 ] && [ -t 2 ]; then
+    # Foreground modes replace the installer and never return to the exit trap.
+    print_install_summary
     log "Starting now. Leave this terminal open. Press Ctrl+C to stop."
     cleanup
+    if [ "$START_MODE" = tunnel ]; then
+      export PATH="${INSTALL_DIR}:$PATH"
+    fi
     exec "$TARGET_BIN" "$@"
   fi
 }
@@ -568,17 +569,18 @@ main() {
   fi
 
   mkdir -p "$INSTALL_DIR"
+  INSTALL_DIR="$(CDPATH= cd -- "$INSTALL_DIR" && pwd)"
   TARGET_BIN="${INSTALL_DIR}/kitty-bridge"
   cp "$RELEASE_BIN" "${TARGET_BIN}.tmp"
   chmod 0755 "${TARGET_BIN}.tmp"
   mv "${TARGET_BIN}.tmp" "$TARGET_BIN"
   log "Installed kitty-bridge to ${TARGET_BIN}"
+  trap 'cleanup; print_install_summary' EXIT
 
   if [ "$WITH_CLOUDFLARED" -eq 1 ]; then
     install_cloudflared
   fi
 
-  check_path
   if [ "$START_MODE" != setup ]; then
     check_and_configure_kitty
   fi

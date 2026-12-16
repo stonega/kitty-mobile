@@ -24,6 +24,7 @@ type setupPlan struct {
 	original        []byte
 	exists          bool
 	conflict        string
+	overrides       string // Proposed lines that require a second confirmation.
 	err             error
 }
 
@@ -97,27 +98,37 @@ func inspectSetup(glob string) setupPlan {
 			}
 		}
 	}
+	var conflicts []string
 	switch remote {
 	case "yes", "socket", "socket-only":
-	case "":
-		p.additions = "allow_remote_control socket-only\n"
 	default:
-		p.conflict = "allow_remote_control"
-	}
-	if listen == "" {
-		p.additions += "listen_on unix:/tmp/kitty\n"
-		listen = "unix:/tmp/kitty"
+		if remote != "" {
+			conflicts = append(conflicts, "allow_remote_control")
+		}
+		p.additions = "allow_remote_control socket-only\n"
 	}
 	// Kitty adds a process ID to Unix sockets configured in kitty.conf.
-	match, _ := filepath.Match(glob, strings.TrimPrefix(listen, "unix:")+"-12345")
-	if !strings.HasPrefix(listen, "unix:") || !match {
-		p.conflict = "listen_on"
+	matches := func(addr string) bool {
+		match, _ := filepath.Match(glob, strings.TrimPrefix(addr, "unix:")+"-12345")
+		return strings.HasPrefix(addr, "unix:") && match
+	}
+	if !matches(listen) {
+		const defaultSocket = "unix:/tmp/kitty"
+		if !matches(defaultSocket) {
+			p.conflict, p.additions = "listen_on", ""
+			return p
+		}
+		if listen != "" {
+			conflicts = append(conflicts, "listen_on")
+		}
+		p.additions += "listen_on " + defaultSocket + "\n"
 	}
 	if includes && p.additions != "" {
-		p.conflict = "include"
+		conflicts = append(conflicts, "include")
 	}
-	if p.conflict != "" {
-		p.additions = ""
+	if len(conflicts) > 0 {
+		p.conflict = strings.Join(conflicts, ", ")
+		p.overrides, p.additions = p.additions, ""
 	}
 	return p
 }
@@ -182,17 +193,25 @@ func (p setupPlan) apply() (string, error) {
 func setupReport(zh bool, glob string) string {
 	sockets, _ := kitty.DiscoverSockets(glob)
 	m := uiModel{zh: zh, sockets: len(sockets)}
-	body, _ := m.setupPanel(inspectSetup(glob))
+	body := m.setupPanel(inspectSetup(glob))
 	return body + "\n" + m.t("Dry run. Nothing changed.", "仅预览，未做任何更改。")
 }
 
-func (m *uiModel) setupPanel(p setupPlan) (string, string) {
+func (m *uiModel) setupPanel(p setupPlan) string {
+	return m.t("[1/4] Kitty settings", "[1/4] Kitty 设置") + "\n" + m.kittyDetails(p)
+}
+
+func (m *uiModel) kittyDetails(p setupPlan) string {
 	t := m.t
-	lines := []string{t("[1/4] Kitty settings", "[1/4] Kitty 设置"), fmt.Sprintf("  %q", p.path)}
-	help := t("R Recheck   S Skip   Q Quit", "R 重新检查   S 跳过   Q 退出")
+	lines := []string{fmt.Sprintf("  %q", p.path)}
 	switch {
 	case p.err != nil:
-		lines = append(lines, t("Could not update Kitty settings. Check the file and press R.", "无法更新 Kitty 设置，请检查文件后按 R 重试。"), m.clean(p.err.Error()))
+		lines = append(lines, t("Could not update Kitty settings. Check the file and try again.", "无法更新 Kitty 设置，请检查文件后重试。"), m.clean(p.err.Error()))
+	case p.overrides != "":
+		lines = append(lines,
+			t("Settings to review · ", "需要检查的设置 · ")+p.conflict,
+			t("These lines override earlier values in kitty.conf and included files.", "以下设置会覆盖 kitty.conf 和引用文件中之前的同名设置。"),
+			strings.TrimSpace(p.overrides))
 	case p.conflict != "":
 		lines = append(lines, t("Custom settings left unchanged. Review ", "已保留自定义配置，请检查 ")+p.conflict+".")
 		if p.conflict == "listen_on" {
@@ -204,15 +223,13 @@ func (m *uiModel) setupPanel(p setupPlan) (string, string) {
 			lines = append(lines, t("A private backup will be created before adding these lines.", "添加以下设置前会先创建私有备份。"))
 		}
 		lines = append(lines, strings.TrimSpace(p.additions))
-		help = t("Y Apply   S Skip   R Recheck   Q Quit", "Y 应用   S 跳过   R 重新检查   Q 退出")
 	default:
 		lines = append(lines, t("Kitty settings ready.", "Kitty 设置已就绪。"))
 		if m.sockets == 0 {
 			lines = append(lines, t("Open a new Kitty process for the sessions you want to share.", "请新开一个 Kitty 进程，用它运行要共享的会话。"))
 		}
-		help = ""
 	}
-	return strings.Join(lines, "\n"), help
+	return strings.Join(lines, "\n")
 }
 
 // The inline menus leave completed steps and the pairing code in scrollback.
@@ -237,22 +254,22 @@ func (w *setupWizard) reviewKitty() bool {
 	t := w.t
 	for {
 		plan := inspectSetup(w.base.SocketGlob)
-		body, help := w.setupPanel(plan)
-		fmt.Fprintln(w.out, body)
-		if help == "" {
+		if plan.err == nil && plan.conflict == "" && plan.additions == "" {
+			fmt.Fprintln(w.out, w.setupPanel(plan))
 			return true
 		}
-		switch w.ask(help + t("   L 中文", "   L English")) {
+		switch w.runPrompt(&setupPrompt{menu: kittyMenu, kitty: plan}) {
 		case "q":
 			return false
 		case "l":
 			w.zh = !w.zh
-		case "s":
-			fmt.Fprintln(w.out, t("Skipped. Kitty settings are unchanged.", "已跳过。Kitty 设置保持不变。"))
-			return true
 		case "y":
-			if plan.additions == "" || plan.conflict != "" || plan.err != nil {
-				continue
+			if plan.overrides != "" {
+				if w.runPrompt(&setupPrompt{menu: confirmKittyMenu, kitty: plan}) != "y" {
+					return false
+				}
+				// Apply only the previewed lines against the same snapshot.
+				plan.additions, plan.conflict = plan.overrides, ""
 			}
 			backup, err := plan.apply()
 			if backup != "" {
