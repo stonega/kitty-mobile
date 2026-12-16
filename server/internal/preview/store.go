@@ -67,13 +67,21 @@ func New(paths []string, current func(context.Context, Session, string) bool) *S
 			continue
 		}
 		if abs, err := filepath.Abs(p); err == nil && abs != "/" {
-			s.roots = append(s.roots, abs)
+			s.roots = append(s.roots, previewPath(abs, runtime.GOOS))
 		}
 	}
 	return s
 }
 
 func (s *Store) Enabled() bool { return s.roots == nil || len(s.roots) > 0 }
+
+// Resolve only the fixed macOS aliases, before checking scope or opening files.
+func previewPath(path, goos string) string {
+	if goos == "darwin" && (path == "/var" || path == "/tmp" || strings.HasPrefix(path, "/var/") || strings.HasPrefix(path, "/tmp/")) {
+		return "/private" + path
+	}
+	return path
+}
 
 func (s *Store) allows(path string) bool {
 	if restricted(path) {
@@ -89,7 +97,8 @@ func (s *Store) allows(path string) bool {
 	}
 	// Keep system trees outside the default preview scope.
 	lower := strings.ToLower(path)
-	for _, dir := range []string{"/etc", "/private/etc", "/dev", "/proc", "/sys", "/run", "/boot", "/usr", "/bin", "/sbin", "/root", "/system", "/library", "/var/lib", "/var/log", "/var/run", "/private/var/db"} {
+	for _, dir := range []string{"/etc", "/private/etc", "/dev", "/proc", "/sys", "/run", "/boot", "/usr", "/bin", "/sbin", "/root", "/system", "/library",
+		"/var/lib", "/var/log", "/var/run", "/private/var/db", "/private/var/lib", "/private/var/log", "/private/var/run"} {
 		if lower == dir || strings.HasPrefix(lower, dir+"/") {
 			return false
 		}
@@ -115,10 +124,6 @@ func restricted(path string) bool {
 // Walk from an open directory descriptor. Never follow a link (even one into a
 // private directory within the same project), including during concurrent renames.
 func openFile(path string) (*os.File, os.FileInfo, error) {
-	// macOS exposes these fixed aliases for the private system volume.
-	if runtime.GOOS == "darwin" && (strings.HasPrefix(path, "/var/") || strings.HasPrefix(path, "/tmp/")) {
-		path = "/private" + path
-	}
 	flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
 	fd, err := unix.Open("/", flags|unix.O_DIRECTORY, 0)
 	if err != nil {
@@ -186,7 +191,7 @@ func (s *Store) Open(session Session, cwd, path, parent string) (Info, error) {
 		}
 		path = filepath.Join(cwd, path)
 	}
-	path = filepath.Clean(path)
+	path = previewPath(filepath.Clean(path), runtime.GOOS)
 	if !filepath.IsAbs(path) || !s.allows(path) {
 		return Info{}, denied
 	}

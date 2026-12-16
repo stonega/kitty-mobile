@@ -66,6 +66,27 @@ func TestPreviewScopeAndLifetime(t *testing.T) {
 	}
 }
 
+func TestDarwinPreviewPaths(t *testing.T) {
+	s := New(nil, nil)
+	for _, dir := range []string{"db", "log", "lib", "run"} {
+		for _, prefix := range []string{"/var/", "/private/var/"} {
+			path := prefix + dir + "/example.txt"
+			if s.allows(previewPath(path, "darwin")) {
+				t.Errorf("allowed %q", path)
+			}
+		}
+	}
+	for _, root := range []string{"/tmp", "/var", "/var/folders/project"} {
+		scoped := New([]string{previewPath(root, "darwin")}, nil)
+		if !scoped.allows("/private"+root+"/file") || scoped.allows("/private"+root+"2/file") {
+			t.Errorf("incorrect scope for %q", root)
+		}
+		if previewPath(root, "linux") != root {
+			t.Errorf("unexpected alias for %q", root)
+		}
+	}
+}
+
 func TestDefaultPreviews(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
