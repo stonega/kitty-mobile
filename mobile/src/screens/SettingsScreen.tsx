@@ -48,7 +48,7 @@ import { privacyPolicy } from '../lib/preview/generated/privacyPolicy';
 import { hasPhotoAccess } from '../lib/captureImages';
 import { dictation } from '../lib/speechModels';
 import { ConnectionRows, ServerCard } from '../components/ServerCard';
-import { KittyLoader } from '../components/KittyLoader';
+import { ButtonLoader } from '../components/ButtonLoader';
 import { SegmentedMeter } from '../components/SegmentedMeter';
 import {
   loadCaptureSince,
@@ -899,7 +899,7 @@ export function SettingsScreen({
                 accessibilityLabel="Refresh server diagnostics"
               >
                 {metricsLoading ? (
-                  <KittyLoader size="xs" />
+                  <ButtonLoader />
                 ) : (
                   <Ionicons name="refresh" size={16} color={palette.accent} />
                 )}
@@ -1298,7 +1298,7 @@ export function SettingsScreen({
               ]}
             >
               {testing ? (
-                <KittyLoader size="xs" color={palette.accentText} />
+                <ButtonLoader color={palette.accentText} />
               ) : (
                 <Text style={[styles.saveBtnText, { color: palette.accentText }]}>
                   {t(statusMsg?.synced ? 'common.close' : statusMsg?.retryTailnet ? 'settings.retrySave' : editingId ? 'settings.testUpdate' : 'settings.testAdd')}

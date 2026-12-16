@@ -35,6 +35,7 @@ import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
 import { notifyAgentCompleted } from '../lib/notifications';
+import { ButtonLoader } from '../components/ButtonLoader';
 import { KittyLoader } from '../components/KittyLoader';
 import { DialogActions } from '../components/DialogActions';
 import { ConfirmDialog } from '../components/ConfirmDialog';
@@ -1222,7 +1223,7 @@ export function SessionsScreen({
 
           <View style={styles.cardActions}>
             {isBusy ? (
-              <KittyLoader size="xs" />
+              <ButtonLoader />
             ) : (
               <>
                 <TouchableOpacity
@@ -1609,7 +1610,7 @@ export function SessionsScreen({
               ]}
             >
               {refreshing && pullState === 'idle' ? (
-                <KittyLoader size="xs" />
+                <ButtonLoader />
               ) : (
                 <Ionicons name="refresh" size={19} color={palette.text} />
               )}
@@ -2230,7 +2231,7 @@ export function SessionsScreen({
                                 </View>
                                 <View style={styles.kittyTabGroupActions}>
                                   {isTabBusy ? (
-                                    <KittyLoader size="xs" />
+                                    <ButtonLoader />
                                   ) : (
                                     <>
                                       <TouchableOpacity
@@ -2557,7 +2558,7 @@ export function SessionsScreen({
               accessibilityLabel="Broadcast to selected sessions"
             >
               {broadcasting ? (
-                <KittyLoader size="xs" color={palette.accentText} />
+                <ButtonLoader color={palette.accentText} />
               ) : (
                 <>
                   <Ionicons name="send" size={14} color={palette.accentText} />

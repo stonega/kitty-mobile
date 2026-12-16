@@ -16,7 +16,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
-import { KittyLoader } from './KittyLoader';
+import { ButtonLoader } from './ButtonLoader';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { useI18n } from '../lib/i18n';
 import { promptDrafts, type DeliverPrompt, type PromptDraft } from '../lib/promptDrafts';
@@ -364,7 +364,7 @@ export function PromptInputBar({
               </View>
               {sending && (
                 <View style={styles.previewSendingOverlay}>
-                  <KittyLoader size="sm" color="#ffffff" />
+                  <ButtonLoader color="#ffffff" />
                 </View>
               )}
             </TouchableOpacity>
@@ -654,7 +654,7 @@ export function PromptInputBar({
             ]}
           >
             {sending
-              ? <KittyLoader size="xs" color={palette.accentText} />
+              ? <ButtonLoader color={palette.accentText} />
               : <Ionicons name="arrow-up" size={20} color={palette.accentText} />}
           </TouchableOpacity>
         </View>

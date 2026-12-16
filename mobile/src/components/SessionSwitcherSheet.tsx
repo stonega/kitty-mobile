@@ -10,6 +10,7 @@ import { AppSheet } from './AppSheet';
 import { useAppTheme, type AppPalette } from '../lib/appTheme';
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
+import { ButtonLoader } from './ButtonLoader';
 import { KittyLoader } from './KittyLoader';
 import { fetchSessions, formatCwd, getPrimaryProcessName } from '../lib/api';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
@@ -94,7 +95,7 @@ export function SessionSwitcherSheet({
           accessibilityLabel="Refresh sessions"
         >
           {loading && windows.length > 0 ? (
-            <KittyLoader size="xs" />
+            <ButtonLoader />
           ) : (
             <Ionicons name="refresh" size={17} color={palette.textMuted} />
           )}

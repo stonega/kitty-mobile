@@ -2,7 +2,7 @@ import React from 'react';
 import { StyleSheet, View } from 'react-native';
 import { useAppTheme } from '../lib/appTheme';
 import { useI18n } from '../lib/i18n';
-import { KittyLoader } from './KittyLoader';
+import { ButtonLoader } from './ButtonLoader';
 import { TactileKey } from './TactileKey';
 
 const touchPadding = 4;
@@ -55,7 +55,7 @@ export function DialogActions({
         style={styles.button}
         textStyle={[styles.label, { color }]}
       >
-        {busy && <KittyLoader size="xs" color={color} />}
+        {busy && <ButtonLoader color={color} />}
       </TactileKey>
     </View>
   );

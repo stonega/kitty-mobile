@@ -12,7 +12,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { readerLines, type LinkRequest } from '../lib/fileLinks';
-import { KittyLoader } from './KittyLoader';
+import { ButtonLoader } from './ButtonLoader';
 
 interface PlainTextReaderProps {
   onLinks: (request: LinkRequest) => void;
@@ -213,7 +213,7 @@ export function PlainTextReader({
               }
             >
               {loadingFull ? (
-                <KittyLoader size="xs" />
+                <ButtonLoader />
               ) : (
                 <Ionicons
                   name="albums-outline"
