@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-16
+
+### Changed
+
+- The installer shows the installation folder after setup. If your shell cannot find `kitty-bridge` there, it prints a command you can add to your shell profile.
+- Use the arrow keys and Enter to review Kitty remote control settings. If settings conflict, setup asks for a second confirmation before backing up `kitty.conf` and appending the proposed lines.
+- After updating `kitty.conf`, interactive setup tries to open a new Kitty process for shared sessions. Continue setup in the original window. Existing sessions stay open.
+- The mobile app has a new pixel cat icon and splash screen. Busy buttons show three pulsing lights.
+
+### Fixed
+
+- Tapping the terminal input area brings up the mobile keyboard.
+- On iOS, the pairing QR scanner opens from the server editor.
+
 ## [0.16.0] - 2026-12-15
 
 ### Added

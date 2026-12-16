@@ -22,7 +22,7 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "0.16.0"
+var version = "0.17.0"
 
 type pairingPayload struct {
 	Version         int      `json:"v,omitempty"`
