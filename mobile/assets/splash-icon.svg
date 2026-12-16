@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <!-- magick -background none splash-icon.svg -strip PNG32:splash-icon.png -->
+  <!-- Each line matches one row of kittyHead in server/cmd/kitty-bridge/qr_image.go. -->
+  <path transform="translate(11.5 34) scale(5)" shape-rendering="crispEdges"
+        fill="none" stroke="#38bdf8" stroke-width="1"
+        d="M4 0h1 M16 0h1
+           M3 1h3 M15 1h3
+           M3 2h1 M5 2h2 M14 2h2 M17 2h1
+           M3 3h1 M6 3h9 M17 3h1
+           M3 4h2 M7 4h7 M16 4h2
+           M3 5h15
+           M3 6h15
+           M0 7h2 M3 7h3 M8 7h5 M15 7h3 M19 7h2
+           M3 8h3 M8 8h5 M15 8h3
+           M0 9h2 M3 9h7 M11 9h7 M19 9h2
+           M3 10h6 M10 10h1 M12 10h6
+           M4 11h13
+           M6 12h9"/>
+</svg>
