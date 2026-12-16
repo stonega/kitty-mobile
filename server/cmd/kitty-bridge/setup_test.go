@@ -86,6 +86,51 @@ func TestSetupNewAndExistingConfig(t *testing.T) {
 	}
 }
 
+func TestSetupLaunchesKittyOnlyAfterWrite(t *testing.T) {
+	m := testModel(t)
+	t.Setenv("SSH_CONNECTION", "")
+	t.Setenv("SSH_TTY", "")
+	t.Setenv("DISPLAY", ":1")
+	path := filepath.Join(os.Getenv("HOME"), "custom config", "kitty.conf")
+	t.Setenv("KITTY_CONF", path)
+	for _, name := range []string{"open", "kitty"} {
+		writeSetupTool(t, name, `[ -s "$KITTY_CONF" ] || exit 1
+printf '%s\n' "$@" >> "$HOME/launch"`)
+	}
+	setupReport(false, setupGlob)
+	setupTranscript(t, m, "q\n")
+	out := setupTranscript(t, m, "y\nq\n")
+	if !strings.Contains(out, "Opening a new Kitty window") || !strings.Contains(out, "[2/4]") {
+		t.Fatal("setup should continue in the current terminal", out)
+	}
+	setupTranscript(t, m, "q\n")
+	args, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "launch"))
+	if err != nil || strings.Count(string(args), "--config\n"+path+"\n") != 1 {
+		t.Fatalf("expected one launch with the updated config, got %q, %v", args, err)
+	}
+}
+
+func TestLaunchKitty(t *testing.T) {
+	testModel(t)
+	t.Setenv("SSH_CONNECTION", "")
+	t.Setenv("SSH_TTY", "")
+	t.Setenv("DISPLAY", "")
+	t.Setenv("WAYLAND_DISPLAY", "")
+	writeSetupTool(t, "open", `[ "$#" = 7 ] && [ "$*" = "-g -n -a kitty --args --config /test config" ]`)
+	writeSetupTool(t, "kitty", `[ "$#" = 3 ] && [ "$*" = "--detach --config /test config" ]`)
+	if !launchKitty("darwin", "/test config") || launchKitty("linux", "/test config") {
+		t.Fatal("expected a background macOS launch and no headless Linux launch")
+	}
+	t.Setenv("WAYLAND_DISPLAY", "wayland-0")
+	if !launchKitty("linux", "/test config") {
+		t.Fatal("expected detached Kitty on Linux")
+	}
+	t.Setenv("SSH_CONNECTION", "remote")
+	if launchKitty("linux", "/test config") || launchKitty("darwin", "/test config") {
+		t.Fatal("should not open windows over SSH")
+	}
+}
+
 func TestSetupRemoteChoices(t *testing.T) {
 	m := testModel(t)
 	out := setupTranscript(t, m, "y\n2\np\n9876\ny\nb\n1\ny\nb\n3\ny\nq\n")

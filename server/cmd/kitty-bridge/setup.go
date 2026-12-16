@@ -3,14 +3,18 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
@@ -250,6 +254,26 @@ func (w *setupWizard) ask(prompt string) string {
 	return strings.ToLower(strings.TrimSpace(w.input.Text()))
 }
 
+// Kitty creates its remote-control socket at startup. Launch a separate
+// process with the file we updated and leave the wizard's terminal alone.
+func launchKitty(goos, configPath string) bool {
+	if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	switch goos {
+	case "darwin":
+		return exec.CommandContext(ctx, "open", "-g", "-n", "-a", "kitty", "--args", "--config", configPath).Run() == nil
+	case "linux":
+		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
+			return false
+		}
+		return exec.CommandContext(ctx, "kitty", "--detach", "--config", configPath).Run() == nil
+	}
+	return false
+}
+
 func (w *setupWizard) reviewKitty() bool {
 	t := w.t
 	for {
@@ -279,7 +303,11 @@ func (w *setupWizard) reviewKitty() bool {
 				fmt.Fprintln(w.out, w.clean(err.Error()))
 				continue
 			}
-			fmt.Fprintln(w.out, t("Kitty settings ready. Open a new Kitty process for the sessions you want to share.", "Kitty 设置已就绪。请新开一个 Kitty 进程，用它运行要共享的会话。"))
+			if launchKitty(runtime.GOOS, plan.path) {
+				fmt.Fprintln(w.out, t("Kitty settings ready. Opening a new Kitty window for shared sessions. Continue setup here.", "Kitty 设置已就绪。正在打开新的 Kitty 窗口供手机访问，请在当前窗口继续设置。"))
+			} else {
+				fmt.Fprintln(w.out, t("Kitty settings ready. Open a new Kitty process for the sessions you want to share.", "Kitty 设置已就绪。请新开一个 Kitty 进程，用它运行要共享的会话。"))
+			}
 			return true
 		}
 	}

@@ -64,7 +64,7 @@ Options:
   --version TAG        Release tag to install, e.g. v0.16.0 (default: latest or $KITTY_MOBILE_VERSION)
   --repo OWNER/REPO    GitHub repository (default: stonega/kitty-mobile or $KITTY_MOBILE_REPO)
   --with-cloudflared   Download and install cloudflared into INSTALL_DIR for built-in tunnel support
-  --configure-kitty    Safely append allow_remote_control and listen_on to kitty.conf (with backup)
+  --configure-kitty    Back up kitty.conf, add missing settings and open a new local Kitty window
   --service            Install and enable user background service (systemd on Linux, launchd on macOS)
   --no-verify          Skip SHA256 checksum verification for downloaded release files
   -h, --help           Show this help message
@@ -252,6 +252,23 @@ print_install_summary() {
   printf '  export PATH="%s:$PATH"\n' "$(printf '%s' "$INSTALL_DIR" | sed 's/["`$\\]/\\&/g')"
 }
 
+launch_kitty() {
+  [ -t 1 ] && [ -t 2 ] && [ "${TERM:-}" != dumb ] || return 1
+  [ -z "${SSH_CONNECTION:-}${SSH_TTY:-}" ] || return 1
+  case "$KITTY_CONF" in
+    /*) config_path="$KITTY_CONF" ;;
+    *)  config_path="$PWD/$KITTY_CONF" ;;
+  esac
+  # A config reload cannot create Kitty's remote-control socket.
+  case "$OS" in
+    darwin) open -g -n -a kitty --args --config "$config_path" </dev/null >/dev/null 2>&1 ;;
+    linux)
+      [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 1
+      kitty --detach --config "$config_path" </dev/null >/dev/null 2>&1
+      ;;
+  esac
+}
+
 check_and_configure_kitty() {
   REMOTE=""
   LISTEN=""
@@ -299,7 +316,12 @@ check_and_configure_kitty() {
         printf 'listen_on unix:/tmp/kitty\n'
       fi
     } >> "$KITTY_CONF"
-    log "Updated ${KITTY_CONF}. Open a new Kitty process for the sessions you want to share. Existing processes keep their old settings."
+    log "Updated ${KITTY_CONF}."
+    if launch_kitty; then
+      log "Opening a new Kitty window for shared sessions. Continue here."
+    else
+      log "Open a new Kitty process for the sessions you want to share. Existing processes keep their old settings."
+    fi
   else
     printf '\n'
     log "Kitty remote control configuration needed in ${KITTY_CONF}:"
@@ -309,8 +331,7 @@ check_and_configure_kitty() {
     if [ -z "$LISTEN" ]; then
       printf '  listen_on unix:/tmp/kitty\n'
     fi
-    printf 'Re-run with --configure-kitty to append these lines automatically (with a backup),\n'
-    printf 'then restart Kitty.\n'
+    printf 'Re-run with --configure-kitty to back up the file, add these lines and open a new Kitty window.\n'
   fi
 }
 

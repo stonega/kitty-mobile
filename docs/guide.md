@@ -24,7 +24,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 
 The [installer](../scripts/install.sh) installs `kitty-bridge` and `cloudflared`, then runs `kitty-bridge setup` in your current terminal. Use **↑/↓** or a shortcut to select an option and press **Enter** to confirm. Each step stays in the terminal history.
 
-1. Review the proposed changes to `kitty.conf`. Choose **Y · Allow** to proceed or **Q · Quit** to exit without changes. If settings may conflict, a second prompt defaults to **Quit**. Choose **Y · Confirm** to override the listed settings. Setup backs up an existing file before appending the changes. After a change, open a new Kitty process for the sessions you want to share.
+1. Review the proposed changes to `kitty.conf`. Choose **Y · Allow** to proceed or **Q · Quit** to exit without changes. If settings may conflict, a second prompt defaults to **Quit**. Choose **Y · Confirm** to override the listed settings. Setup backs up an existing file before appending the changes, then tries to open a new Kitty window. Continue setup in the original window.
 2. In **Configure connections**, use **↑↓** to move, **Space** to toggle a connection and **Enter** to edit its settings. The fourth row is **LAN · Same Wi-Fi**, enabled by default for trusted networks. You can change its port or disable it. For LAN only, leave all remote connections off and choose **C · Continue**. Setup guides you through missing provider settings. Review shows which connections are running and which are pending. If a bridge is running, you can scan its current QR here.
 3. Start all enabled connections together or save the settings for later. If the bridge is running, **Restart now** applies the changes. **Keep running** shows the current QR without saving changes.
 4. Scan the [pairing QR](#pair-your-phone) when it appears. Setup prints scanning instructions and returns to the shell. The pixel cat blinks in Kitty. Other terminals show a text QR. Keep the QR and terminal history private.
@@ -80,7 +80,7 @@ Scan the **Expo QR** with Expo Go on Android or Camera on iOS to load the app. L
 
 ### Pair your phone
 
-1. **Open a new Kitty process** if the installer changed your configuration. A new tab in an old process keeps the old settings. You can leave existing work running.
+1. **Use the new Kitty window** for sessions you want to share. If setup changed your configuration and no window appeared, start a separate Kitty process with `open -na kitty` on macOS or `kitty --detach` on Linux. Existing sessions can keep running. New tabs in an old process still use its original socket settings.
 2. **Open Kitty Mobile** on your phone. You can install the [Android APK](https://github.com/stonega/kitty-mobile/releases/latest), use [Expo Go](#run-the-app-with-expo-go) or [build the app](reference.md#mobile-builds).
 3. **Scan the bridge QR code** in Kitty Mobile under **Settings → Add Server → Scan kitty-bridge Pairing QR**. Allow camera access, then tap **Test & Add**.
 4. **Open a session** on the phone. Run `pwd` in an idle desktop shell and check that the same output appears on your phone.

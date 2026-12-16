@@ -9,6 +9,8 @@ export HOME="$work/home" INSTALL_DIR="$work/bin dir" PATH="$work/tools:$PATH"
 export KITTY_CONF="$HOME/.config/kitty/kitty.conf" KITTY_MOBILE_VERSION=latest
 export KITTY_MOBILE_REPO=example/kitty-mobile KITTY_MOBILE_WITH_CLOUDFLARED=0
 unset KITTY_BRIDGE_TUNNEL KITTY_BRIDGE_TUNNEL_NAME KITTY_BRIDGE_PUBLIC_URL KITTY_BRIDGE_TAILSCALE
+unset SSH_CONNECTION SSH_TTY
+export DISPLAY=:1
 mkdir -p "$work/tools" "$INSTALL_DIR" "$(dirname "$KITTY_CONF")"
 printf '%s\n' '#!/bin/sh' 'if [ "$1" = -help ]; then echo "  -tailscale"; echo "  -setup"; exit; fi' \
   'if [ "$1" = setup ]; then [ -t 0 ] && [ "$(command -v cloudflared)" = "$INSTALL_DIR/cloudflared" ] || exit 1; fi' \
@@ -28,6 +30,10 @@ esac
 EOF
 printf '%s\n' '#!/bin/sh' 'touch "$HOME/attempted-build"' 'exit 1' > "$work/tools/go"
 chmod +x "$work/tools/go"
+for tool in kitty open; do
+  printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$HOME/windows"' > "$work/tools/$tool"
+  chmod +x "$work/tools/$tool"
+done
 touch "$INSTALL_DIR/cloudflared" "$work/tools/tailscale"
 chmod +x "$work/tools/curl" "$INSTALL_DIR/cloudflared" "$work/tools/tailscale"
 
@@ -93,6 +99,8 @@ cmp "$HOME/kitty-bridge" "$INSTALL_DIR/kitty-bridge"
 printf 'font_size 13\n' > "$KITTY_CONF"
 run_installer --lan
 expect 'Output is redirected'
+expect 'Open a new Kitty process'
+test ! -e "$HOME/windows"
 expect '" -addr 0.0.0.0:8787'
 no_launch
 grep -qx 'font_size 13' "$KITTY_CONF".bak.*
@@ -136,6 +144,8 @@ if [ "$(uname -s)" = Linux ] && command -v script >/dev/null; then
   }
   install_tty --lan
   expect 'launched -addr 0.0.0.0:8787'
+  expect 'Opening a new Kitty window'
+  test "$(cat "$HOME/windows")" = "--detach --config $KITTY_CONF"
   KITTY_BRIDGE_TUNNEL=1 install_tty --lan
   expect 'launched -addr 0.0.0.0:8787 -tunnel=false -tunnel-name= -public-url='
   install_tty --tunnel
@@ -147,6 +157,11 @@ if [ "$(uname -s)" = Linux ] && command -v script >/dev/null; then
   expect 'launched -addr 0.0.0.0:8787 -tailscale=false'
   install_tty --configure-kitty
   no_launch
+  test "$(wc -l < "$HOME/windows")" -eq 1
+  printf 'font_size 15\n' > "$KITTY_CONF"
+  SSH_CONNECTION=remote install_tty --configure-kitty
+  expect 'Open a new Kitty process'
+  test "$(wc -l < "$HOME/windows")" -eq 1
 else
   install_tty() { run_installer "$@"; }
 fi

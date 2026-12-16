@@ -185,10 +185,10 @@ func (p *setupPrompt) options() (string, []setupOption) {
 		if p.menu == confirmKittyMenu {
 			return t("Override existing Kitty settings?", "确认覆盖现有 Kitty 设置吗？"), []setupOption{
 				quit,
-				{"y", t("Confirm", "确认"), t("Back up kitty.conf and append these lines", "备份 kitty.conf 并追加以上设置"), warn},
+				{"y", t("Confirm", "确认"), t("Back up kitty.conf, apply changes and open Kitty", "备份 kitty.conf，应用更改并打开新窗口"), warn},
 			}
 		}
-		detail := t("Add the settings shown above", "添加上方列出的设置")
+		detail := t("Apply settings and open a new Kitty window", "应用设置并打开新的 Kitty 窗口")
 		if p.kitty.overrides != "" {
 			detail = t("Review changes before applying", "下一步确认是否应用更改")
 		}
