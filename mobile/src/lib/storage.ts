@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { secureCollections } from './secureCollections';
 import { normalizeServerConfig } from './serverProfiles';
 import type {
   AppLanguage,
@@ -22,11 +23,15 @@ const KEY_APP_THEME_PRESET = 'kitty_mobile_app_theme_preset';
 const KEY_APP_LANGUAGE = 'kitty_mobile_app_language';
 const KEY_CACHED_KITTY_COLORS = 'kitty_mobile_cached_kitty_colors';
 
+const collections = secureCollections(SecureStore);
+const collectionKeys = new Set([KEY_PROFILES, KEY_PINNED_WINDOWS]);
+
 async function setItem(key: string, value: string): Promise<void> {
   if (Platform.OS === 'web') {
     window.localStorage.setItem(key, value);
     return;
   }
+  if (collectionKeys.has(key)) return await collections.set(key, value);
   await SecureStore.setItemAsync(key, value);
 }
 
@@ -34,6 +39,7 @@ async function getItem(key: string): Promise<string | null> {
   if (Platform.OS === 'web') {
     return window.localStorage.getItem(key);
   }
+  if (collectionKeys.has(key)) return await collections.get(key);
   return SecureStore.getItemAsync(key);
 }
 
@@ -42,6 +48,7 @@ async function deleteItem(key: string): Promise<void> {
     window.localStorage.removeItem(key);
     return;
   }
+  if (collectionKeys.has(key)) return await collections.set(key, null);
   await SecureStore.deleteItemAsync(key);
 }
 

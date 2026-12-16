@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { secureCollections } from './secureCollections';
 
 export interface PromptTemplate {
   id: string;
@@ -84,6 +85,9 @@ export const MIN_TERMINAL_FONT_SIZE = 7;
 export const MAX_TERMINAL_FONT_SIZE = 18;
 export const TERMINAL_FONT_SIZE_PRESETS = [8, 10, 12, 14] as const;
 
+const collections = secureCollections(SecureStore);
+const collectionKeys = new Set([KEY_CUSTOM_TEMPLATES, KEY_COMMAND_HISTORY]);
+
 async function setItem(key: string, value: string): Promise<void> {
   try {
     if (Platform.OS === 'web') {
@@ -92,9 +96,10 @@ async function setItem(key: string, value: string): Promise<void> {
       }
       return;
     }
+    if (collectionKeys.has(key)) return await collections.set(key, value);
     await SecureStore.setItemAsync(key, value);
   } catch {
-    // ignore storage write failures
+    console.warn('Could not save preference', key);
   }
 }
 
@@ -106,6 +111,7 @@ async function getItem(key: string): Promise<string | null> {
       }
       return null;
     }
+    if (collectionKeys.has(key)) return await collections.get(key);
     return await SecureStore.getItemAsync(key);
   } catch {
     return null;
@@ -120,9 +126,10 @@ async function deleteItem(key: string): Promise<void> {
       }
       return;
     }
+    if (collectionKeys.has(key)) return await collections.set(key, null);
     await SecureStore.deleteItemAsync(key);
   } catch {
-    // ignore storage delete failures
+    console.warn('Could not remove preference', key);
   }
 }
 
