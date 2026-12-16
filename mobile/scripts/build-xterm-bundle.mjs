@@ -321,7 +321,8 @@ html, body {
 
         links?.begin();
         term.write(frame, function() {
-          links?.commit();
+          // Kitty appends the cursor visibility and position to live snapshots.
+          links?.commit(!scrollToBottom && ansi.includes('\\x1b[?25h'));
           if (scrollToBottom) {
             term.scrollToBottom();
             window.scrollTo(window.scrollX, document.body.scrollHeight);

@@ -55,12 +55,14 @@ function terminal(t) {
   };
   const window = {
     addEventListener() {},
+    scrollTo() {},
     ReactNativeWebView: { postMessage(data) {
       const message = JSON.parse(data);
-      if (message.type === 'links') messages.push(message);
+      if (message.type !== 'ready') messages.push(message);
     } },
   };
   const document = {
+    body: { scrollHeight: 120 },
     getElementById() {},
     createElement: () => ({ style: {}, replaceChildren(child) { this.items = child.items; } }),
     createDocumentFragment: () => ({ items: [], append(item) { this.items.push(item); } }),
@@ -83,8 +85,8 @@ function terminal(t) {
   }
   return {
     messages, pointer,
-    render: async ansi => {
-      window.__kittyRender({ type: 'render', ansi, cols: 40, rows: 10 });
+    render: async (ansi, scrollToBottom = false) => {
+      window.__kittyRender({ type: 'render', ansi, cols: 40, rows: 10, scrollToBottom });
       await frame;
       draw();
     },
@@ -94,6 +96,58 @@ function terminal(t) {
     tap(x, y) { pointer('pointerdown', x, y); pointer('pointerup', x, y); },
   };
 }
+
+test('only the live shell input line, including soft wraps, requests the keyboard', async t => {
+  const s = terminal(t);
+  const frame = 'old output\n$ ' + 'x'.repeat(44) + '\n\n\x1b[?25h\x1b[3;7H';
+  await s.render(frame);
+  s.tap(9, 6);
+  s.tap(9, 42);
+  assert.deepEqual(s.messages, []);
+  s.tap(9, 18);
+  s.tap(190, 30);
+  assert.deepEqual(s.messages.splice(0), [{ type: 'inputTap' }, { type: 'inputTap' }]);
+  await s.render(frame.replace('?25h', '?25l'));
+  s.tap(9, 30);
+  await s.render(frame, true);
+  s.tap(9, 30);
+  assert.deepEqual(s.messages, []);
+});
+
+test('the Codex input box includes its shaded padding and excludes the footer', async t => {
+  const s = terminal(t);
+  const box = ['', '› Ask Codex', ''].map(line => '\x1b[48;2;30;30;35m' + line.padEnd(40) + '\x1b[0m');
+  await s.render(['response', ...box, '  model · context left'].join('\n') + '\x1b[?25h\x1b[3;3H');
+  s.tap(30, 6);
+  s.tap(30, 54);
+  assert.deepEqual(s.messages, []);
+  s.tap(30, 18);
+  s.tap(30, 30);
+  s.tap(30, 42);
+  assert.deepEqual(s.messages.map(m => m.type), ['inputTap', 'inputTap', 'inputTap']);
+});
+
+test('links take priority and interrupted input taps never show the keyboard', async t => {
+  const s = terminal(t);
+  await s.render('$ first.ts\x1b[?25h\x1b[1;11H');
+  s.tap(30, 6);
+  assert.equal(s.messages.shift().mode, 'tap');
+  const down = () => s.pointer('pointerdown', 120, 6);
+  const up = () => s.pointer('pointerup', 120, 6);
+  down();
+  s.hold();
+  up();
+  down();
+  s.pointer('pointermove', 120, 22);
+  up();
+  down();
+  s.pointer('pointercancel');
+  up();
+  down();
+  await s.render('$ first.ts\n$ \x1b[?25h\x1b[2;3H');
+  up();
+  assert.deepEqual(s.messages, []);
+});
 
 test('a changing live frame never retargets a tap or hold', async t => {
   const s = terminal(t);

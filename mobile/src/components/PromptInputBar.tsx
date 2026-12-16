@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Image,
   Keyboard,
@@ -69,7 +69,12 @@ function parseClipboardImageData(raw: string): {
   };
 }
 
+export interface PromptInputBarHandle {
+  focus(): void;
+}
+
 interface PromptInputBarProps {
+  ref?: React.Ref<PromptInputBarHandle>;
   sessionKey: string;
   voiceFirst: boolean;
   onSend: DeliverPrompt;
@@ -79,6 +84,7 @@ interface PromptInputBarProps {
 }
 
 export function PromptInputBar({
+  ref,
   onSend,
   onSendRawText,
   onSendRawKey,
@@ -104,6 +110,23 @@ export function PromptInputBar({
   const lastKeyPressBackspaceAtRef = useRef(0);
   const checkingClipboardRef = useRef(false);
   const mounted = useRef(false);
+  const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+
+  useImperativeHandle(ref, () => ({
+    focus() {
+      if (disabled || dictating) return;
+      if (!rawMode && showVoiceButton) {
+        setTyping(true); // Mount the text editor with autoFocus.
+        return;
+      }
+      const input = inputRef.current;
+      // Android Back can leave a focused editor with no visible keyboard.
+      if (Platform.OS === 'android' && input?.isFocused() && !Keyboard.isVisible()) {
+        input.blur();
+      }
+      input?.focus();
+    },
+  }), [disabled, dictating, rawMode, showVoiceButton]);
 
   useEffect(() => {
     if (!voiceFirst || !typing) return;
@@ -442,6 +465,7 @@ export function PromptInputBar({
                 Live keys (vim, fzf, TUI)...
               </Text>
               <TextInput
+                ref={inputRef}
                 value={rawState.value}
                 onChangeText={handleRawChangeText}
                 onKeyPress={handleRawKeyPress}
@@ -545,6 +569,7 @@ export function PromptInputBar({
             </TouchableOpacity>
           ) : (
             <TextInput
+              ref={inputRef}
               value={text}
               onChangeText={setText}
               autoFocus={typing}

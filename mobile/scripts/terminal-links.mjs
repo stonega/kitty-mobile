@@ -109,6 +109,28 @@ function inferred(buffer, first, last, explicit, cols) {
   return result;
 }
 
+// Infer the input area from the cursor line, its soft wraps and the
+// contiguous shaded rows of editors like Codex.
+function isInputRow(term, row) {
+  const buffer = term.buffer.active;
+  const cursor = buffer.baseY + buffer.cursorY;
+  if (row === cursor) return true;
+  const first = Math.min(row, cursor), last = Math.max(row, cursor);
+  let y = last;
+  while (y > first && buffer.getLine(y)?.isWrapped) y--;
+  if (y === first) return true;
+
+  const x = Math.min(buffer.cursorX, term.cols - 1);
+  const cell = buffer.getLine(cursor)?.getCell(x);
+  if (!cell || cell.isBgDefault()) return false;
+  for (let i = first; i <= last; i++) {
+    const other = buffer.getLine(i)?.getCell(x);
+    if (other?.getBgColorMode() !== cell.getBgColorMode() ||
+        other.getBgColor() !== cell.getBgColor()) return false;
+  }
+  return true;
+}
+
 export function install(term) {
   const screen = term.element.querySelector('.xterm-screen');
   const marks = document.createElement('div');
@@ -116,6 +138,7 @@ export function install(term) {
   screen.appendChild(marks);
   const osc = trackOsc(term);
   let spans, active, scheduled = false, writing = 0, listRequested = false;
+  let hasCursor = false;
 
   function index() {
     if (spans) return spans;
@@ -170,14 +193,17 @@ export function install(term) {
 
   function pick(x, y) {
     const g = geometry();
-    if (!g.w || !g.h) return [];
+    if (!g.w || !g.h) return null;
     const items = index().filter(s => {
       const left = g.x + s.left*g.w;
       const right = g.x + s.right*g.w;
       const center = g.y + (s.row-g.top+0.5)*g.h;
       return x >= left-9 && x <= right+9 && Math.abs(y-center) <= Math.max(10, g.h/2+4);
     });
-    return items;
+    if (items.length) return { items };
+    const row = Math.floor((y - g.y) / g.h);
+    if (!hasCursor || row < 0 || row >= term.rows || !isInputRow(term, g.top + row)) return null;
+    return { items, inputRow: g.top + row };
   }
 
   function post(items, mode) {
@@ -188,7 +214,9 @@ export function install(term) {
 
   function unchanged() {
     if (!active || writing || term.hasSelection()) return false;
-    const items = pick(active.x, active.y);
+    const hit = pick(active.x, active.y);
+    if (!hit || hit.inputRow !== active.inputRow) return false;
+    const { items } = hit;
     if (items.length !== active.items.length || items.some((s, i) => {
       const prev = active.items[i];
       return s.row !== prev.row || s.left !== prev.left || s.right !== prev.right ||
@@ -198,7 +226,10 @@ export function install(term) {
     return true;
   }
   function finish(mode) {
-    if (unchanged()) post(active.items, mode);
+    if (unchanged()) {
+      if (active.items.length) post(active.items, mode);
+      else if (mode === 'tap') window.ReactNativeWebView?.postMessage(JSON.stringify({ type: 'inputTap' }));
+    }
     cancel();
   }
 
@@ -209,12 +240,12 @@ export function install(term) {
     if (writing || !e.isPrimary || e.button !== 0 || term.hasSelection() ||
         !screen.contains(e.target)) return;
     const x = e.clientX, y = e.clientY;
-    const items = pick(x, y);
-    if (!items.length) return;
+    const hit = pick(x, y);
+    if (!hit) return;
     // Avoid a second, compatibility mouse gesture selecting the text under
     // a rapid tap. Native scrolling still cancels the pointer.
     if (e.pointerType === 'touch') e.preventDefault();
-    active = { x, y, items, id: e.pointerId, timer: setTimeout(() => finish('menu'), 450) };
+    active = { x, y, ...hit, id: e.pointerId, timer: setTimeout(() => finish('menu'), 450) };
     schedule();
   }, true);
   function moved(e) {
@@ -234,7 +265,8 @@ export function install(term) {
   term.onRender(schedule);
   return {
     begin() { writing++; },
-    commit() {
+    commit(cursorVisible) {
+      hasCursor = cursorVisible;
       osc.commit();
       spans = undefined;
       writing--;

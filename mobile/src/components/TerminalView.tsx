@@ -27,6 +27,7 @@ interface TerminalViewProps {
   rows: number;
   fontSize: number;
   onFontSizeChange?: (size: number) => void;
+  onInputTap: () => void;
   onLinks: (request: LinkRequest) => void;
   listLinksRef: React.RefObject<(() => void) | null>;
   scrollToBottom?: boolean;
@@ -44,6 +45,7 @@ export function TerminalView({
   scrollToBottom = false,
   theme,
   customTheme,
+  onInputTap,
   onLinks,
   listLinksRef,
 }: TerminalViewProps) {
@@ -117,6 +119,8 @@ export function TerminalView({
             const msg = JSON.parse(event.nativeEvent.data);
             if (msg.type === 'ready') {
               setReady(true);
+            } else if (msg.type === 'inputTap' && !scrollToBottom) {
+              onInputTap();
             } else if (msg.type === 'links' && Array.isArray(msg.links) &&
               ['list', 'tap', 'nearby', 'menu'].includes(msg.mode)) {
               onLinks({ links: msg.links, mode: msg.mode });

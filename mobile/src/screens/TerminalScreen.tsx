@@ -50,7 +50,7 @@ import { TerminalLinksSheet } from '../components/TerminalLinksSheet';
 import { DialogActions } from '../components/DialogActions';
 import { KittyLoader } from '../components/KittyLoader';
 import { ShortcutBar } from '../components/ShortcutBar';
-import { PromptInputBar } from '../components/PromptInputBar';
+import { PromptInputBar, type PromptInputBarHandle } from '../components/PromptInputBar';
 import { PromptTemplatesSheet } from '../components/PromptTemplatesSheet';
 import { HistorySheet } from '../components/HistorySheet';
 import { SessionSwitcherSheet } from '../components/SessionSwitcherSheet';
@@ -132,6 +132,7 @@ export function TerminalScreen({
   const palette = useAppTheme();
   const { t, resolvedLanguage } = useI18n();
   const listLinksRef = useRef<(() => void) | null>(null);
+  const promptRef = useRef<PromptInputBarHandle>(null);
   const [linkSheet, setLinkSheet] = useState<{
     session: string; cwd: string; request: LinkRequest;
   } | null>(null);
@@ -1127,6 +1128,7 @@ export function TerminalScreen({
               rows={rows}
               fontSize={fontSize}
               onFontSizeChange={handlePinchFontSize}
+              onInputTap={() => promptRef.current?.focus()}
               onLinks={showTerminalLinks}
               listLinksRef={listLinksRef}
               scrollToBottom={scrollbackMode}
@@ -1403,6 +1405,7 @@ export function TerminalScreen({
       <View {...inputSwipeResponder.panHandlers}>
         <PromptInputBar
           key={sessionKey}
+          ref={promptRef}
           sessionKey={sessionKey}
           voiceFirst={voiceFirst}
           onSend={handleSendPrompt}
