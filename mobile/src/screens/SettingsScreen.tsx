@@ -320,14 +320,23 @@ export function SettingsScreen({
   };
 
   const handleOpenScanner = async () => {
+    const scan = { received: false };
+    scanRef.current = scan;
     if (!permission?.granted) {
-      const res = await requestPermission();
-      if (!res.granted) {
-        setStatusMsg({ ok: false, text: t('settings.cameraRequired') });
+      const res = await requestPermission().catch(() => null);
+      if (scanRef.current !== scan) return;
+      if (!res?.granted) {
+        if (res?.canAskAgain === false) {
+          Alert.alert(t('settings.scanQr'), t('settings.cameraRequired'), [
+            { text: t('common.cancel'), style: 'cancel' },
+            { text: t('sessions.openSettings'), onPress: () => void Linking.openSettings().catch(() => {}) },
+          ]);
+        } else {
+          setStatusMsg({ ok: false, text: t('settings.cameraRequired') });
+        }
         return;
       }
     }
-    scanRef.current = { received: false };
     setScannerOpen(true);
   };
 
@@ -1307,31 +1316,38 @@ export function SettingsScreen({
             </TouchableOpacity>
           )}
         </SheetFooter>
-      </AppSheet>
 
-      <Modal
-        visible={scannerOpen}
-        animationType="slide"
-        onRequestClose={() => setScannerOpen(false)}
-      >
-        <View style={styles.scannerContainer}>
-          <CameraView
-            style={StyleSheet.absoluteFill}
-            facing="back"
-            barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-            onBarcodeScanned={handleBarcodeScanned}
-          />
-          <View style={styles.scannerOverlay}>
-            <Text style={styles.scannerHint}>{t('settings.scannerHint')}</Text>
-            <TouchableOpacity
-              onPress={() => setScannerOpen(false)}
-              style={styles.cancelScanBtn}
-            >
-              <Text style={styles.cancelScanText}>{t('common.cancel')}</Text>
-            </TouchableOpacity>
+        {/* On iOS the native sheet already occupies the screen's presenter.
+            Keep the modal inside it so the sheet presents the scanner. */}
+        <Modal
+          visible={scannerOpen}
+          animationType="slide"
+          presentationStyle="overFullScreen"
+          onRequestClose={() => setScannerOpen(false)}
+        >
+          <View style={styles.scannerContainer}>
+            <CameraView
+              style={StyleSheet.absoluteFill}
+              facing="back"
+              barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+              onBarcodeScanned={handleBarcodeScanned}
+              onMountError={({ message }) => {
+                setScannerOpen(false);
+                setStatusMsg({ ok: false, text: message });
+              }}
+            />
+            <View style={styles.scannerOverlay}>
+              <Text style={styles.scannerHint}>{t('settings.scannerHint')}</Text>
+              <TouchableOpacity
+                onPress={() => setScannerOpen(false)}
+                style={styles.cancelScanBtn}
+              >
+                <Text style={styles.cancelScanText}>{t('common.cancel')}</Text>
+              </TouchableOpacity>
+            </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      </AppSheet>
 
       <ConfirmDialog
         visible={deleteTarget !== null}
