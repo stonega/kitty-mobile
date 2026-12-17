@@ -6,7 +6,7 @@ import { useI18n } from '../lib/i18n';
 
 const downloadUrl = 'https://tailscale.com/download';
 
-export function TailscaleGuide({ offline, publicDisabled }: { offline: boolean; publicDisabled: boolean }) {
+export function TailscaleGuide({ offline }: { offline: boolean }) {
   const palette = useAppTheme();
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -32,7 +32,6 @@ export function TailscaleGuide({ offline, publicDisabled }: { offline: boolean; 
       </View>
       {showUrl && <Text selectable style={[styles.body, { color: palette.accent }]}>{downloadUrl}</Text>}
       <Text style={[styles.body, { color: palette.text }]}>{t('settings.tailnetHint')}</Text>
-      {publicDisabled && <Text style={[styles.body, { color: palette.text }]}>{t('settings.tailnetPublic')}</Text>}
       {(expanded || offline) && [t('settings.tailnetVpn'), t('settings.tailnetConnect')].map((step, index) => (
         <View key={step} style={styles.step}>
           <Text style={[styles.number, { color: palette.accent }]}>{index + 1}</Text>

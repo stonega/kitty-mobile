@@ -73,12 +73,16 @@ export function normalizeServerConfig(cfg: Partial<ServerConfig>): ServerConfig 
     return deviceConfig(cfg, [...(cfg.localUrls ?? []), ...(cfg.remoteUrls ?? []), cfg.remoteUrl ?? '']);
   }
   const { remoteUrl, localUrls } = getServerUrls(cfg);
+  const preferred = normalizeUrl(cfg.preferredUrl);
+  const allUrls = [...localUrls, ...(remoteUrl ? [remoteUrl] : [])];
+  const preferredUrl = preferred && allUrls.includes(preferred) ? preferred : undefined;
   return {
-    url: localUrls[0] || remoteUrl || '',
+    url: preferredUrl || localUrls[0] || remoteUrl || '',
     token: trimmed(cfg.token),
     remoteUrl: remoteUrl || undefined,
     localUrl: localUrls[0],
     localUrls,
+    ...(preferredUrl && { preferredUrl }),
   };
 }
 
@@ -91,7 +95,7 @@ interface ServerDraft {
   deviceId?: string;
   remoteUrls?: string[];
   cloudflareNamed?: string[];
-  allowPublic?: boolean;
+  preferredUrl?: string;
 }
 
 export function serverDraft(profile: ServerProfile | null): ServerDraft {
@@ -100,11 +104,11 @@ export function serverDraft(profile: ServerProfile | null): ServerDraft {
     name: profile?.name ?? '',
     token: profile?.token ?? '',
     ...getServerUrls(profile ?? {}),
+    ...(profile?.preferredUrl && { preferredUrl: normalizeUrl(profile.preferredUrl) }),
     ...(profile?.deviceId && {
       deviceId: profile.deviceId,
       remoteUrls: profile.remoteUrls,
       cloudflareNamed: profile.cloudflareNamed,
-      allowPublic: profile.allowPublic,
     }),
   };
 }
@@ -113,12 +117,12 @@ const quickTunnel = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
 export const isQuickTunnel = (url: string) => quickTunnel.test(url);
 export const isTailnet = (url: string) => /^https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?$/i.test(url);
 
-// Render the same origins the resolver has available, including public
-// alternatives that cannot be used until permission is granted.
+// Render the same origins the resolver has available.
 export function serverConnections(cfg: Partial<ServerConfig>, currentUrl?: string) {
   const { remoteUrl, localUrls } = getServerUrls(cfg);
   const remotes = cfg.remoteUrls?.length ? cfg.remoteUrls : remoteUrl ? [remoteUrl] : [];
   const current = normalizeUrl(currentUrl);
+  const preferred = normalizeUrl(cfg.preferredUrl);
   return [...new Set([...localUrls, ...remotes])].map(address => {
     const url = normalizeUrl(address);
     const provider = localUrls.includes(url) ? 'lan'
@@ -126,18 +130,17 @@ export function serverConnections(cfg: Partial<ServerConfig>, currentUrl?: strin
       : isQuickTunnel(url) ? 'quick'
       : cfg.cloudflareNamed?.includes(url) ? 'named'
       : 'remote';
-    const blocked = !!cfg.deviceId && !cfg.allowPublic && provider !== 'tailscale' && provider !== 'lan';
-    return { url, provider, blocked, current: !blocked && url === current } as const;
+    return { url, provider, current: url === current, selected: !!preferred && url === preferred } as const;
   });
 }
 
 export type ServerConnection = ReturnType<typeof serverConnections>[number];
 
-// A discovered public route is only usable with the user's permission.
 export function requiresTailscale(cfg: Partial<ServerConfig>): boolean {
+  const preferred = normalizeUrl(cfg.preferredUrl);
+  if (preferred) return !!cfg.deviceId && isTailnet(preferred);
   const remotes = cfg.remoteUrls ?? [];
-  return !!cfg.deviceId && !cfg.localUrls?.length && remotes.some(isTailnet)
-    && (!cfg.allowPublic || remotes.every(isTailnet));
+  return !!cfg.deviceId && !cfg.localUrls?.length && remotes.length > 0 && remotes.every(isTailnet);
 }
 
 // Device routes are origins only. Never probe an intent, a URL containing
@@ -164,10 +167,13 @@ export function deviceConfig(cfg: Partial<ServerConfig>, addresses: unknown[]): 
   const priority = (url: string) => isTailnet(url) ? 0 : isQuickTunnel(url) ? 2 : 1;
   const remoteUrls = urls.filter(url => !isLanUrl(url)).sort((a, b) => priority(a) - priority(b));
   const named = Array.isArray(cfg.cloudflareNamed) ? remoteUrls.filter(url => cfg.cloudflareNamed?.includes(url)) : [];
+  const preferred = deviceOrigin(cfg.preferredUrl);
+  const preferredUrl = preferred && urls.includes(preferred) ? preferred : undefined;
   return {
     ...(named.length && { cloudflareNamed: named }),
-    deviceId: cfg.deviceId, token: cfg.token, allowPublic: cfg.allowPublic === true,
-    url: localUrls[0] || remoteUrls[0] || '',
+    ...(preferredUrl && { preferredUrl }),
+    deviceId: cfg.deviceId, token: cfg.token,
+    url: preferredUrl || localUrls[0] || remoteUrls[0] || '',
     localUrl: localUrls[0], localUrls, remoteUrl: remoteUrls[0], remoteUrls,
   };
 }
@@ -182,7 +188,7 @@ function parsePairing(data: string) {
   return { v: 2, device_id: bytesToHex(bytes.slice(0, 32)), token: bytesToHex(bytes.slice(32)), url, endpoints };
 }
 
-export function applyPairingQr(data: string, profiles: ServerProfile[], draft: ServerDraft) {
+export function applyPairingQr(data: string, profiles: ServerProfile[], draft: ServerDraft): ServerDraft & { merged: boolean } {
   const qr = parsePairing(data);
   if (qr.v === 2 || qr.device_id !== undefined) {
     const deviceId = trimmed(qr.device_id);
@@ -195,12 +201,12 @@ export function applyPairingQr(data: string, profiles: ServerProfile[], draft: S
     const legacy = profiles.filter(p => !p.deviceId && p.token === token);
     const prior = matches.find(p => p.id === draft.id) ?? matches[0] ?? (legacy.length === 1 ? legacy[0] : undefined);
     const base = prior && prior.id === draft.id ? draft : prior;
-    const allowPublic = base?.allowPublic ?? (!isLanUrl(primary) && !isTailnet(primary));
-    const config = deviceConfig({ deviceId, token, allowPublic, cloudflareNamed: qr.cloudflare_named ?? base?.cloudflareNamed }, [primary, qr.local_url, ...(qr.endpoints ?? [])]);
+    const config = deviceConfig({ deviceId, token, preferredUrl: base?.preferredUrl, cloudflareNamed: qr.cloudflare_named ?? base?.cloudflareNamed }, [primary, qr.local_url, ...(qr.endpoints ?? [])]);
     return {
       id: prior?.id ?? null,
       name: base?.name || (!draft.id && draft.name) || trimmed(qr.name),
-      token, deviceId, allowPublic,
+      token, deviceId,
+      ...(config.preferredUrl && { preferredUrl: config.preferredUrl }),
       cloudflareNamed: config.cloudflareNamed,
       localUrls: config.localUrls!, remoteUrls: config.remoteUrls!, remoteUrl: config.remoteUrl ?? '',
       merged: Boolean(prior),

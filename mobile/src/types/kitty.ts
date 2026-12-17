@@ -80,11 +80,12 @@ export interface ServerConfig {
   remoteUrls?: string[];
   /** Display-only metadata. Never used to add or authorize a route. */
   cloudflareNamed?: string[];
-  allowPublic?: boolean;
   localUrls?: string[];
   /** First LAN address, retained for single-address profiles. */
   localUrl?: string;
   remoteUrl?: string;
+  /** Pinned connection URL in Select mode; omitted means Auto mode. */
+  preferredUrl?: string;
 }
 
 export interface ServerProfile extends ServerConfig {

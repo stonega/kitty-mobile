@@ -288,6 +288,22 @@ export function SettingsScreen({
     setStatusMsg({ ok: true, text: t('settings.switchedProfile', { name: profile.name }) });
   };
 
+  const handleSelectRoute = async (profile: ServerProfile, preferredUrl: string | undefined) => {
+    if (Platform.OS !== 'web') {
+      Haptics.selectionAsync().catch(() => {});
+    }
+    const updatedProfile: ServerProfile = {
+      id: profile.id,
+      name: profile.name,
+      ...normalizeServerConfig({ ...profile, preferredUrl }),
+    };
+    const nextProfiles = profiles.map(p => (p.id === profile.id ? updatedProfile : p));
+    await onSaveProfiles(nextProfiles, profile.id);
+    if (editingId === profile.id) {
+      setDraft(serverDraft(updatedProfile));
+    }
+  };
+
   const [deleteTarget, setDeleteTarget] = useState<ServerProfile | null>(null);
   const [deletingProfile, setDeletingProfile] = useState(false);
 
@@ -376,10 +392,10 @@ export function SettingsScreen({
         await onSaveProfiles(updated, activeProfileId, profile.id === activeProfileId ? result : undefined);
       }
       if (scanRef.current !== scan) return;
-      setDraft({ ...serverDraft(profile), name: next.name, allowPublic: next.allowPublic });
+      setDraft({ ...serverDraft(profile), name: next.name, preferredUrl: next.preferredUrl });
       setStatusMsg({
         ok: true,
-        synced: profile.name === next.name && profile.allowPublic === next.allowPublic,
+        synced: profile.name === next.name && profile.preferredUrl === next.preferredUrl,
         text: t('settings.routesSynced', { name: profile.name, address: profile.localUrl ?? '' }).trim(),
       });
     } catch (error) {
@@ -396,11 +412,6 @@ export function SettingsScreen({
     const candidate = normalizeServerConfig(draft);
     if (!candidate.url) {
       setStatusMsg({ ok: false, text: t('settings.urlRequired') });
-      return;
-    }
-    if (candidate.deviceId && !candidate.allowPublic && !candidate.localUrls?.length &&
-        !candidate.remoteUrls?.some(isTailnet)) {
-      setStatusMsg({ ok: false, text: t('settings.publicRequired') });
       return;
     }
     setTesting(true);
@@ -513,6 +524,7 @@ export function SettingsScreen({
                   selected={profile.id === initialActive?.id}
                   currentUrl={connection?.url}
                   onSelect={() => handleSelectProfile(profile)}
+                  onSelectRoute={(preferredUrl) => handleSelectRoute(profile, preferredUrl)}
                   onEdit={() => startEditProfile(profile)}
                   onDelete={() => handleDeleteProfile(profile)}
                 />
@@ -1066,8 +1078,7 @@ export function SettingsScreen({
           </TouchableOpacity>
 
           {hasTailscale && (
-            <TailscaleGuide key={draft.deviceId} offline={!!statusMsg?.retryTailnet}
-              publicDisabled={!draft.allowPublic && !!draft.remoteUrls?.some(url => !isTailnet(url))} />
+            <TailscaleGuide key={draft.deviceId} offline={!!statusMsg?.retryTailnet} />
           )}
 
           <View
@@ -1166,15 +1177,14 @@ export function SettingsScreen({
                   <Text style={[styles.label, { color: palette.text }]}>
                     {t('settings.deviceRoutes')} · {draft.deviceId.slice(0, 12)}
                   </Text>
-                  <ConnectionRows config={draft} selectable />
-                  <View style={styles.lanRow}>
-                    <Text style={[styles.label, { flex: 1, color: palette.text }]}>{t('settings.allowPublic')}</Text>
-                    <Switch value={draft.allowPublic === true} disabled={testing}
-                      onValueChange={allowPublic => {
-                        setDraft({ ...draft, allowPublic });
-                        setStatusMsg(null);
-                      }} />
-                  </View>
+                  <ConnectionRows
+                    config={draft}
+                    selectable
+                    onSelectRoute={(preferredUrl) => {
+                      setDraft({ ...draft, preferredUrl });
+                      setStatusMsg(null);
+                    }}
+                  />
                   {!needsTailscale && (
                     <Text style={[styles.hint, { color: palette.textMuted }]}>{t('settings.deviceRecovery')}</Text>
                   )}

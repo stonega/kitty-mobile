@@ -34,9 +34,10 @@ type RoutesProps = {
   config: Partial<ServerConfig>;
   currentUrl?: string;
   selectable?: boolean;
+  onSelectRoute?: (preferredUrl: string | undefined) => void;
 };
 
-export function ConnectionRows({ config, currentUrl, selectable }: RoutesProps) {
+export function ConnectionRows({ config, currentUrl, selectable, onSelectRoute }: RoutesProps) {
   const palette = useAppTheme();
   const { t } = useI18n();
   const labels = {
@@ -47,42 +48,104 @@ export function ConnectionRows({ config, currentUrl, selectable }: RoutesProps) 
     remote: t('settings.routeRemote'),
   };
   const liveColor = palette.isDark ? palette.success : '#087042';
+  const connections = serverConnections(config, currentUrl);
+  const canChoose = Boolean(onSelectRoute && connections.length > 1);
+  const isManual = connections.some(route => route.selected);
+  const defaultManualUrl = connections.find(route => route.current)?.url ?? connections[0]?.url;
+
   return (
     <View>
-      {serverConnections(config, currentUrl).map(({ url, current, blocked, provider }, index) => (
-        <View key={url} style={[
-          styles.route,
-          index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderColor: palette.hairline },
-        ]}>
-          <ProviderIcon provider={provider} />
-          <View style={styles.flex}>
-            <View style={styles.row}>
-              <Text style={[styles.provider, { color: palette.text }]}>{labels[provider]}</Text>
-              {current ? (
-                <View style={[styles.live, { backgroundColor: liveColor + '18' }]}>
-                  <View style={[styles.signal, { backgroundColor: liveColor }]} />
-                  <Text style={[styles.tag, { color: liveColor }]}>{t('settings.routeInUse')}</Text>
-                </View>
-              ) : blocked ? (
-                <View style={styles.status}>
-                  <Ionicons name="lock-closed-outline" size={12} color={palette.textMuted} />
-                  <Text style={[styles.tag, { color: palette.textMuted }]}>{t('settings.routeBlocked')}</Text>
-                </View>
-              ) : currentUrl ? (
-                <Text style={[styles.tag, { color: palette.textMuted }]}>{t('settings.routeBackup')}</Text>
-              ) : null}
-            </View>
-            <Text
-              selectable={selectable}
-              ellipsizeMode="middle"
-              numberOfLines={selectable ? undefined : 1}
-              style={[styles.address, { color: palette.textMuted }]}
+      {canChoose && (
+        <View style={[styles.modeBar, { borderBottomColor: palette.hairline }]}>
+          <View style={[styles.modeSwitch, { backgroundColor: palette.bg, borderColor: palette.border }]}>
+            <TouchableOpacity
+              accessibilityRole="radio"
+              accessibilityState={{ checked: !isManual }}
+              activeOpacity={0.75}
+              onPress={() => onSelectRoute?.(undefined)}
+              style={[
+                styles.modeBtn,
+                !isManual && { backgroundColor: palette.accent + '22', borderColor: palette.accent + '66' },
+              ]}
             >
-              {selectable ? url : url.replace(/^https?:\/\//i, '')}
-            </Text>
+              <Text style={[styles.modeText, { color: !isManual ? palette.accent : palette.textMuted }]}>
+                {t('settings.routeModeAuto')}
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              accessibilityRole="radio"
+              accessibilityState={{ checked: isManual }}
+              activeOpacity={0.75}
+              onPress={() => { if (!isManual && defaultManualUrl) onSelectRoute?.(defaultManualUrl); }}
+              style={[
+                styles.modeBtn,
+                isManual && { backgroundColor: palette.accent + '22', borderColor: palette.accent + '66' },
+              ]}
+            >
+              <Text style={[styles.modeText, { color: isManual ? palette.accent : palette.textMuted }]}>
+                {t('settings.routeModeSelect')}
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
-      ))}
+      )}
+      {connections.map(({ url, current, selected, provider }, index) => {
+        const content = (
+          <>
+            <ProviderIcon provider={provider} />
+            <View style={styles.flex}>
+              <View style={styles.row}>
+                <Text style={[styles.provider, { color: palette.text }]}>{labels[provider]}</Text>
+                {current ? (
+                  <View style={[styles.live, { backgroundColor: liveColor + '18' }]}>
+                    <View style={[styles.signal, { backgroundColor: liveColor }]} />
+                    <Text style={[styles.tag, { color: liveColor }]}>{t('settings.routeInUse')}</Text>
+                  </View>
+                ) : isManual && selected ? (
+                  <View style={[styles.live, { backgroundColor: palette.accent + '18' }]}>
+                    <Text style={[styles.tag, { color: palette.accent }]}>{t('settings.routeSelected')}</Text>
+                  </View>
+                ) : !isManual && currentUrl ? (
+                  <Text style={[styles.tag, { color: palette.textMuted }]}>{t('settings.routeBackup')}</Text>
+                ) : null}
+              </View>
+              <Text
+                selectable={selectable && !canChoose}
+                ellipsizeMode="middle"
+                numberOfLines={selectable ? undefined : 1}
+                style={[styles.address, { color: palette.textMuted }]}
+              >
+                {selectable ? url : url.replace(/^https?:\/\//i, '')}
+              </Text>
+            </View>
+            {canChoose && isManual && (
+              <Ionicons
+                name={selected ? 'radio-button-on' : 'radio-button-off'}
+                size={18}
+                color={selected ? palette.accent : palette.textMuted}
+              />
+            )}
+          </>
+        );
+        const rowStyle = [
+          styles.route,
+          index > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderColor: palette.hairline },
+        ];
+        return canChoose ? (
+          <TouchableOpacity
+            key={url}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: isManual ? selected : current }}
+            activeOpacity={0.72}
+            onPress={() => onSelectRoute?.(url)}
+            style={rowStyle}
+          >
+            {content}
+          </TouchableOpacity>
+        ) : (
+          <View key={url} style={rowStyle}>{content}</View>
+        );
+      })}
     </View>
   );
 }
@@ -92,17 +155,19 @@ type ServerCardProps = {
   selected: boolean;
   currentUrl?: string;
   onSelect: () => void;
+  onSelectRoute?: (preferredUrl: string | undefined) => void;
   onEdit?: () => void;
   onDelete?: () => void;
 };
 
-export function ServerCard({ profile, selected, currentUrl, onSelect, onEdit, onDelete }: ServerCardProps) {
+export function ServerCard({ profile, selected, currentUrl, onSelect, onSelectRoute, onEdit, onDelete }: ServerCardProps) {
   const palette = useAppTheme();
   const { t } = useI18n();
   const compact = !onEdit;
   const activeUrl = selected ? currentUrl : undefined;
-  const routes = compact ? serverConnections(profile, activeUrl) : [];
-  const primary = routes.find(route => route.current) ?? routes.find(route => !route.blocked);
+  const routes = serverConnections(profile, activeUrl);
+  const primary = routes.find(route => route.current) ?? routes.find(route => route.selected) ?? routes[0];
+  const interactiveRoutes = !compact && Boolean(onSelectRoute && routes.length > 1);
   const activeColor = palette.isDark ? palette.accent : palette.text;
   return (
     <View style={[
@@ -147,12 +212,16 @@ export function ServerCard({ profile, selected, currentUrl, onSelect, onEdit, on
           </TouchableOpacity>
         )}
       </View>
-      {!compact && (
+      {!compact && (interactiveRoutes ? (
+        <View style={styles.routes}>
+          <ConnectionRows config={profile} currentUrl={activeUrl} onSelectRoute={onSelectRoute} />
+        </View>
+      ) : (
         <TouchableOpacity style={styles.routes} activeOpacity={0.8} onPress={onSelect}
           accessibilityRole="button" accessibilityHint={t('sessions.switchServer') + ' · ' + profile.name}>
           <ConnectionRows config={profile} currentUrl={activeUrl} />
         </TouchableOpacity>
-      )}
+      ))}
     </View>
   );
 }
@@ -166,11 +235,14 @@ const styles = StyleSheet.create({
   name: { fontWeight: '700', fontSize: 16, lineHeight: 21, flexShrink: 1 },
   select: { flex: 1, flexDirection: 'row', gap: 10, alignItems: 'center', minHeight: 48, paddingVertical: 10, paddingRight: 8 },
   routes: { paddingHorizontal: 14, paddingVertical: 2 },
+  modeBar: { paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth },
+  modeSwitch: { flexDirection: 'row', gap: 4, padding: 3, borderRadius: 9, borderWidth: 1 },
+  modeBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 5, borderRadius: 6, borderWidth: 1, borderColor: 'transparent' },
+  modeText: { fontSize: 12, fontWeight: '600', lineHeight: 16 },
   route: { flexDirection: 'row', gap: 11, alignItems: 'center', paddingVertical: 10 },
   row: { flexDirection: 'row', gap: 6, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' },
   provider: { fontSize: 14, fontWeight: '600', lineHeight: 20, flexShrink: 1 },
   address: { fontFamily: MONO_FONT, fontSize: 12, lineHeight: 17 },
-  status: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   live: { flexDirection: 'row', gap: 5, alignItems: 'center', borderRadius: 10, paddingHorizontal: 8, paddingVertical: 2 },
   tag: { fontSize: 11, lineHeight: 16, fontWeight: '600', flexShrink: 1 },
   signal: { height: 6, width: 6, borderRadius: 3 },

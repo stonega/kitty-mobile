@@ -3,7 +3,7 @@ import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import type { ServerConfig, ServerProfile } from '../types/kitty';
-import { deviceConfig, deviceOrigin, isQuickTunnel, isTailnet } from './serverProfiles.ts';
+import { deviceConfig, deviceOrigin, isLanUrl, isQuickTunnel, isTailnet } from './serverProfiles.ts';
 
 export interface VerifiedRoutes {
   config: ServerConfig;
@@ -51,7 +51,9 @@ export async function verifyRoutes(cfg: ServerConfig, origin: string, signal: Ab
 export async function resolveDevice(cfg: ServerConfig, remoteOnly = false) {
   const localUrls = remoteOnly ? [] : cfg.localUrls ?? (cfg.localUrl ? [cfg.localUrl] : []);
   const remotes = cfg.remoteUrls ?? [];
-  const publicUrls = cfg.allowPublic ? remotes.filter(url => !isTailnet(url)) : [];
+  const publicUrls = remotes.filter(url => !isTailnet(url));
+  const preferred = !remoteOnly ? deviceOrigin(cfg.preferredUrl) : '';
+  const pinnedUrl = preferred && (localUrls.includes(preferred) || remotes.includes(preferred)) ? preferred : '';
   let unavailable = 0;
   let attempted = 0;
   // Race only addresses in the same tier. A reachable LAN should never
@@ -79,6 +81,14 @@ export async function resolveDevice(cfg: ServerConfig, remoteOnly = false) {
       controller.abort();
     }
   }
+  if (pinnedUrl) {
+    const pinned = await probe(isLanUrl(pinnedUrl) ? 'lan' : 'remote', [pinnedUrl]);
+    if (pinned) return pinned;
+    if (attempted > 0 && unavailable === attempted) {
+      throw new DeviceUnreachableError('Cannot reach the bridge.');
+    }
+    throw new Error('Cannot verify this device. Scan a new pairing QR to reconnect.');
+  }
   const lan = await probe('lan', localUrls);
   if (lan) return lan;
   for (const urls of [
@@ -103,12 +113,13 @@ export async function resolveDevice(cfg: ServerConfig, remoteOnly = false) {
 type DeviceConnection = Awaited<ReturnType<typeof resolveDevice>>;
 
 // Replace the advertised set, including withdrawn LAN addresses. The device
-// cannot change the user's name, public access preference or credentials.
+// cannot change the user's name or credentials.
 function syncedProfile(profile: ServerProfile, { config }: VerifiedRoutes): ServerProfile {
   if (JSON.stringify(config.localUrls) === JSON.stringify(profile.localUrls) &&
       JSON.stringify(config.remoteUrls) === JSON.stringify(profile.remoteUrls) &&
-      JSON.stringify(config.cloudflareNamed) === JSON.stringify(profile.cloudflareNamed)) return profile;
-  return { ...config, id: profile.id, name: profile.name, allowPublic: profile.allowPublic };
+      JSON.stringify(config.cloudflareNamed) === JSON.stringify(profile.cloudflareNamed) &&
+      config.preferredUrl === profile.preferredUrl) return profile;
+  return { ...config, id: profile.id, name: profile.name };
 }
 
 export async function refreshPairedProfiles(
@@ -119,9 +130,9 @@ export async function refreshPairedProfiles(
   const next = await Promise.all(profiles.map(async profile => {
     if (!profile.deviceId) return profile;
     const active = profile.id === activeId;
-    // Inactive computers can advertise their new LAN over an allowed remote.
+    // Inactive computers can advertise their new LAN over a remote route.
     // Don't probe old private addresses on the phone's current Wi-Fi for them.
-    if (!active && !profile.remoteUrls?.some(url => isTailnet(url) || profile.allowPublic)) return profile;
+    if (!active && !profile.remoteUrls?.length) return profile;
     const result = await resolveDevice(profile, !active).catch(() => null);
     if (!result) return profile;
     if (active) onActive(result);

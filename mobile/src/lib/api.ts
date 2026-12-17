@@ -5,7 +5,7 @@ import type {
   SessionsResponse,
   TerminalThemeColors,
 } from '../types/kitty';
-import { getServerUrls, isTailnet } from './serverProfiles.ts';
+import { getServerUrls, isLanUrl, isTailnet } from './serverProfiles.ts';
 import { DeviceUnreachableError, resolveDevice, type VerifiedRoutes } from './deviceRoutes.ts';
 export { isLanUrl } from './serverProfiles.ts';
 
@@ -69,6 +69,13 @@ export async function resolveForPairing(cfg: ServerConfig, isNew: boolean) {
 export async function resolveBestEndpoint(cfg: ServerConfig): Promise<ResolvedEndpoint> {
   if (cfg.deviceId) return resolveDevice(cfg);
   const { localUrls, remoteUrl } = getServerUrls(cfg);
+  const preferred = cfg.preferredUrl?.trim().replace(/\/+$/, '') || '';
+  const allUrls = [...localUrls, ...(remoteUrl ? [remoteUrl] : [])];
+  if (preferred && allUrls.includes(preferred)) {
+    const route: RouteType = isLanUrl(preferred) ? 'lan' : 'remote';
+    const probed = await probeEndpoints([preferred], route === 'lan' ? LAN_PROBE_TIMEOUT_MS : REMOTE_PROBE_TIMEOUT_MS);
+    return probed ? { ...probed, route } : { url: preferred, route };
+  }
   const lan = await probeEndpoints(localUrls, LAN_PROBE_TIMEOUT_MS);
   if (lan) return { ...lan, route: 'lan' };
   if (remoteUrl) {

@@ -14,40 +14,36 @@ const tail = 'https://box.example.ts.net:9876';
 const cloud = 'https://box.example.com';
 const fresh = 'https://new.trycloudflare.com';
 const qr = (url, extra = {}) => JSON.stringify({ v: 2, device_id: deviceId, name: 'PC', token, url, ...extra });
-const paired = { id: 'local-profile', name: 'My own name', token: 'old', deviceId, remoteUrl: cloud, remoteUrls: [cloud], url: cloud, allowPublic: true };
+const paired = { id: 'local-profile', name: 'My own name', token: 'old', deviceId, remoteUrl: cloud, remoteUrls: [cloud], url: cloud };
 const scan = (data, profiles = [], draft = serverDraft(null)) => applyPairingQr(data, profiles, draft);
 
-test('server cards show providers in priority order, mark the actual route and respect public access', () => {
+test('server cards show providers in priority order and mark the actual route', () => {
   const draft = scan(qr(tail, { endpoints: [home, fresh, cloud], cloudflare_named: [cloud, 'https://not-paired.example'] }));
   const cfg = normalizeServerConfig(draft);
   assert.deepEqual(cfg.cloudflareNamed, [cloud]);
   assert.deepEqual(serverDraft({ ...cfg, id: 'p', name: 'Box' }).cloudflareNamed, [cloud]);
   const rows = serverConnections(cfg, home + '/');
   assert.deepEqual(rows.map(row => row.provider), ['lan', 'tailscale', 'named', 'quick']);
-  assert.deepEqual(rows.map(row => row.blocked), [false, false, true, true]);
   assert.deepEqual(rows.map(row => row.current), [true, false, false, false]);
-  assert.equal(serverConnections(cfg, cloud).some(row => row.current), false);
-  assert.equal(serverConnections({ ...cfg, allowPublic: true }, fresh)[3].current, true);
+  assert.equal(serverConnections(cfg, cloud)[2].current, true);
+  assert.equal(serverConnections(cfg, fresh)[3].current, true);
   assert.equal(serverConnections(cfg).some(row => row.current), false);
   assert.equal(serverConnections({ url: cloud })[0].provider, 'remote');
   assert.equal(serverConnections({ url: home })[0].provider, 'lan');
 });
 
-test('named tunnel labels use signed metadata without adding or authorizing new addresses', async t => {
+test('named tunnel labels use signed metadata without adding new addresses', async t => {
   const cfg = normalizeServerConfig(scan(qr(tail)));
   t.mock.method(globalThis, 'fetch', async (_, req) =>
     signedResponse(req, [cloud, tail], { cloudflare_named: [cloud, fresh] }));
   const { verified } = await resolveBestEndpoint(cfg);
   assert.deepEqual(verified.config.cloudflareNamed, [cloud]);
   assert.deepEqual(verified.config.remoteUrls, [tail, cloud]);
-  assert.equal(verified.config.allowPublic, false);
 });
 
-test('Tailscale is required only when no alternative addresses are permitted', () => {
-  const privateScan = scan(qr(tail, { endpoints: [cloud] }));
+test('Tailscale is required only when no alternative addresses exist', () => {
   assert.equal(requiresTailscale(scan(qr(tail))), true);
-  assert.equal(requiresTailscale(privateScan), true);
-  assert.equal(requiresTailscale({ ...privateScan, allowPublic: true }), false);
+  assert.equal(requiresTailscale(scan(qr(tail, { endpoints: [cloud] }))), false);
   assert.equal(requiresTailscale(scan(qr(tail, { local_url: home }))), false);
   assert.equal(requiresTailscale(scan(qr(cloud))), false);
   assert.equal(requiresTailscale(scan(qr(home))), false);
@@ -92,7 +88,6 @@ test('compact QR recovers the same identity, including from Add Server', () => {
   const all = scan(compact + '|' + ['~new', home, cloud].join('|'));
   assert.deepEqual(all.remoteUrls, [tail, cloud, fresh]);
   assert.deepEqual(all.localUrls, [home]);
-  assert.equal(all.allowPublic, false);
   assert.throws(() => scan('km2:invalid:' + tail));
 });
 
@@ -138,7 +133,6 @@ test('rescanning the same computer on a different LAN auto-updates its saved rou
   assert.equal(profile.url, office);
   assert.equal(profile.name, before.name);
   assert.equal(profile.id, before.id);
-  assert.equal(profile.allowPublic, false);
   assert.equal((await refreshScannedLan(profile, scanned)).profile, profile);
   assert.equal(before.localUrl, home);
 });
@@ -190,18 +184,17 @@ test('signed Tailscale and Cloudflare snapshots replace a stale LAN without a sc
     assert.equal(resolved.url, available);
     assert.equal(updated[0].localUrl, office);
     assert.deepEqual(updated[0].localUrls, [office]);
-    assert.equal(updated[0].allowPublic, saved.allowPublic);
     assert.equal(updated[0].name, saved.name);
     assert.equal(await refreshPairedProfiles(updated, saved.id, () => {}), updated);
   }
   assert.deepEqual(probes, [tail, cloud, fresh].flatMap(url => [home, url, office, office, url]));
 });
 
-test('remote sync leaves other profiles, blocked public access, failed probes and the active selection alone', async t => {
+test('remote sync leaves manual profiles, LAN-only profiles, failed probes and the active selection alone', async t => {
   const manual = { id: 'manual', url: home, token, name: 'Manual' };
   const saved = wifiProfile(tail, { endpoints: [cloud] });
-  const blocked = { ...wifiProfile(cloud), allowPublic: false, id: 'blocked' };
-  const profiles = [manual, saved, blocked];
+  const lanOnly = { ...wifiProfile(home), id: 'lan-only' };
+  const profiles = [manual, saved, lanOnly];
   const probes = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     probes.push(url);
@@ -212,14 +205,13 @@ test('remote sync leaves other profiles, blocked public access, failed probes an
   assert.equal(next[0], manual);
   assert.equal(next[1].localUrl, office);
   assert.deepEqual(next[1].cloudflareNamed, [cloud]);
-  assert.equal(next[1].allowPublic, false);
-  assert.equal(next[2], blocked);
+  assert.equal(next[2], lanOnly);
   globalThis.fetch.mock.mockImplementation(async (url, options) => {
     probes.push(url);
     return signedResponse(options, [tail, home], { nonce: 'stale' });
   });
   assert.equal(await refreshPairedProfiles(next, manual.id, assert.fail), next);
-  assert.deepEqual(probes, [tail + '/api/connections', tail + '/api/connections']);
+  assert.deepEqual(probes, [tail + '/api/connections', tail + '/api/connections', cloud + '/api/connections']);
 });
 
 test('a signed response learns new routes and removes a dead tunnel without sending a bearer during discovery', async t => {
@@ -237,7 +229,7 @@ test('a signed response learns new routes and removes a dead tunnel without send
   assert.equal(result.verified.config.deviceId, deviceId);
 });
 
-test('a private scan never silently opts into public fallback, and forged identities and replay are rejected', async t => {
+test('forged identities and replay are rejected before falling back to a verified public route', async t => {
   const config = normalizeServerConfig(scan(qr(home, { endpoints: [tail, cloud] })));
   const probes = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -246,10 +238,9 @@ test('a private scan never silently opts into public fallback, and forged identi
     if (url.startsWith(tail)) return signedResponse(options, [tail], { nonce: 'stale' });
     return signedResponse(options, [cloud]);
   });
-  await assert.rejects(resolveBestEndpoint(config), /verify/);
-  assert.deepEqual(probes, [home + '/api/connections', tail + '/api/connections']);
-  const result = await resolveBestEndpoint({ ...config, allowPublic: true });
+  const result = await resolveBestEndpoint(config);
   assert.equal(result.url, cloud);
+  assert.deepEqual(probes, [home + '/api/connections', tail + '/api/connections', cloud + '/api/connections']);
 });
 
 test('an unreachable Tailscale address is distinct from a rejected device proof', async t => {
@@ -285,7 +276,7 @@ test('pairing and reconnect try LAN, Tailscale, named and quick one tier at a ti
     assert.deepEqual(probes.splice(0), order.slice(0, order.indexOf(available) + 1));
   }
   available = home;
-  const result = await resolveBestEndpoint({ ...cfg, allowPublic: false });
+  const result = await resolveBestEndpoint(cfg);
   assert.equal(result.url, home);
   assert.deepEqual(probes, [home]);
 });
@@ -319,4 +310,61 @@ test('unreachable routes still allow a signed alternative and never send a beare
     return signedResponse(options, [cloud]);
   });
   assert.equal((await resolveBestEndpoint(config)).url, cloud);
+});
+
+test('Select mode pins the chosen route without falling back, and Auto mode restores priority order', async t => {
+  const base = normalizeServerConfig(scan(qr(cloud, { local_url: home, endpoints: [tail, fresh] })));
+  const pinnedCloud = normalizeServerConfig({ ...base, preferredUrl: cloud });
+  assert.equal(pinnedCloud.preferredUrl, cloud);
+  assert.equal(pinnedCloud.url, cloud);
+  assert.equal(requiresTailscale(pinnedCloud), false);
+  assert.equal(requiresTailscale(normalizeServerConfig({ ...base, preferredUrl: tail })), true);
+  assert.deepEqual(
+    serverConnections(pinnedCloud, cloud).map(r => [r.url, r.selected, r.current]),
+    [[home, false, false], [tail, false, false], [cloud, true, true], [fresh, false, false]],
+  );
+  // Unknown preferredUrl is dropped back to Auto mode.
+  assert.equal(normalizeServerConfig({ ...base, preferredUrl: 'https://gone.example.com' }).preferredUrl, undefined);
+
+  const probes = [];
+  let cloudOnline = true;
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const { origin } = JSON.parse(options.body);
+    probes.push(origin);
+    if (origin === cloud && !cloudOnline) throw new TypeError('offline');
+    return signedResponse(options, [home, tail, cloud, fresh]);
+  });
+
+  // Pinned to Cloudflare: skips healthy LAN and Tailscale.
+  const selected = await resolveBestEndpoint(pinnedCloud);
+  assert.equal(selected.url, cloud);
+  assert.equal(selected.route, 'remote');
+  assert.deepEqual(probes.splice(0), [cloud]);
+
+  // If pinned route is offline, does not silently fall back to LAN or Tailscale.
+  cloudOnline = false;
+  await assert.rejects(resolveBestEndpoint(pinnedCloud), DeviceUnreachableError);
+  assert.deepEqual(probes.splice(0), [cloud]);
+
+  // Switching back to Auto (preferredUrl cleared) uses LAN first.
+  const auto = normalizeServerConfig({ ...pinnedCloud, preferredUrl: undefined });
+  assert.equal(auto.preferredUrl, undefined);
+  const resolved = await resolveBestEndpoint(auto);
+  assert.equal(resolved.url, home);
+  assert.equal(resolved.route, 'lan');
+  assert.deepEqual(probes.splice(0), [home]);
+});
+
+test('Select mode also works for legacy manual profiles', async t => {
+  const legacy = normalizeServerConfig({ token, localUrls: [home], remoteUrl: cloud, preferredUrl: cloud });
+  assert.equal(legacy.preferredUrl, cloud);
+  const probes = [];
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    probes.push(url);
+    return Response.json({ ok: true });
+  });
+  const resolved = await resolveBestEndpoint(legacy);
+  assert.equal(resolved.url, cloud);
+  assert.equal(resolved.route, 'remote');
+  assert.deepEqual(probes, [cloud + '/api/health']);
 });
