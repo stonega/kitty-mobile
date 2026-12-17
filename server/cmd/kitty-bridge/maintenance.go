@@ -17,7 +17,6 @@ import (
 
 const (
 	setupCommand   = "setup"
-	qrcodeCommand  = "qrcode"
 	startCommand   = "start"
 	restartCommand = "restart"
 	stopCommand    = "stop"
@@ -37,7 +36,7 @@ type maintenanceOptions struct {
 // Never let a misspelled maintenance command fall through to starting a server.
 func parseMaintenance(fs *flag.FlagSet, args []string) (maintenanceOptions, error) {
 	var opt maintenanceOptions
-	actions := []string{setupCommand, qrcodeCommand, startCommand, restartCommand, stopCommand, reinstall, serviceOnly, resetConfig, uninstall}
+	actions := []string{setupCommand, startCommand, restartCommand, stopCommand, reinstall, serviceOnly, resetConfig, uninstall}
 	for _, name := range actions {
 		if len(args) > 0 && args[0] == name {
 			args = append([]string{"-" + name}, args[1:]...)
@@ -45,7 +44,6 @@ func parseMaintenance(fs *flag.FlagSet, args []string) (maintenanceOptions, erro
 		}
 	}
 	fs.Bool(setupCommand, false, "Configure the bridge, then choose whether to start it and print the pairing QR")
-	fs.Bool(qrcodeCommand, false, "Print the pairing QR in a private terminal and exit")
 	fs.Bool(startCommand, false, "Start the saved background bridge or installed user service")
 	fs.Bool(restartCommand, false, "Restart the background bridge or installed user service")
 	fs.Bool(stopCommand, false, "Stop the background bridge or installed user service")
@@ -66,7 +64,7 @@ func parseMaintenance(fs *flag.FlagSet, args []string) (maintenanceOptions, erro
 	maintenance, other := false, ""
 	fs.Visit(func(f *flag.Flag) {
 		switch f.Name {
-		case setupCommand, qrcodeCommand, startCommand, restartCommand, stopCommand, reinstall, serviceOnly, resetConfig, uninstall, purge, "install-dir", "yes", "dry-run":
+		case setupCommand, startCommand, restartCommand, stopCommand, reinstall, serviceOnly, resetConfig, uninstall, purge, "install-dir", "yes", "dry-run":
 			maintenance = true
 		default:
 			other = f.Name
@@ -87,9 +85,9 @@ func parseMaintenance(fs *flag.FlagSet, args []string) (maintenanceOptions, erro
 		}
 	}
 	if opt.action == "" {
-		return opt, errors.New("choose setup, qrcode, start, restart, stop, uninstall, reset-config, reinstall or uninstall-service")
+		return opt, errors.New("choose setup, start, restart, stop, uninstall, reset-config, reinstall or uninstall-service")
 	}
-	if (opt.action == qrcodeCommand || opt.action == startCommand || opt.action == restartCommand || opt.action == stopCommand) && (opt.yes || opt.dryRun) {
+	if (opt.action == startCommand || opt.action == restartCommand || opt.action == stopCommand) && (opt.yes || opt.dryRun) {
 		return opt, fmt.Errorf("%s does not accept --yes or --dry-run", opt.action)
 	}
 	if opt.action == setupCommand && opt.yes {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"os/exec"
@@ -233,6 +234,88 @@ func watchRegistration(ctx context.Context, path string, cancel context.CancelFu
 				cancel()
 				return
 			}
+		}
+	}
+}
+
+// runSavedBridges supervises all enabled connections from setup-<hash>.json in
+// the foreground (used by systemd/launchd user services so all connections
+// auto-start at login and shut down together on SIGTERM).
+func runSavedBridges(ctx context.Context, base api.Config, progress io.Writer) error {
+	token, err := loadOrCreateToken(base.Token)
+	if err != nil {
+		return fmt.Errorf("initialize auth token: %w", err)
+	}
+	base.Token = token
+	saved, err := savedConnections(token)
+	if err != nil {
+		return err
+	}
+	plan := mergeConnections(nil, saved)
+	choices := plan.ordered(false)
+	if len(choices) == 0 {
+		log.Print("No enabled connections in saved setup. Run kitty-bridge to configure connections.")
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	for _, choice := range choices {
+		c := choice
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			superviseChoice(ctx, base, c, progress)
+		}()
+	}
+	wg.Wait()
+	return nil
+}
+
+func superviseChoice(ctx context.Context, base api.Config, choice setupChoice, progress io.Writer) {
+	model := uiModel{base: base, port: choice.Port, mode: choice.Mode, named: choice.Named}
+	delay := 3 * time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if choice.Mode == namedTunnel {
+			if route := tunnel.FindNamedRoute(choice.Port); route.Name != "" {
+				choice.Named = route
+				model.named = route
+			}
+		}
+		if !choice.valid() {
+			log.Printf("skipping %s: connection settings changed, run kitty-bridge to update", model.title(choice.Mode))
+			return
+		}
+		cfg := model.options()
+		cfg.background = true
+		wasReady := false
+		err := runBridge(ctx, cfg, progress, func(info bridgeInfo) {
+			wasReady = true
+			delay = 3 * time.Second
+			if info.pair.URL != "" {
+				log.Printf("%s ready: %s", model.title(choice.Mode), info.pair.URL)
+			}
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			log.Printf("%s error: %v (retrying in %s)", model.title(choice.Mode), err, delay)
+		} else if wasReady {
+			// Route registration was removed externally (e.g. stopped).
+			return
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		if delay < 30*time.Second {
+			delay = min(30*time.Second, delay*2)
 		}
 	}
 }

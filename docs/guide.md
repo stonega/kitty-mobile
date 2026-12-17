@@ -31,9 +31,9 @@ The [installer](../scripts/install.sh) installs `kitty-bridge` and `cloudflared`
 
 The installer finishes by showing the installation folder (default `~/.local/bin`). If the folder is missing from `PATH`, run the printed `export` command now. Add the same line to `~/.zshrc` for zsh or `~/.bashrc` for bash so new terminals can find `kitty-bridge`.
 
-You can close the setup terminal. The background bridge runs until you run `kitty-bridge stop` or the session ends. If you saved the settings for later, run `kitty-bridge start` and then `kitty-bridge qrcode` to pair. For login autostart, see [Background service](reference.md#background-service).
+You can close the setup terminal. The background bridge runs until you run `kitty-bridge stop` (and enables login autostart when systemd or launchd is available). If you saved the settings for later, run `kitty-bridge start` and then `kitty-bridge` to pair. For service details, see [Background service](reference.md#background-service).
 
-Already installed? Run `~/.local/bin/kitty-bridge setup --dry-run` to check settings, `~/.local/bin/kitty-bridge setup` to repeat setup or just `~/.local/bin/kitty-bridge` to open the picker.
+Already installed? Run `~/.local/bin/kitty-bridge` to show the pairing QR directly and press **C** to update connections, **S** to start/stop, or **M** to manage autostart and installation. Run `~/.local/bin/kitty-bridge setup --dry-run` to check settings or `~/.local/bin/kitty-bridge setup` to repeat setup.
 
 | Connection | `setup` | Regular picker | When to use it |
 | --- | --- | --- | --- |
@@ -91,13 +91,13 @@ Keep the pairing QR and terminal history private. The QR contains the token that
 
 ### Use one computer on several networks
 
-With an updated bridge and app, scan once for each computer. Its device key stays the same across restarts, address changes and token rotation. Running bridges under the same user configuration and token can advertise multiple addresses. The phone tries **LAN (same Wi-Fi) → Tailscale → Cloudflare Named Tunnel → Quick Tunnel**. If LAN works, the phone connects directly without probing a remote address for that computer. It skips public addresses unless **Allow public addresses** is on. A first scan with a public primary URL enables that option. If the QR starts with Tailscale, turn it on yourself to allow Cloudflare fallback.
+With an updated bridge and app, scan once for each computer. Its device key stays the same across restarts, address changes and token rotation. Running bridges under the same user configuration and token can advertise multiple addresses. The phone tries **LAN (same Wi-Fi) → Tailscale → Cloudflare Named Tunnel → Quick Tunnel**. If LAN works, the phone connects directly without probing a remote address for that computer.
 
-**When the computer changes Wi-Fi**, leave the LAN bridge running. The phone learns its new LAN address through any reachable, permitted Tailscale or Cloudflare connection, even for other paired computers. It checks when the app returns to the foreground and every 30 seconds while open, pausing while you edit a server. A verified update replaces the old IP and keeps your name and access choices. If a remote connection reveals a new LAN address, the app tries it immediately. An open terminal keeps its remote connection until the LAN socket is ready.
+**When the computer changes Wi-Fi**, leave the LAN bridge running. The phone learns its new LAN address through any reachable Tailscale or Cloudflare connection, even for other paired computers. It checks when the app returns to the foreground and every 30 seconds while open, pausing while you edit a server. A verified update replaces the old IP and keeps your custom name. If a remote connection reveals a new LAN address, the app tries it immediately. An open terminal keeps its remote connection until the LAN socket is ready.
 
-**If you only use LAN**, join the computer’s new Wi-Fi, run `kitty-bridge qrcode` again and scan the new code from **Settings → Add Server**. With the same device key and token, the app verifies and saves the new LAN address automatically. An old QR left in terminal history still contains the previous address.
+**If you only use LAN**, join the computer’s new Wi-Fi, run `kitty-bridge` again and scan the new code from **Settings → Add Server**. With the same device key and token, the app verifies and saves the new LAN address automatically. An old QR left in terminal history still contains the previous address.
 
-**No Tailscale on your phone yet?** You can still add the computer. The app tries other allowed addresses. If none are reachable, it saves the new device and verifies it automatically when reachable. Install Tailscale on your phone and join the same network as the computer to use its private address. A rejected device signature prevents pairing.
+**No Tailscale on your phone yet?** You can still add the computer. The app tries other available addresses. If none are reachable, it saves the new device and verifies it automatically when reachable. Install Tailscale on your phone and join the same network as the computer to use its private address. A rejected device signature prevents pairing.
 
 **If the token changed or the QR has no LAN address**, scan a fresh QR and tap **Test & Update**. The app matches the device key and preserves your custom name. A new device uses **Test & Add**. A failed test leaves the previous record intact.
 
@@ -111,7 +111,7 @@ Older profiles support manual LAN addresses and one remote URL. If exactly one o
 2. Follow any first-use prompt for [MagicDNS and HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates). Issuing a certificate records your device's full DNS name in public certificate logs. Access to the bridge stays private.
 3. [Pair your phone](#pair-your-phone). Keep Tailscale connected, turn off Wi-Fi on the phone and refresh the sessions. Look for `REMOTE`. Press `Ctrl+C` on the computer to stop the bridge and its Serve session. The address stays the same across restarts unless the DNS name or port changes.
 
-If all previous routes are offline, scan the Tailscale QR and tap **Test & Update** if prompted. Turn off **Allow public addresses** to avoid using a public fallback. This setting does not stop any running Cloudflare tunnel.
+If all previous routes are offline, scan the Tailscale QR and tap **Test & Update** if prompted.
 
 If the bridge predates `-tailscale`, start `tailscale serve --https=8787 8787` in a separate terminal. Use the HTTPS URL it prints with `~/.local/bin/kitty-bridge -addr 127.0.0.1:8787 -public-url https://laptop.example.ts.net:8787`, replacing the example URL. See [permissions, existing Serve configurations and autostart](reference.md#tailscale-serve).
 
@@ -236,7 +236,7 @@ Only pair trusted computers. ADB grants shell, app installation and screenshot a
 | `kitty-bridge start` | Start the saved background connections. Older setup profiles also gain LAN by default unless explicitly disabled. Run `kitty-bridge setup` first on a new computer. |
 | `kitty-bridge restart` | Restart the background connections, or start them if stopped. A Quick Tunnel gets a new address. |
 | `kitty-bridge stop` | Stop the background connections and keep their settings. |
-| `kitty-bridge qrcode` | Print the pairing QR with the computer name and live connection URLs in phone priority order, then exit. The bridge keeps running. |
+| `kitty-bridge` | Show the pairing QR directly with live connections in phone priority order. Press **C** to update connections, **P** to hide/show QR, **S** to start/stop, **M** to manage autostart and installation, or **Q** to quit while leaving the bridge running. |
 
 These commands manage the background connections for the current token together. With no setup connections, the start, restart and stop commands control the [installed user service](reference.md#background-service) if present.
 

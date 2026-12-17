@@ -56,7 +56,7 @@ The installer shows the installation folder at the end (default `~/.local/bin`).
 2. In Kitty Mobile, tap **Configure Connection** for your first computer or **Settings → Add** for another. Tap **Scan kitty-bridge Pairing QR**, scan the code and tap **Test & Add**.
 3. Open an idle shell on your phone and run `pwd`. Check that the output also appears in the same Kitty session on your computer.
 
-**Keep the QR code private.** It contains the access token that lets a device run commands on your computer. Run `~/.local/bin/kitty-bridge qrcode` to show the code again or `~/.local/bin/kitty-bridge stop` to stop the background bridge.
+**Keep the QR code private.** It contains the access token that lets a device run commands on your computer. Run `~/.local/bin/kitty-bridge` to show the QR code and update connections, or `~/.local/bin/kitty-bridge stop` to stop the background bridge.
 
 **Update the app and bridge together.** Starting with v0.16.0, paired devices can [preview files](docs/guide.md#preview-files-in-terminal-output) outside the current project without desktop approval. Use `-preview-root` to limit previews to specific directories. Paired devices can still run terminal commands.
 

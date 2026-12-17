@@ -94,6 +94,18 @@ func TestServicePreviewPolicy(t *testing.T) {
 	}
 }
 
+func TestServiceUseSavedSetup(t *testing.T) {
+	cfg := Config{UseSavedSetup: true}
+	args := cfg.bridgeArgs()
+	if strings.Join(args, " ") != "-qr=false -saved" {
+		t.Fatalf("unexpected bridgeArgs for UseSavedSetup: %v", args)
+	}
+	unit := RenderSystemdUnit("/bin/kitty-bridge", "/config/env", args)
+	if !strings.Contains(unit, "ExecStart=/bin/kitty-bridge -qr=false -saved") {
+		t.Fatalf("systemd unit missing -saved:\n%s", unit)
+	}
+}
+
 func TestRenderEnvFile(t *testing.T) {
 	withCF := RenderEnvFile(true)
 	if !strings.Contains(withCF, "\nKITTY_BRIDGE_TUNNEL=1\n") {

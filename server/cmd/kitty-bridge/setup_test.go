@@ -177,7 +177,7 @@ func TestSetupSaveForLater(t *testing.T) {
 	m := testModel(t)
 	m.base.Token = ""
 	out := setupTranscript(t, m, "y\n4\np\n9876\ny\nc\nN\n")
-	for _, label := range []string{"HTTP on all interfaces · Port 9876", "N  Save for later", "Settings saved", "kitty-bridge start", "kitty-bridge qrcode"} {
+	for _, label := range []string{"HTTP on all interfaces · Port 9876", "N  Save for later", "Settings saved", "kitty-bridge start", "kitty-bridge"} {
 		if !strings.Contains(out, label) {
 			t.Fatalf("missing %q in %s", label, out)
 		}
@@ -617,7 +617,7 @@ func TestSetupWifiAndPairRunningBridge(t *testing.T) {
 		!strings.Contains(out, "Test & Add") || !strings.Contains(out, "Test & Update") {
 		t.Fatal("setup should leave the phone pairing instructions below the QR")
 	}
-	for _, label := range []string{"[1/4]", "Kitty settings ready", "[2/4]", "[3/4]", "[4/4]", "LAN · Trusted networks only", "Keep the original process running", url, "Setup complete", "kitty-bridge stop", "kitty-bridge qrcode", "=^.^="} {
+	for _, label := range []string{"[1/4]", "Kitty settings ready", "[2/4]", "[3/4]", "[4/4]", "LAN · Trusted networks only", "Keep the original process running", url, "Setup complete", "kitty-bridge stop", "kitty-bridge", "=^.^="} {
 		if !strings.Contains(out, label) {
 			t.Fatalf("missing %q in %s", label, out)
 		}
@@ -690,10 +690,11 @@ func TestInlinePickerAndPairingExit(t *testing.T) {
 	for _, msg := range []tea.Msg{tea.KeyPressMsg{Code: 'q'}, exitRequest{}} {
 		m := testModel(t)
 		m.Update(tea.WindowSizeMsg{Width: 120, Height: 48})
-		if view := m.View(); view.AltScreen || lg.Height(view.Content) > 12 {
-			t.Fatal("picker should only use its own rows")
+		if view := m.View(); view.AltScreen || lg.Height(view.Content) > 20 {
+			t.Fatal("home view should only use its own rows")
 		}
-		m.page = pairExisting
+		m.page = home
+		m.routes = []liveRoute{{mode: namedTunnel, url: "https://bridge.example"}}
 		m.qr = "test-qr"
 		m.info.pair = pairingPayload{URL: "https://bridge.example", Token: "test-token"}
 		if view := m.View(); view.AltScreen || !strings.Contains(view.Content, m.qr) {

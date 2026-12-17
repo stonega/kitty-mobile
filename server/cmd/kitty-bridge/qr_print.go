@@ -57,7 +57,7 @@ func (w *setupWizard) pairingInstructions() string {
 		highlight("1") + "  " + t("Open Kitty Mobile → Settings → Add Server.", "打开 Kitty Mobile → 设置 → 新增服务器。"),
 		highlight("2") + "  " + t("Tap Scan kitty-bridge Pairing QR and scan the code above.", "点「扫描 kitty-bridge 配对二维码」，扫描上方二维码。"),
 		highlight("3") + "  " + t("New computer? Tap Test & Add. Tap Test & Update only if prompted.", "新电脑点「测试并添加」。已配对电脑会自动同步局域网地址，按需点「测试并更新」。"),
-		highlight("kitty-bridge qrcode") + t("  Show QR again    ", "  再次显示配对码    ") + highlight("kitty-bridge stop") + t("  Stop bridge", "  停止桥接"),
+		highlight("kitty-bridge") + t("  Show QR & status    ", "  查看配对码与状态    ") + highlight("kitty-bridge stop") + t("  Stop bridge", "  停止桥接"),
 	}, "\n")
 }
 
@@ -165,7 +165,7 @@ func printPairingAbove(out io.Writer, pair pairingPayload, instructions string, 
 	}
 	code := pairingQR(pair, w, rows)
 	if code == "" || lg.Width(code) > w {
-		return errors.New("enlarge your terminal and run kitty-bridge qrcode")
+		return errors.New("enlarge your terminal and run kitty-bridge")
 	}
 	_, err := fmt.Fprintln(out, lg.NewStyle().Foreground(paper).Background(ink).Render(code))
 	return err

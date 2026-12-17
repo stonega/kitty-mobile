@@ -31,6 +31,7 @@ type Config struct {
 	ExecutablePath string
 	Run            Runner
 	OverwriteEnv   bool
+	UseSavedSetup  bool   // Supervise connections saved by kitty-bridge setup.
 	TailscalePort  uint16 // Zero keeps the default service configuration.
 	PreviewPolicy  string
 	PreviewRoots   []string
@@ -40,6 +41,9 @@ type Config struct {
 // env file while overriding its LAN and Cloudflare settings.
 func (cfg Config) bridgeArgs() []string {
 	args := []string{"-qr=false"}
+	if cfg.UseSavedSetup {
+		args = append(args, "-saved")
+	}
 	if cfg.PreviewPolicy != "" {
 		args = append(args, "-preview-policy="+cfg.PreviewPolicy)
 	}
@@ -252,7 +256,7 @@ func Install(cfg Config) (string, error) {
 func installLinux(cfg Config) (string, error) {
 	envPath := EnvFilePath(cfg.ConfigDir)
 	cfPath := CloudflaredConfigPath(cfg.HomeDir)
-	if cfg.TailscalePort != 0 {
+	if cfg.TailscalePort != 0 || cfg.UseSavedSetup {
 		cfPath = ""
 	}
 	createdEnv, tunnelAuto, err := EnsureEnvFile(envPath, cfPath, cfg.OverwriteEnv)
@@ -272,8 +276,8 @@ func installLinux(cfg Config) (string, error) {
 	if out, err := cfg.Run("systemctl", "--user", "daemon-reload"); err != nil {
 		return "", fmt.Errorf("systemctl --user daemon-reload failed: %w (%s)", err, out)
 	}
-	if cfg.TailscalePort != 0 {
-		// enable --now alone leaves an already running public tunnel in place.
+	if cfg.TailscalePort != 0 || cfg.UseSavedSetup {
+		// enable --now alone leaves an already running process with old settings in place.
 		for _, action := range []string{"enable", "restart"} {
 			if out, err := cfg.Run("systemctl", "--user", action, SystemdUnitName); err != nil {
 				return "", fmt.Errorf("systemctl --user %s %s failed: %w (%s)", action, SystemdUnitName, err, out)
@@ -301,7 +305,7 @@ func installLinux(cfg Config) (string, error) {
 
 func installDarwin(cfg Config) (string, error) {
 	cfPath := CloudflaredConfigPath(cfg.HomeDir)
-	hasCF := cfg.TailscalePort == 0 && fileExists(cfPath)
+	hasCF := cfg.TailscalePort == 0 && !cfg.UseSavedSetup && fileExists(cfPath)
 
 	plistPath := LaunchdPlistPath(cfg.HomeDir)
 	if err := os.MkdirAll(filepath.Dir(plistPath), 0o755); err != nil {

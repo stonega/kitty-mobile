@@ -45,6 +45,7 @@ type setupPrompt struct {
 	plan     connectionPlan
 	kitty    setupPlan
 	menu     setupMenu
+	fromUI   bool
 	width    int
 	color    bool
 	selected int
@@ -56,7 +57,7 @@ func (w *setupWizard) prompt(menu setupMenu) string {
 }
 
 func (w *setupWizard) runPrompt(p *setupPrompt) string {
-	p.ui, p.plan, p.width = w.uiModel, w.plan, 80
+	p.ui, p.plan, p.fromUI, p.width = w.uiModel, w.plan, w.fromUI, 80
 	if p.menu == connectionMenu {
 		p.selected = w.connectionCursor
 		w.connectionCursor = 0
@@ -125,13 +126,24 @@ func (p *setupPrompt) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "enter", "ctrl+j":
 			p.answer = options[p.selected].key
 			return p, tea.Quit
-		case "q", "esc", "ctrl+c", "ctrl+d":
+		case "esc":
+			if p.fromUI && (p.menu == connectionMenu || p.menu == editMenu) {
+				p.answer = "b"
+				return p, tea.Quit
+			}
+			p.answer = "q"
+			return p, tea.Quit
+		case "q", "ctrl+c", "ctrl+d":
 			p.answer = "q"
 			return p, tea.Quit
 		default:
 			for i, opt := range options {
 				if key == opt.key {
 					p.selected = i
+					if p.fromUI && (p.menu == connectionMenu || (p.menu == editMenu && key == "b")) {
+						p.answer = key
+						return p, tea.Quit
+					}
 					break
 				}
 			}
@@ -269,12 +281,16 @@ func (p *setupPrompt) options() (string, []setupOption) {
 		name, color := p.ui.connectionLabel(mode)
 		return setupOption{key, name, detail, color}
 	}
+	lastAction := setupOption{"c", t("Continue", "继续"), t("Review connections", "确认连接配置"), accent}
+	if p.fromUI {
+		lastAction = setupOption{"b", t("Back", "返回"), t("Return to QR code", "返回配对码界面"), dim}
+	}
 	opts := []setupOption{
 		option("1", tailnet, t("Private HTTPS · Tailscale account\nInstall on phone and computer", "私网 HTTPS · 需要 Tailscale 账号\n手机和电脑都要安装并加入同一私网")),
 		option("2", namedTunnel, t("Fixed public HTTPS · Cloudflare account\nDomain managed by Cloudflare required", "固定公网 HTTPS · 需要 Cloudflare 账号\n域名须由 Cloudflare 托管")),
 		option("3", quickTunnel, t("Temporary public HTTPS · URL changes\nNo account or domain required", "临时公网 HTTPS · 免账号和域名\n重启后地址会变化")),
 		option("4", lan, lanDetail),
-		{"c", t("Continue", "继续"), t("Review connections", "确认连接配置"), accent},
+		lastAction,
 	}
 	return t("Configure connections", "配置连接"), opts
 }
@@ -299,8 +315,12 @@ func (p *setupPrompt) View() tea.View {
 		nameWidth = max(nameWidth, lg.Width(opt.name))
 	}
 	w := max(1, p.width-1)
+	heading := style(accent, step) + " " + style(strong, title)
+	if p.fromUI {
+		heading = style(strong, title)
+	}
 	lines := []string{
-		style(accent, step) + " " + style(strong, title),
+		heading,
 		style(dim, t("Use ↑/↓ to choose, Enter to confirm.", "用 ↑/↓ 选择，按 Enter 确认。")),
 		"",
 	}
@@ -308,11 +328,18 @@ func (p *setupPrompt) View() tea.View {
 		lines[1] = style(dim, t("↑/↓ Move   Enter Confirm   L 中文", "↑/↓ 移动   Enter 确认   L English"))
 		lines = append(lines, p.ui.kittyDetails(p.kitty), "")
 	} else if p.menu == connectionMenu {
-		lines[1] = style(dim, t("↑/↓ Move   Space Toggle   Enter Edit", "↑/↓ 移动   空格 开关   Enter 编辑"))
+		if p.fromUI {
+			lines[1] = style(dim, t("↑/↓ Move   Space Toggle   1–4 / Enter Edit   B / Esc Back", "↑/↓ 移动   空格 开关   1–4 / Enter 编辑   B / Esc 返回"))
+		} else {
+			lines[1] = style(dim, t("↑/↓ Move   Space Toggle   Enter Edit   C Continue   Q Cancel", "↑/↓ 移动   空格 开关   Enter 编辑   C 继续   Q 取消"))
+		}
 		lines[2] = style(dim, t("Enabled connections run together. Your phone tries LAN first, then 1–3.", "已启用的连接会同时运行。手机优先尝试局域网，再依次尝试 1–3。"))
 		lines = append(lines, "")
 	}
 	for i, opt := range options {
+		if p.menu == connectionMenu && (opt.key == "c" || opt.key == "b") {
+			lines = append(lines, "")
+		}
 		marker := "  "
 		name := style(strong, opt.name)
 		if i == p.selected {
@@ -322,7 +349,7 @@ func (p *setupPrompt) View() tea.View {
 		key := style(opt.color, strings.ToUpper(opt.key))
 		label := marker + key + "  " + name
 		col := 5 + nameWidth + 2
-		if p.menu == connectionMenu && opt.key != "c" {
+		if p.menu == connectionMenu && opt.key != "c" && opt.key != "b" {
 			state := style(dim, t("[off]", "[关]"))
 			if p.plan.enabled(connectionOrder[i]) || (connectionOrder[i] == lan && !p.plan[lan].Disabled) {
 				state = style(accent, t("[on] ", "[开]"))
@@ -342,8 +369,12 @@ func (p *setupPrompt) View() tea.View {
 		}
 		detail = lg.Wrap(detail, max(1, w-col), "")
 		prefix := label + strings.Repeat(" ", col-lg.Width(label))
+		detailStyle := dim
+		if i == p.selected && p.menu != connectionMenu {
+			detailStyle = opt.color
+		}
 		for line := range strings.SplitSeq(detail, "\n") {
-			lines = append(lines, prefix+style(opt.color, line))
+			lines = append(lines, prefix+style(detailStyle, line))
 			prefix = indent
 		}
 	}

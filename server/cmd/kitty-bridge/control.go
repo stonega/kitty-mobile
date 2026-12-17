@@ -7,7 +7,11 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"runtime"
 	"slices"
+	"strings"
+	"time"
 
 	"github.com/stonega/kitty-mobile/server/internal/service"
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
@@ -198,15 +202,35 @@ func controlBridge(action, token string, out io.Writer, zh bool) error {
 		// Retain live workers from older setups, respecting deferred edits.
 		err = saveConnections(token, plan.ordered(true))
 	}
-	if running && action == stopCommand {
-		// A changed tunnel configuration must never prevent a stop.
-		if err != nil {
+	svcState := service.Inspect(service.Config{})
+	svcInstalled := svcState != service.NotInstalled && svcState != service.Unknown
+	svcRunning := svcState == service.Running || svcState == service.Loaded
+
+	if action == stopCommand {
+		if running && err != nil {
 			fmt.Fprintln(out, t("Could not save current settings. Run kitty-bridge setup before starting again.", "无法保存当前设置。请使用 kitty-bridge setup 重新配置。"))
 		}
-		if err := stopSetupBridges(token); err != nil {
-			return err
+		stoppedAny := false
+		if svcRunning {
+			if err := service.Control(service.Config{}, stopCommand); err != nil {
+				return err
+			}
+			stoppedAny = true
 		}
-		fmt.Fprintln(out, t("Bridge stopped.", "桥接已停止。"))
+		if running {
+			if err := stopSetupBridges(token); err != nil {
+				return err
+			}
+			stoppedAny = true
+		}
+		if stoppedAny {
+			fmt.Fprintln(out, t("Bridge stopped.", "桥接已停止。"))
+			return nil
+		}
+		if len(plan) == 0 && !svcInstalled {
+			return controlUserService(action, out, zh)
+		}
+		fmt.Fprintln(out, t("Bridge already stopped.", "桥接已停止。"))
 		return nil
 	}
 	if err != nil {
@@ -214,10 +238,6 @@ func controlBridge(action, token string, out io.Writer, zh bool) error {
 	}
 	if len(plan) == 0 {
 		return controlUserService(action, out, zh)
-	}
-	if action == stopCommand {
-		fmt.Fprintln(out, t("Bridge already stopped.", "桥接已停止。"))
-		return nil
 	}
 	if _, configured := plan[lan]; !configured && len(plan.ordered(false)) > 0 {
 		plan.ensureLAN(routesForToken(token))
@@ -228,12 +248,39 @@ func controlBridge(action, token string, out io.Writer, zh bool) error {
 	}
 	choices := plan.ordered(false)
 	if len(choices) == 0 {
-		if running && action == restartCommand {
+		if (running || svcRunning) && action == restartCommand {
+			if svcRunning {
+				if err := service.Control(service.Config{}, stopCommand); err != nil {
+					return err
+				}
+			}
 			if err := stopSetupBridges(token); err != nil {
 				return err
 			}
 		}
-		fmt.Fprintln(out, t("No enabled connections. Run kitty-bridge setup to enable one.", "尚未启用连接。运行 kitty-bridge setup 可启用。"))
+		fmt.Fprintln(out, t("No enabled connections. Run kitty-bridge to configure one.", "尚未启用连接。运行 kitty-bridge 可配置连接。"))
+		return nil
+	}
+	if svcInstalled {
+		if action == startCommand && svcRunning {
+			fmt.Fprintln(out, t("Bridge already running.", "桥接已在运行。"))
+			return nil
+		}
+		// Stop any legacy detached workers before handing over to the user service.
+		if running && !svcRunning {
+			if err := stopSetupBridges(token); err != nil {
+				return err
+			}
+		}
+		svcAction := action
+		if action == restartCommand && !svcRunning {
+			svcAction = startCommand
+		}
+		if err := service.Control(service.Config{}, svcAction); err != nil {
+			return err
+		}
+		waitForRoutes(token, 4*time.Second)
+		fmt.Fprintln(out, t("Bridge running. Run kitty-bridge to view the pairing QR.", "桥接已在后台运行。运行 kitty-bridge 查看配对码。"))
 		return nil
 	}
 	if running && action == startCommand {
@@ -252,7 +299,76 @@ func controlBridge(action, token string, out io.Writer, zh bool) error {
 	if err := m.launchConnections(choices, running && action == restartCommand, out); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, t("Bridge running. Use kitty-bridge qrcode to pair.", "桥接已在后台运行。使用 kitty-bridge qrcode 配对。"))
+	fmt.Fprintln(out, t("Bridge running. Run kitty-bridge to view the pairing QR.", "桥接已在后台运行。运行 kitty-bridge 查看配对码。"))
+	return nil
+}
+
+func canManageUserService() bool {
+	if os.Getenv("KITTY_BRIDGE_NO_SERVICE") != "" {
+		return false
+	}
+	exe, err := os.Executable()
+	if err != nil || strings.HasSuffix(exe, ".test") {
+		return false
+	}
+	switch runtime.GOOS {
+	case "linux":
+		_, err := exec.LookPath("systemctl")
+		return err == nil
+	case "darwin":
+		_, err := exec.LookPath("launchctl")
+		return err == nil
+	default:
+		return false
+	}
+}
+
+func tryInstallSavedService() bool {
+	if !canManageUserService() {
+		return false
+	}
+	_, err := service.Install(service.Config{UseSavedSetup: true})
+	return err == nil
+}
+
+func waitForRoutes(token string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if routes := routesForToken(token); len(routes) > 0 && routes[0].url != "" {
+			return true
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	return len(routesForToken(token)) > 0
+}
+
+func toggleAutostart(token string, out io.Writer, zh bool) error {
+	m := uiModel{zh: zh}
+	t := m.t
+	state := service.Inspect(service.Config{})
+	if state != service.NotInstalled && state != service.Unknown {
+		msg, err := service.Uninstall(service.Config{})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintln(out, msg)
+		return nil
+	}
+	// Stop any detached workers first so the newly started user service owns the ports cleanly.
+	if err := stopSetupBridges(token); err != nil {
+		return err
+	}
+	cfg := service.Config{}
+	if saved, err := savedConnections(token); err == nil && len(saved) > 0 {
+		cfg.UseSavedSetup = true
+	}
+	msg, err := service.Install(cfg)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(out, msg)
+	waitForRoutes(token, 4*time.Second)
+	fmt.Fprintln(out, t("Login autostart enabled.", "已开启开机自启。"))
 	return nil
 }
 

@@ -52,7 +52,6 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/u
 | `-install-dir DIR` | | `~/.local/bin` | Select the directory for reinstall or uninstall. |
 | `-dry-run` | | off | Preview setup or a maintenance action without writing files. |
 | `-yes` | | off | Explicitly confirm a maintenance action in a script, including permanent deletion if selected. |
-| `-qrcode` | | off | Print the pairing QR and live connection addresses in a private terminal and exit. |
 | `-start` | | off | Start the saved background connections or installed user service. |
 | `-restart` | | off | Restart the background connections or installed user service. |
 | `-stop` | | off | Stop the background connections or installed user service. |
@@ -87,7 +86,7 @@ The bridge stores an Ed25519 seed in `device.key` beside the token. Keep this fi
 
 A v2 JSON QR keeps `url`, `local_url` (when applicable) and `token`. It adds `v`, `device_id` (public key), `name` and any additional live origins in `endpoints`. On small terminals, the compact `km2:` QR carries the key, credential and all live origins separated by `|`. A Quick Tunnel in a multi-address code uses `~slug` for `https://slug.trycloudflare.com`. The app verifies a signed list through the first reachable permitted address.
 
-For a running LAN bridge on all interfaces, the bridge looks up the current private IPv4 address whenever it generates a QR or signs an address list. A visible QR in the interactive picker refreshes automatically. Run `kitty-bridge qrcode` again to replace a code printed before a Wi-Fi change.
+For a running LAN bridge on all interfaces, the bridge looks up the current private IPv4 address whenever it generates a QR or signs an address list. A visible QR in `kitty-bridge` refreshes automatically when Wi-Fi changes.
 
 The app checks paired computers on foreground entry and every 30 seconds while active, pausing during server edits. It uses permitted remote addresses for inactive computers. [Rescan to recover](guide.md#use-one-computer-on-several-networks) if all saved addresses are offline. With the same device key and token, a QR containing a LAN address triggers automatic verification and saving. Keep the original device key when rotating credentials. Restart all bridge processes after rotation. Only processes with the same token contribute to the same address list.
 
@@ -112,7 +111,7 @@ If a provider needs setup, follow the instructions and select **Recheck** to con
 - For Tailscale, install the client on both devices and connect to the same tailnet. **Connect** runs [`tailscale up`](https://tailscale.com/docs/reference/tailscale-cli) when sign-in is needed. Setup checks the device name and Serve port before starting the bridge.
 - For Cloudflare, follow the steps for a [locally managed tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/create-local-tunnel/). If neither configuration file exists, **Create config** uses a tunnel UUID, its credentials file in `~/.cloudflared` and your hostname. Review the proposed `config.yml` before confirming. Create the DNS record in a separate terminal if needed. Existing configurations are preserved. Starting a named tunnel activates all its public routes.
 
-Review the enabled connections and press **Y** followed by **Enter** to start them together in the background. Choose **N** to save the configuration for later and exit without starting a bridge or printing a QR. Run `kitty-bridge start` and then `kitty-bridge qrcode` when ready. If the bridge is running, `kitty-bridge restart` applies the saved settings. **Q** exits without saving connection edits. Changes already applied to `kitty.conf` remain in place.
+Review the enabled connections and press **Y** followed by **Enter** to start them together in the background. Choose **N** to save the configuration for later and exit without starting a bridge or printing a QR. Run `kitty-bridge start` and then `kitty-bridge` when ready. If the bridge is running, `kitty-bridge restart` applies the saved settings. **Q** exits without saving connection edits. Changes already applied to `kitty.conf` remain in place.
 
 For a running background bridge, select **Restart now** to apply all changes, **Keep running** to show the current QR without saving edits or **Quit** to leave without pairing. For a foreground bridge or a bridge managed outside setup, you can show its QR and leave its process running. Setup prints the private QR and exits. Kitty animates the pixel cat’s eyes independently. The QR remains in terminal history. Closing the setup terminal leaves the bridge running. To stop it, run `kitty-bridge stop`. Setup leaves login autostart unchanged. Use the [user service](#background-service) for persistent autostart.
 
@@ -131,7 +130,7 @@ The older `-tunnel` mode retains its LAN listener and named tunnel detection.
 
 ### Pairing and bridge commands
 
-Run `kitty-bridge qrcode` in a private terminal to print a running bridge’s pairing QR once. Beneath the code, the command shows the computer name and each live connection type and URL in phone priority order. Saved connections that are still pending are omitted. The app tries LAN first, then Tailscale, permitted named tunnels and permitted Quick Tunnels. The command exits immediately and leaves the bridge running. The code stays in terminal history and contains your token. Redirected output is refused.
+Run `kitty-bridge` in a private terminal to open the pairing QR UI directly. Alongside the code, it shows the computer name, each live connection type and URL in phone priority order, Kitty socket count, and autostart status. Saved connections that are still pending are omitted. Press **C** to update connections, **P** to hide/show the QR, **S** to start/stop, **M** to manage autostart or installation, or **Q** to quit while leaving the bridge running.
 
 | Command | Action |
 | --- | --- |

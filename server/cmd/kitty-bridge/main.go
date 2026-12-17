@@ -62,6 +62,7 @@ func main() {
 	tunnelName := flag.String("tunnel-name", strings.TrimSpace(os.Getenv("KITTY_BRIDGE_TUNNEL_NAME")), "Start a named Cloudflare Tunnel (cloudflared tunnel run <name>)")
 	quick := flag.Bool("quick", false, "Start a temporary public HTTPS tunnel without a Cloudflare account or domain")
 	showQR := flag.Bool("qr", true, "Print pairing QR code on startup")
+	useSaved := flag.Bool("saved", false, "Supervise saved setup connections in the foreground (used by autostart service)")
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	printToken := flag.Bool("print-token", false, "Print the current auth token and exit")
 	doRotateToken := flag.Bool("rotate-token", false, "Generate and persist a new auth token, print it, and exit")
@@ -82,14 +83,6 @@ func main() {
 		return
 	}
 	switch command {
-	case qrcodeCommand:
-		if !term.IsTerminal(int(os.Stdout.Fd())) || os.Getenv("TERM") == "dumb" {
-			log.Fatal("run kitty-bridge qrcode in a private terminal")
-		}
-		if err := printRunningQR(os.Stdout, existingToken(*token), usesChinese()); err != nil {
-			log.Fatal(err)
-		}
-		return
 	case startCommand, restartCommand, stopCommand:
 		if err := controlBridge(command, existingToken(*token), os.Stdout, usesChinese()); err != nil {
 			log.Fatal(err)
@@ -143,6 +136,8 @@ func main() {
 				log.Fatal("choose a fixed port for the Tailscale service")
 			}
 			cfg.TailscalePort = port
+		} else if saved, err := savedConnections(existingToken(*token)); err == nil && len(saved) > 0 {
+			cfg.UseSavedSetup = true
 		}
 		out, err := service.Install(cfg)
 		if err != nil {
@@ -227,19 +222,68 @@ func main() {
 		}
 		return
 	}
-	if interactive && *showQR && !configured {
-		model, err := runTUI(ctx, cfg.api, displayVersion)
-		if err != nil {
-			log.Fatal(err)
-		}
-		if model != nil && model.maintenance.action != "" {
-			// Restore Ctrl+C before asking for confirmation.
-			stopSignals()
-			if err := model.maintenance.run(model.zh); err != nil {
+	if interactive && *showQR && !configured && !*useSaved {
+		zh := usesChinese()
+		for {
+			model, err := runTUI(ctx, cfg.api, displayVersion, zh)
+			if err != nil {
 				log.Fatal(err)
 			}
+			if model == nil || ctx.Err() != nil {
+				return
+			}
+			zh = model.zh
+			switch model.nextAction {
+			case actionUpdateConnections:
+				stopSignals()
+				var editMode *connection
+				if model.hasEditMode {
+					m := model.editMode
+					editMode = &m
+				}
+				if err := runConnectionUpdate(cfg.api, os.Stdin, os.Stdout, zh, editMode); err != nil {
+					fmt.Fprintln(os.Stderr, model.clean(err.Error()))
+				}
+				ctx, stopSignals = signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+				continue
+			case actionStartBridge:
+				if err := controlBridge(startCommand, existingToken(*token), os.Stdout, zh); err != nil {
+					fmt.Fprintln(os.Stderr, model.clean(err.Error()))
+				}
+				continue
+			case actionStopBridge:
+				if err := controlBridge(stopCommand, existingToken(*token), os.Stdout, zh); err != nil {
+					fmt.Fprintln(os.Stderr, model.clean(err.Error()))
+				}
+				continue
+			case actionRestartBridge:
+				if err := controlBridge(restartCommand, existingToken(*token), os.Stdout, zh); err != nil {
+					fmt.Fprintln(os.Stderr, model.clean(err.Error()))
+				}
+				continue
+			case actionToggleAutostart:
+				if err := toggleAutostart(existingToken(*token), os.Stdout, zh); err != nil {
+					fmt.Fprintln(os.Stderr, model.clean(err.Error()))
+				}
+				continue
+			}
+			if model.maintenance.action != "" {
+				// Restore Ctrl+C before asking for confirmation.
+				stopSignals()
+				if err := model.maintenance.run(zh); err != nil {
+					log.Fatal(err)
+				}
+			}
+			return
 		}
-		return
+	}
+	if *useSaved || (!*showQR && !configured) {
+		if saved, err := savedConnections(existingToken(*token)); err == nil && len(mergeConnections(nil, saved).ordered(false)) > 0 {
+			if err := runSavedBridges(ctx, cfg.api, os.Stderr); err != nil && ctx.Err() == nil {
+				log.Fatal(err)
+			}
+			return
+		}
 	}
 	err := runBridge(ctx, cfg, os.Stderr, func(info bridgeInfo) {
 		if !*showQR {

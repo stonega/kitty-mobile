@@ -18,6 +18,7 @@ import (
 
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
+	"github.com/stonega/kitty-mobile/server/internal/service"
 	"golang.org/x/sys/unix"
 )
 
@@ -241,6 +242,7 @@ type setupWizard struct {
 	*uiModel
 	plan             connectionPlan
 	connectionCursor int
+	fromUI           bool
 	input            *bufio.Scanner
 	tty              *os.File
 	out              io.Writer
@@ -344,7 +346,7 @@ func (w *setupWizard) configureConnections() bool {
 		case "l":
 			w.zh = !w.zh
 			continue
-		case "c":
+		case "c", "b":
 			return true
 		case "enable":
 			w.mode = connectionOrder[w.connectionCursor]
@@ -509,6 +511,11 @@ func (w *setupWizard) applyPlan(menu setupMenu, start bool) error {
 	}
 	if menu == disableMenu {
 		if start {
+			if svcState := service.Inspect(service.Config{}); svcState == service.Running || svcState == service.Loaded {
+				if err := service.Control(service.Config{}, stopCommand); err != nil {
+					return err
+				}
+			}
 			if err := stopSetupBridges(token); err != nil {
 				return err
 			}
@@ -523,9 +530,24 @@ func (w *setupWizard) applyPlan(menu setupMenu, start bool) error {
 		if menu == restartMenu {
 			fmt.Fprintln(w.out, t("Existing connections are unchanged. Run kitty-bridge restart to apply the settings.", "当前连接保持不变。运行 kitty-bridge restart 应用保存的配置。"))
 		} else {
-			fmt.Fprintln(w.out, t("Run kitty-bridge start when ready, then kitty-bridge qrcode to pair.", "需要时运行 kitty-bridge start，再运行 kitty-bridge qrcode 扫码配对。"))
+			fmt.Fprintln(w.out, t("Run kitty-bridge start when ready, then kitty-bridge to pair.", "需要时运行 kitty-bridge start，再运行 kitty-bridge 扫码配对。"))
 		}
 		return nil
+	}
+	if menu == restartMenu {
+		fmt.Fprintln(w.out, t("Restarting the background bridge…", "正在重启后台桥接…"))
+	} else {
+		fmt.Fprintln(w.out, t("Starting the background bridge…", "正在启动后台桥接…"))
+	}
+	if canManageUserService() {
+		// Hand off to the user autostart service (systemd/launchd) so all enabled
+		// connections survive reboots and stay managed together.
+		_ = stopSetupBridges(token)
+		if tryInstallSavedService() {
+			waitForRoutes(token, 4*time.Second)
+			fmt.Fprintln(w.out, t("Background bridge ready (autostart enabled). You can close this terminal.", "后台桥接已就绪（已开启开机自启），可以关闭此终端。"))
+			return nil
+		}
 	}
 	var pending []setupChoice
 	for _, c := range w.plan.ordered(false) {
@@ -538,11 +560,6 @@ func (w *setupWizard) applyPlan(menu setupMenu, start bool) error {
 		}
 		pending = append(pending, c)
 	}
-	if menu == restartMenu {
-		fmt.Fprintln(w.out, t("Restarting the background bridge…", "正在重启后台桥接…"))
-	} else {
-		fmt.Fprintln(w.out, t("Starting the background bridge…", "正在启动后台桥接…"))
-	}
 	m := uiModel{base: w.base, zh: w.zh}
 	m.base.Token = token
 	if err := m.launchConnections(pending, menu == restartMenu, w.out); err != nil {
@@ -550,6 +567,100 @@ func (w *setupWizard) applyPlan(menu setupMenu, start bool) error {
 	}
 	fmt.Fprintln(w.out, t("Background bridge ready. You can close this terminal.", "后台桥接已就绪，可以关闭此终端。"))
 	return nil
+}
+
+func clonePlan(p connectionPlan) connectionPlan {
+	cp := make(connectionPlan, len(p))
+	for k, v := range p {
+		cp[k] = v
+	}
+	return cp
+}
+
+func planEqual(a, b connectionPlan) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if bv, ok := b[k]; !ok || bv != v {
+			return false
+		}
+	}
+	return true
+}
+
+// runConnectionUpdate is launched from the QR UI when the user presses 1–4
+// (to edit a specific connection) or C (to manage all connections), then
+// returns so the QR UI reloads with the new state.
+func runConnectionUpdate(base api.Config, in io.Reader, out io.Writer, zh bool, initialMode *connection) error {
+	tty, _ := in.(*os.File)
+	w := setupWizard{uiModel: &uiModel{base: base, port: "8787", zh: zh}, fromUI: true, input: bufio.NewScanner(in), tty: tty, out: out}
+	sockets, _ := kitty.DiscoverSockets(base.SocketGlob)
+	w.sockets = len(sockets)
+	// Only prompt for kitty.conf if something actually needs attention.
+	if plan := inspectSetup(base.SocketGlob); plan.err != nil || plan.conflict != "" || plan.additions != "" {
+		if !w.reviewKitty() {
+			return nil
+		}
+	}
+	token := existingToken(base.Token)
+	active, err := runningChoices(token)
+	if err != nil {
+		fmt.Fprintln(out, w.clean(err.Error()))
+	}
+	saved, err := savedConnections(token)
+	if err != nil {
+		fmt.Fprintln(out, w.clean(err.Error()))
+	}
+	w.plan = mergeConnections(active, saved)
+	w.plan.ensureLAN(routesForToken(token))
+	before := clonePlan(w.plan)
+
+	if initialMode != nil {
+		w.mode = *initialMode
+		w.port = "8787"
+		if entry, ok := w.plan[w.mode]; ok && entry.Port != "" {
+			w.port = entry.Port
+		}
+		w.check()
+		if !w.editConnection() || planEqual(before, w.plan) {
+			return nil
+		}
+		menu := w.confirmStart()
+		answer := w.prompt(menu)
+		if answer == "q" || answer == "r" {
+			return nil
+		}
+		if answer == "n" || menu == disableMenu {
+			return w.applyPlan(menu, answer == "y")
+		}
+		if answer == "y" && menu != pairMenu {
+			return w.applyPlan(menu, true)
+		}
+		return nil
+	}
+
+	for w.configureConnections() {
+		if planEqual(before, w.plan) {
+			return nil
+		}
+		menu := w.confirmStart()
+		answer := w.prompt(menu)
+		if answer == "q" || answer == "r" {
+			return nil
+		}
+		if answer == "n" || menu == disableMenu {
+			return w.applyPlan(menu, answer == "y")
+		}
+		if answer == "y" && menu != pairMenu {
+			if err := w.applyPlan(menu, true); err != nil {
+				fmt.Fprintln(out, w.clean(err.Error()))
+				continue
+			}
+		}
+		return nil
+	}
+	return w.input.Err()
 }
 
 func runSetup(base api.Config, in io.Reader, out io.Writer, zh bool) error {

@@ -76,10 +76,13 @@ func TestPairingQR(t *testing.T) {
 
 func TestKittyImagePairing(t *testing.T) {
 	m := testModel(t)
-	m.page, m.mode, m.info.pair = online, quickTunnel, examplePair()
+	pair := examplePair()
+	m.page = home
+	m.routes = []liveRoute{{mode: quickTunnel, url: pair.URL}}
+	m.info.pair = pair
 	m.Update(tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
 	view := m.View()
-	if view.AltScreen || len(view.Images) != 1 || !strings.Contains(view.Content, "Pair your phone") ||
+	if view.AltScreen || len(view.Images) != 1 || !strings.Contains(view.Content, "Connections") ||
 		strings.Contains(view.Content, "████") || strings.Contains(view.Content, m.info.pair.Token) {
 		t.Fatal("expected one inline image and pairing instructions")
 	}
@@ -87,7 +90,7 @@ func TestKittyImagePairing(t *testing.T) {
 		m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
 		v := m.View()
 		if lg.Width(v.Content) > m.width || lg.Height(v.Content) > m.height {
-			t.Fatalf("pairing layout overflow at %v", size)
+			t.Fatalf("pairing layout overflow at %v: got %dx%d", size, lg.Width(v.Content), lg.Height(v.Content))
 		}
 		for _, img := range v.Images {
 			if img.X+img.Width > m.width || img.Y+img.Height > lg.Height(v.Content) ||
@@ -109,7 +112,11 @@ func TestKittyImagePairing(t *testing.T) {
 	}
 	for _, zh := range []bool{true, false} {
 		m.zh = zh
-		if content := m.View().Content + m.liveHelp(); strings.Contains(content, "V ") || !strings.Contains(content, "Q ") {
+		wantQuit := "Quit"
+		if zh {
+			wantQuit = "退出"
+		}
+		if content := m.View().Content + m.homeFooter(80); strings.Contains(content, "V ") || !strings.Contains(content, wantQuit) {
 			t.Fatal("unexpected pairing shortcuts")
 		}
 	}
@@ -197,7 +204,10 @@ func rasterQR(qr string) *bytes.Buffer {
 
 func TestLoaderBlink(t *testing.T) {
 	m := testModel(t)
-	m.page, m.mode, m.info.pair = online, quickTunnel, examplePair()
+	pair := examplePair()
+	m.page = home
+	m.routes = []liveRoute{{mode: quickTunnel, url: pair.URL}}
+	m.info.pair = pair
 	_, cmd := m.Update(tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
 	if cmd == nil || !m.blinking {
 		t.Fatal("no blink scheduled")

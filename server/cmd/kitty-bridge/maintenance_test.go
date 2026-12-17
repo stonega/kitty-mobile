@@ -23,7 +23,6 @@ func TestMaintenanceFlags(t *testing.T) {
 		"":                                    {},
 		"-addr 127.0.0.1:8787":                {},
 		"setup":                               {action: setupCommand},
-		"qrcode":                              {action: qrcodeCommand},
 		"start":                               {action: startCommand},
 		"restart":                             {action: restartCommand},
 		"stop":                                {action: stopCommand},
@@ -41,8 +40,8 @@ func TestMaintenanceFlags(t *testing.T) {
 			t.Errorf("%q = %+v, %v, want %+v", args, got, err, want)
 		}
 	}
-	for _, args := range []string{"uninstal", "--yes", "-dry-run", "-purge-config", "-reinstall -purge-config",
-		"status", "--status", "start --stop", "restart --yes", "stop --dry-run", "start --addr :8000", "qrcode --yes", "qrcode --start", "status --dry-run", "status --addr :8888", "qrcode --setup",
+	for _, args := range []string{"uninstal", "qrcode", "-qrcode", "--yes", "-dry-run", "-purge-config", "-reinstall -purge-config",
+		"status", "--status", "start --stop", "restart --yes", "stop --dry-run", "start --addr :8000", "status --dry-run", "status --addr :8888",
 		"-tui", "setup --yes", "setup --addr 127.0.0.1:0", "setup --uninstall", "setup --install-dir dir",
 		"uninstall --reinstall", "reset-config -version", "uninstall -addr 127.0.0.1:0", "-uninstall extra",
 		"-uninstall-service --purge-config", "-reset-config --install-dir dir", "uninstall --yes=false extra"} {
@@ -54,28 +53,32 @@ func TestMaintenanceFlags(t *testing.T) {
 
 func TestMaintenanceMenu(t *testing.T) {
 	key := func(r rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: r} }
-	m := &uiModel{page: picker, zh: true, port: "8787", height: 24, width: 80}
-	m.Update(key('a'))
-	if m.page != advanced || !strings.Contains(m.View().Content, "安装管理") {
-		t.Fatal("missing management entry")
-	}
+	m := &uiModel{page: home, zh: true, port: "8787", height: 24, width: 80}
 	m.Update(key('m'))
-	if m.page != manageBridge || !strings.Contains(m.View().Content, "永久删除配置") {
+	if m.page != manageBridge || !strings.Contains(m.View().Content, "永久删除配置") || !strings.Contains(m.View().Content, "开机自启") {
 		t.Fatal("missing maintenance menu")
 	}
 	m.Update(key(tea.KeyEnter))
-	if m.maintenance.action != "" {
+	if m.maintenance.action != "" || m.nextAction != actionNone {
 		t.Fatal("Enter must not choose a default action")
 	}
 	m.Update(key(tea.KeyEsc))
-	if m.page != advanced {
-		t.Fatal("Esc should return to advanced settings")
+	if m.page != home {
+		t.Fatal("Esc should return to home")
 	}
-	for i, want := range []string{reinstall, serviceOnly, resetConfig, uninstall, purge} {
+	m1 := &uiModel{page: manageBridge}
+	if _, cmd := m1.Update(key('1')); cmd == nil || m1.nextAction != actionToggleAutostart {
+		t.Fatalf("choice 1 should toggle autostart, got %+v", m1.nextAction)
+	}
+	m2 := &uiModel{page: manageBridge}
+	if _, cmd := m2.Update(key('2')); cmd == nil || m2.nextAction != actionRestartBridge {
+		t.Fatalf("choice 2 should restart bridge, got %+v", m2.nextAction)
+	}
+	for i, want := range []string{reinstall, resetConfig, uninstall, purge} {
 		m := &uiModel{page: manageBridge}
-		_, cmd := m.Update(key(rune('1' + i)))
+		_, cmd := m.Update(key(rune('3' + i)))
 		if cmd == nil || m.maintenance.action != want || m.maintenance.yes {
-			t.Fatalf("choice %d must still require confirmation, got %+v", i+1, m.maintenance)
+			t.Fatalf("choice %d must still require confirmation, got %+v", i+3, m.maintenance)
 		}
 	}
 }
