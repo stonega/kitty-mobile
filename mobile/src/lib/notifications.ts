@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { AndroidImportance } from 'expo-notifications';
 import * as Notifications from 'expo-notifications';
+import type { NotificationTarget } from './notificationTarget';
 import { translate } from './i18n';
 import type { SelectedWindow } from '../types/kitty';
 
@@ -64,7 +65,8 @@ async function scheduleLocalAlert(
   cooldownMs: number,
   title: string,
   body: string,
-  selected: SelectedWindow
+  selected: SelectedWindow,
+  profileId: string
 ): Promise<void> {
   if (Platform.OS === 'web') return;
   const now = Date.now();
@@ -83,7 +85,7 @@ async function scheduleLocalAlert(
         title,
         body,
         sound: 'default',
-        data: { selected },
+        data: { selected, profileId },
         ...(Platform.OS === 'android' ? { channelId: CHANNEL_ID } : {}),
       },
       trigger: null,
@@ -95,24 +97,27 @@ async function scheduleLocalAlert(
 
 export async function notifyAgentCompleted(
   sessionTitle: string,
-  selected: SelectedWindow
+  selected: SelectedWindow,
+  profileId: string
 ): Promise<void> {
-  const key = `done:${selected.socket}:${selected.window.id}`;
+  const key = `done:${profileId}:${selected.socket}:${selected.window.id}`;
   await scheduleLocalAlert(
     key,
     6000,
     translate('notif.completedTitle'),
     translate('notif.completedBody', { title: sessionTitle }),
-    selected
+    selected,
+    profileId
   );
 }
 
 export async function notifyApprovalNeeded(
   sessionTitle: string,
   snippet: string,
-  selected: SelectedWindow
+  selected: SelectedWindow,
+  profileId: string
 ): Promise<void> {
-  const key = `approval:${selected.socket}:${selected.window.id}`;
+  const key = `approval:${profileId}:${selected.socket}:${selected.window.id}`;
   const cleanSnippet = snippet.replace(/\s+/g, ' ').trim();
   const preview =
     cleanSnippet.length > 90 ? `${cleanSnippet.slice(0, 90)}…` : cleanSnippet;
@@ -121,27 +126,41 @@ export async function notifyApprovalNeeded(
     12000,
     translate('notif.approvalTitle', { title: sessionTitle }),
     preview || translate('notif.approvalFallback'),
-    selected
+    selected,
+    profileId
   );
 }
 
 export function subscribeNotificationTap(
-  onOpenWindow: (selected: SelectedWindow) => void
+  onOpenWindow: (target: NotificationTarget) => void
 ): () => void {
   if (Platform.OS === 'web') return () => {};
+  let lastId: string | undefined;
+  const receive = (response: Notifications.NotificationResponse) => {
+    const request = response.notification.request;
+    if (request.identifier === lastId) return;
+    lastId = request.identifier;
+    const data = request.content.data as Partial<NotificationTarget>;
+    if (data?.selected?.socket && data.selected.window) {
+      onOpenWindow({ selected: data.selected, profileId: data.profileId });
+    }
+    try {
+      Notifications.clearLastNotificationResponse();
+    } catch {
+      // Some native builds only expose the response listener.
+    }
+  };
+  let sub: { remove(): void };
   try {
-    const sub = Notifications.addNotificationResponseReceivedListener((response) => {
-      const data = response.notification.request.content.data as
-        | { selected?: SelectedWindow }
-        | undefined;
-      if (data?.selected?.socket && data?.selected?.window) {
-        onOpenWindow(data.selected);
-      }
-    });
-    return () => {
-      sub.remove();
-    };
+    sub = Notifications.addNotificationResponseReceivedListener(receive);
   } catch {
     return () => {};
   }
+  try {
+    const last = Notifications.getLastNotificationResponse();
+    if (last) receive(last);
+  } catch {
+    // Keep listening for live taps when launch data is unavailable.
+  }
+  return () => sub.remove();
 }

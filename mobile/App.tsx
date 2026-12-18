@@ -5,6 +5,7 @@ import { cleanPreviewCopies } from './src/lib/preview/transfers';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetchServerTheme, resolveBestEndpoint, type ResolvedEndpoint } from './src/lib/api';
+import { notificationProfile, type NotificationTarget } from './src/lib/notificationTarget';
 import { refreshPairedProfiles } from './src/lib/deviceRoutes';
 import { promptDrafts } from './src/lib/promptDrafts';
 import { AppThemeContext, getPresetPalette } from './src/lib/appTheme';
@@ -87,6 +88,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
   const [editingProfile, setEditingProfile] = useState(false);
+  const [tap, setTap] = useState<NotificationTarget | null>(null);
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
   const [selectedOsWindowKey, setSelectedOsWindowKey] = useState<string | null>(null);
   const lastBackPressRef = useRef<number>(0);
@@ -168,10 +170,7 @@ export default function App() {
 
   useEffect(() => {
     initNotifications();
-    return subscribeNotificationTap((win) => {
-      setSelected(win);
-      setRoute('terminal');
-    });
+    return subscribeNotificationTap(setTap);
   }, []);
 
   useEffect(() => {
@@ -321,11 +320,12 @@ export default function App() {
   );
 
   const handleSwitchProfile = useCallback(
-    async (profileId: string) => {
+    async (profileId: string, window?: SelectedWindow) => {
       const target = profiles.find((p) => p.id === profileId);
       if (!target) return;
-      resolveSeqRef.current++;
+      const seq = ++resolveSeqRef.current;
       await persistProfiles(profiles, profileId);
+      if (seq !== resolveSeqRef.current) return;
       if (profileId !== activeProfileId) {
         setSelectedOsWindowKey(null);
       }
@@ -333,10 +333,32 @@ export default function App() {
       setActiveRoute(null);
       setActiveLatencyMs(null);
       setActiveProfileId(profileId);
-      await resolveForProfile(target);
+      const pending = resolveForProfile(target);
+      const resolving = resolveSeqRef.current;
+      const result = await pending;
+      if (window && resolving === resolveSeqRef.current && (result || !target.deviceId)) {
+        setSelected(window);
+        setRoute('terminal');
+      }
     },
     [activeProfileId, profiles, resolveForProfile, persistProfiles]
   );
+
+  useEffect(() => {
+    if (!loaded || !tap) return;
+    const target = notificationProfile(tap, profiles);
+    setTap(null);
+    setRoute('sessions');
+    if (!target) return;
+    if (target === activeProfileId) {
+      if (config) {
+        setSelected(tap.selected);
+        setRoute('terminal');
+      }
+      return;
+    }
+    void handleSwitchProfile(target, tap.selected).catch(() => {});
+  }, [loaded, tap, profiles, activeProfileId, config, handleSwitchProfile]);
 
   const handleChangeHomeLayout = useCallback((mode: HomeLayoutMode) => {
     setHomeLayout(mode);
@@ -485,7 +507,7 @@ export default function App() {
             />
           )}
 
-          {route === 'sessions' && (
+          {(route === 'sessions' || (route === 'terminal' && (!config || !activeProfile || !selected))) && (
             <SessionsScreen
               key={activeProfile?.id}
               config={config}

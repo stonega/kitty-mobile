@@ -291,7 +291,7 @@ export function SessionsScreen({
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
       if (notificationsEnabled) {
-        void notifyAgentCompleted(title, selected);
+        void notifyAgentCompleted(title, selected, profileId);
       }
       setCompletionAlert({ title, selected });
       if (completionTimerRef.current) {
@@ -302,7 +302,7 @@ export function SessionsScreen({
         completionTimerRef.current = null;
       }, 8000);
     },
-    [notificationsEnabled]
+    [notificationsEnabled, profileId]
   );
 
   const togglePin = useCallback((socket: string, windowId: number) => {

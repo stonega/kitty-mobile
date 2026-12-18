@@ -381,7 +381,7 @@ export function TerminalScreen({
                 if (notificationsEnabledRef.current && AppState.currentState !== 'active') {
                   const sessionTitle =
                     msg.title || titleRef.current || activeSelectedRef.current.tabTitle;
-                  void notifyAgentCompleted(sessionTitle, activeSelectedRef.current);
+                  void notifyAgentCompleted(sessionTitle, activeSelectedRef.current, profileId);
                 }
               } else if (msg.status === 'running') {
                 setAgentFinishedBanner(false);
@@ -420,7 +420,7 @@ export function TerminalScreen({
         }, 1800);
       };
     },
-    [sessionKey, activeSelected.socket, activeSelected.window.id, configRef, activeUrlRef,
+    [sessionKey, profileId, activeSelected.socket, activeSelected.window.id, configRef, activeUrlRef,
       onRouteResolvedRef, onKittyColorsUpdateRef, notificationsEnabledRef, titleRef, activeSelectedRef]
   );
 
@@ -649,10 +649,11 @@ export function TerminalScreen({
       void notifyApprovalNeeded(
         title || activeSelected.tabTitle,
         approvalPromptKey,
-        activeSelected
+        activeSelected,
+        profileId
       );
     }
-  }, [activeSelected, approvalPromptKey, notificationsEnabled, title]);
+  }, [activeSelected, approvalPromptKey, notificationsEnabled, profileId, title]);
 
   const showApprovalStrip =
     approvalPromptKey !== null && approvalPromptKey !== dismissedApprovalKey;
