@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-18
+
+### Added
+
+- `kitty-bridge` now opens directly into the live pairing QR code dashboard, showing active connections in phone priority order, Kitty socket count, and login autostart status.
+- Press number keys (`1`–`4`) directly in the `kitty-bridge` QR UI to edit a connection, or `C` to manage all connections (with `Back` returning to the QR UI).
+- Multi-connection background setups are now supervised by the user autostart service (`systemd --user` on Linux, `launchd` on macOS) via `-saved` so connections automatically start at login.
+- Added an Auto/Select route picker in Kitty Mobile and removed the separate allow-public gate.
+
+### Changed
+
+- Removed the standalone `kitty-bridge qrcode` command (run `kitty-bridge` directly instead).
+- Simplified the mobile Desktop Setup Guide to a single setup step since setup starts the bridge directly.
+- Kept clipboard and screenshot previews across terminal switches in Kitty Mobile.
+
+### Fixed
+
+- Scoped notifications, prompt drafts, and recent captures per server profile in Kitty Mobile.
+- Persisted large collections in bounded SecureStore entries on mobile.
+- Checked macOS aliases before applying preview policy on the server.
+
 ## [0.17.0] - 2026-12-16
 
 ### Changed
