@@ -21,9 +21,9 @@ function buildSpeakingFaceSvg(color: string): string {
   const safeColor = color.replace(/["'<>]/g, '');
   return (
     `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">` +
-    `<path d="M 2.5 20.4 C 3.0 18.5 4.2 17.6 5.4 17.0 C 5.8 16.8 5.8 16.2 5.4 15.8 C 3.8 14.3 2.9 12.2 2.9 9.7 C 2.9 5.9 5.8 3.2 9.3 3.2 C 12.1 3.2 13.9 4.9 14.2 7.5 L 15.5 10.4 C 15.8 11.1 15.3 11.8 14.5 11.8 L 13.8 11.8 L 13.8 14.2 C 13.8 15.8 12.8 16.8 11.2 16.8 L 10.4 16.8 C 10.2 17.6 10.6 18.2 11.3 18.6 C 12.1 19.0 12.7 19.6 13.0 20.4" fill="none" stroke="${safeColor}" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>` +
-    `<path d="M 17.3 9.7 C 18.7 11.2 18.7 13.8 17.3 15.3" fill="none" stroke="${safeColor}" stroke-width="1.65" stroke-linecap="round"/>` +
-    `<path d="M 19.8 7.4 C 22.1 10.2 22.1 14.8 19.8 17.6" fill="none" stroke="${safeColor}" stroke-width="1.65" stroke-linecap="round"/>` +
+    `<path d="M 2.3 21.0 C 2.9 19.0 4.2 18.0 5.4 17.4 L 5.4 16.0 C 3.4 14.5 2.4 12.1 2.4 9.4 C 2.4 5.2 5.4 2.3 9.1 2.3 C 11.9 2.3 13.6 4.1 13.9 6.6 L 15.5 9.4 C 15.8 10.0 15.3 10.6 14.6 10.6 L 13.5 10.6 L 13.5 11.6 L 14.2 12.0 L 11.4 13.2 L 14.1 14.5 L 13.7 16.2 C 13.4 17.3 12.4 17.9 11.1 17.9 L 10.2 17.9 L 10.2 18.8 C 11.3 19.3 12.1 20.0 12.5 21.0" fill="none" stroke="${safeColor}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>` +
+    `<path d="M 17.4 10.8 C 18.8 12.1 18.8 14.3 17.4 15.6" fill="none" stroke="${safeColor}" stroke-width="1.5" stroke-linecap="round"/>` +
+    `<path d="M 20.0 8.6 C 22.3 11.2 22.3 15.2 20.0 17.8" fill="none" stroke="${safeColor}" stroke-width="1.5" stroke-linecap="round"/>` +
     `</svg>`
   );
 }
