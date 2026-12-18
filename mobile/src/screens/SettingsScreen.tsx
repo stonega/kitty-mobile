@@ -43,6 +43,7 @@ import { AppSheet, SheetFooter } from '../components/AppSheet';
 import { OpenSourceCredits, type Credit } from '../components/OpenSourceCredits';
 import { TailscaleGuide } from '../components/TailscaleGuide';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { SpeakingFaceIcon } from '../components/SpeakingFaceIcon';
 import { useI18n } from '../lib/i18n';
 import { privacyPolicy } from '../lib/preview/generated/privacyPolicy';
 import { hasPhotoAccess } from '../lib/captureImages';
@@ -757,7 +758,11 @@ export function SettingsScreen({
               { label: t('settings.notificationsLabel'), icon: 'notifications-outline', value: notificationsEnabled, onChange: onToggleNotifications, color: palette.accent },
             ] as const).map(({ label, icon, value, onChange, color }) => (
               <View key={icon} style={styles.toggleRow}>
-                <Ionicons name={icon} size={17} color={value ? color : palette.textMuted} />
+                {icon === 'mic-outline' ? (
+                  <SpeakingFaceIcon variant="outline" size={18} color={value ? color : palette.textMuted} />
+                ) : (
+                  <Ionicons name={icon} size={17} color={value ? color : palette.textMuted} />
+                )}
                 <Text style={[styles.toggleLabel, { color: palette.text }]}>{label}</Text>
                 <Switch
                   accessibilityLabel={label}

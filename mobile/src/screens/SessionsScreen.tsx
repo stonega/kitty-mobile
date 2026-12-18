@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Animated,
   BackHandler,
@@ -26,6 +26,7 @@ import {
   getPrimaryProcessName,
   launchWindow,
   resolveBestEndpoint,
+  sendWindowText,
   setWindowTitle,
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
@@ -34,7 +35,7 @@ import { findLaunchedWindow, getLaunchTarget } from '../lib/sessionLaunch';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
-import { notifyAgentCompleted } from '../lib/notifications';
+import { getWindowTrackingKey, isWindowRunning } from '../lib/completionMonitor';
 import { ButtonLoader } from '../components/ButtonLoader';
 import { KittyLoader } from '../components/KittyLoader';
 import { DialogActions } from '../components/DialogActions';
@@ -68,8 +69,8 @@ interface SessionsScreenProps {
   onChangeDisplayMode: (mode: SessionDisplayMode) => void;
   selectedOsWindowKey?: string | null;
   onSelectOsWindowKey?: (key: string | null) => void;
-  notificationsEnabled?: boolean;
-  onSelectWindow: (selected: SelectedWindow) => void;
+  onSessionsSnapshot?: (instances: KittyInstance[]) => void;
+  onSelectWindow: (selected: SelectedWindow, initialCommand?: string) => void;
   onOpenSettings: () => void;
 }
 
@@ -106,7 +107,7 @@ const LAUNCH_MODES: {
 const AI_APPS = new Set(['codex', 'agy', 'claude', 'opencode', 'gemini', 'aider']);
 
 function getWindowKey(socket: string, windowId: number): string {
-  return `${socket}::${windowId}`;
+  return getWindowTrackingKey(socket, windowId);
 }
 
 function getWindowBadge(win: KittyWindow): { label: string; isRunning: boolean; isAI: boolean } {
@@ -114,13 +115,7 @@ function getWindowBadge(win: KittyWindow): { label: string; isRunning: boolean; 
   const ps = win.program_status?.[0];
   const app = ps?.app || proc;
   const isAI = AI_APPS.has(app.toLowerCase()) || AI_APPS.has(proc.toLowerCase());
-  const state = (ps?.state || '').toLowerCase();
-  const isRunning =
-    win.status === 'running' ||
-    state === 'running' ||
-    state === 'busy' ||
-    state === 'working' ||
-    state === 'thinking';
+  const isRunning = isWindowRunning(win);
   return { label: app, isRunning, isAI };
 }
 
@@ -137,7 +132,7 @@ export function SessionsScreen({
   onChangeDisplayMode,
   selectedOsWindowKey: controlledOsWindowKey,
   onSelectOsWindowKey,
-  notificationsEnabled = true,
+  onSessionsSnapshot,
   onSelectWindow,
   onOpenSettings,
 }: SessionsScreenProps) {
@@ -163,15 +158,10 @@ export function SessionsScreen({
   // Pinned windows state (`${socket}::${windowId}`)
   const [pinnedKeys, setPinnedKeys] = useState<string[]>([]);
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
-
-  // Background agent completion alert state (running -> idle on auto-refresh)
-  const [completionAlert, setCompletionAlert] = useState<{
-    title: string;
-    selected: SelectedWindow;
-  } | null>(null);
-  const prevRunningRef = useRef<Map<string, boolean>>(new Map());
-  const hasBaselineRef = useRef(false);
-  const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onSessionsSnapshotRef = useRef(onSessionsSnapshot);
+  useLayoutEffect(() => {
+    onSessionsSnapshotRef.current = onSessionsSnapshot;
+  }, [onSessionsSnapshot]);
 
   // Search & Filter state
   const [searchQuery, setSearchQuery] = useState('');
@@ -209,6 +199,7 @@ export function SessionsScreen({
   const [launchTitle, setLaunchTitle] = useState('');
   const [customCwd, setCustomCwd] = useState<string | null>(null);
   const launchCwd = customCwd ?? (launchMode === 'tab' ? launchTarget?.cwd ?? '' : '');
+  const [launchCommand, setLaunchCommand] = useState('');
   const [launching, setLaunching] = useState(false);
 
   // Rename Window modal state
@@ -270,40 +261,12 @@ export function SessionsScreen({
       .catch(() => {});
   }, []);
 
-  useEffect(() => {
-    return () => {
-      if (completionTimerRef.current) {
-        clearTimeout(completionTimerRef.current);
-      }
-    };
-  }, []);
-
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
     setTimeout(() => {
       setNotice((prev) => (prev === msg ? null : prev));
     }, 2200);
   }, []);
-
-  const triggerCompletionAlert = useCallback(
-    (title: string, selected: SelectedWindow) => {
-      if (Platform.OS !== 'web') {
-        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-      }
-      if (notificationsEnabled) {
-        void notifyAgentCompleted(title, selected, profileId);
-      }
-      setCompletionAlert({ title, selected });
-      if (completionTimerRef.current) {
-        clearTimeout(completionTimerRef.current);
-      }
-      completionTimerRef.current = setTimeout(() => {
-        setCompletionAlert(null);
-        completionTimerRef.current = null;
-      }, 8000);
-    },
-    [notificationsEnabled, profileId]
-  );
 
   const togglePin = useCallback((socket: string, windowId: number) => {
     const key = getWindowKey(socket, windowId);
@@ -350,44 +313,8 @@ export function SessionsScreen({
         }
         if (requestId !== requestIdRef.current) return;
         const nextInstances = res.instances || [];
-
-        const nextRunning = new Map<string, boolean>();
-        let completed: { title: string; selected: SelectedWindow } | null = null;
-        for (const inst of nextInstances) {
-          for (const osw of inst.os_windows) {
-            for (const tab of osw.tabs) {
-              for (const win of tab.windows) {
-                const key = getWindowKey(inst.socket, win.id);
-                const badge = getWindowBadge(win);
-                nextRunning.set(key, badge.isRunning);
-                if (
-                  silent &&
-                  hasBaselineRef.current &&
-                  prevRunningRef.current.get(key) === true &&
-                  !badge.isRunning &&
-                  !completed
-                ) {
-                  completed = {
-                    title: win.title || tab.title || `Window #${win.id}`,
-                    selected: {
-                      socket: inst.socket,
-                      instanceName: inst.name,
-                      tabTitle: tab.title,
-                      window: win,
-                    },
-                  };
-                }
-              }
-            }
-          }
-        }
-        prevRunningRef.current = nextRunning;
-        hasBaselineRef.current = true;
-
         setInstances(nextInstances);
-        if (completed) {
-          triggerCompletionAlert(completed.title, completed.selected);
-        }
+        onSessionsSnapshotRef.current?.(nextInstances);
         setError(null);
       } catch (err) {
         if (!silent && requestId === requestIdRef.current) {
@@ -403,7 +330,7 @@ export function SessionsScreen({
         }
       }
     },
-    [config, onRouteResolved, triggerCompletionAlert]
+    [config, onRouteResolved]
   );
 
   // SessionsScreen is keyed by profile in App. A route change within the same
@@ -912,6 +839,7 @@ export function SessionsScreen({
     setLaunchMode('tab');
     setLaunchTitle('');
     setCustomCwd(null);
+    setLaunchCommand('');
   };
 
   const handleConfirmLaunch = async () => {
@@ -920,6 +848,7 @@ export function SessionsScreen({
     setError(null);
     try {
       const modeConfig = LAUNCH_MODES.find((m) => m.id === launchMode) ?? LAUNCH_MODES[0];
+      const initialCmd = launchCommand.trim();
       const { id = 0 } = await launchWindow(config, launchTarget.socket, {
         sourceWindowId: launchTarget.sourceWindowId,
         type: modeConfig.type,
@@ -936,8 +865,11 @@ export function SessionsScreen({
       setLaunchTarget(null);
       const created = findLaunchedWindow(sessions?.instances ?? [], launchTarget.socket, id);
       if (created) {
-        onSelectWindow(created);
+        onSelectWindow(created, initialCmd || undefined);
         return;
+      }
+      if (initialCmd && id > 0) {
+        void sendWindowText(config, launchTarget.socket, id, initialCmd, true).catch(() => {});
       }
       // The launch succeeded even if the bridge couldn't identify the new pane.
       showNotice(modeConfig.notice);
@@ -1961,31 +1893,6 @@ export function SessionsScreen({
         </View>
       )}
 
-      {completionAlert && (
-        <RackAlertBanner
-          tone="success"
-          code="DONE"
-          pulse
-          message={`"${completionAlert.title}" 已完成 — 点击查看`}
-          onPress={() => {
-            const target = completionAlert.selected;
-            setCompletionAlert(null);
-            if (completionTimerRef.current) {
-              clearTimeout(completionTimerRef.current);
-              completionTimerRef.current = null;
-            }
-            onSelectWindow(target);
-          }}
-          onDismiss={() => {
-            setCompletionAlert(null);
-            if (completionTimerRef.current) {
-              clearTimeout(completionTimerRef.current);
-              completionTimerRef.current = null;
-            }
-          }}
-        />
-      )}
-
       {notice && (
         <RackAlertBanner
           tone="accent"
@@ -2637,19 +2544,22 @@ export function SessionsScreen({
           if (!launching) setLaunchTarget(null);
         }}
       >
-        <TouchableOpacity
+        <KeyboardAvoidingView
           style={styles.modalBackdrop}
-          activeOpacity={1}
-          onPress={() => {
-            if (!launching) setLaunchTarget(null);
-          }}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         >
+          <TouchableOpacity
+            style={StyleSheet.absoluteFill}
+            activeOpacity={1}
+            onPress={() => {
+              if (!launching) setLaunchTarget(null);
+            }}
+          />
           <View
             style={[
               styles.modalCard,
               { backgroundColor: palette.surface, borderColor: palette.border },
             ]}
-            onStartShouldSetResponder={() => true}
           >
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, { color: palette.text }]}>
@@ -2723,6 +2633,25 @@ export function SessionsScreen({
               />
             </View>
 
+            <View style={styles.modalField}>
+              <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchCmdLabel')}</Text>
+              <TextInput
+                value={launchCommand}
+                onChangeText={setLaunchCommand}
+                placeholder={t('sessions.launchCmdPlaceholder')}
+                placeholderTextColor={palette.textMuted}
+                autoCapitalize="none"
+                autoCorrect={false}
+                spellCheck={false}
+                returnKeyType="go"
+                onSubmitEditing={() => void handleConfirmLaunch()}
+                style={[
+                  styles.modalInput,
+                  { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                ]}
+              />
+            </View>
+
             <DialogActions
               confirmText={t('common.launch')}
               busy={launching}
@@ -2730,7 +2659,7 @@ export function SessionsScreen({
               onConfirm={handleConfirmLaunch}
             />
           </View>
-        </TouchableOpacity>
+        </KeyboardAvoidingView>
       </Modal>
 
       {/* Rename Window Modal */}

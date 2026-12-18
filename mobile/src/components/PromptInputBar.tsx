@@ -23,6 +23,7 @@ import { promptDrafts, type DeliverPrompt, type PromptDraft } from '../lib/promp
 import { watchPromptImages } from '../lib/captureImages';
 import { RackAlertBanner } from './RackAlertBanner';
 import { DictationScreen } from './DictationScreen';
+import { SpeakingFaceIcon } from './SpeakingFaceIcon';
 import { dictation } from '../lib/speechModels';
 import { MAX_PROMPT } from '../lib/dictation';
 
@@ -559,7 +560,7 @@ export function PromptInputBar({
               activeOpacity={0.75} disabled={sending} onPress={startDictation}
               style={[styles.voiceButton, { backgroundColor: palette.accent }, sending && styles.btnDisabled]}
             >
-              <Ionicons name="mic" size={18} color={palette.accentText} />
+              <SpeakingFaceIcon variant="filled" size={19} color={palette.accentText} />
               <Text
                 style={[styles.voiceButtonLabel, { color: palette.accentText }]}
                 numberOfLines={1}
@@ -640,7 +641,7 @@ export function PromptInputBar({
             >
               {showVoiceButton
                 ? <MaterialIcons name="keyboard" size={21} color={palette.text} />
-                : <Ionicons name="mic-outline" size={20} color={palette.accent} />}
+                : <SpeakingFaceIcon variant="outline" size={20} color={palette.accent} />}
             </TouchableOpacity>
           )}
 

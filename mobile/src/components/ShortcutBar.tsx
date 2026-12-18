@@ -14,6 +14,7 @@ interface ShortcutItem {
 const SHORTCUTS: ShortcutItem[] = [
   { label: 'Enter', keySpec: 'enter', accent: 'primary' },
   { label: 'Esc', keySpec: 'escape' },
+  { label: 'Ctrl+C', keySpec: 'ctrl+c', accent: 'danger' },
   { label: 'Tab', keySpec: 'tab' },
   { label: 'Ctrl+U', keySpec: 'ctrl+u' },
   { label: '↑', keySpec: 'up' },
@@ -22,7 +23,6 @@ const SHORTCUTS: ShortcutItem[] = [
   { label: 'Alt+↓', keySpec: 'alt+down' },
   { label: '←', keySpec: 'left' },
   { label: '→', keySpec: 'right' },
-  { label: 'Ctrl+C', keySpec: 'ctrl+c', accent: 'danger' },
   { label: 'Ctrl+D', keySpec: 'ctrl+d' },
   { label: 'y', text: 'y' },
   { label: 'n', text: 'n' },

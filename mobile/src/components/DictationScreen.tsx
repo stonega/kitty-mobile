@@ -10,6 +10,7 @@ import { MATRIX_HTML } from '../lib/matrixDisplay';
 import { downloadSize } from '../lib/speechModels';
 import { useDictation } from '../lib/useDictation';
 import { RackPanel } from './RackPanel';
+import { SpeakingFaceIcon } from './SpeakingFaceIcon';
 import { StatusLed } from './StatusLed';
 
 const Display = WebView as unknown as React.ComponentType<WebViewProps & { ref?: React.Ref<WebView> }>;
@@ -188,8 +189,15 @@ export function DictationScreen({ sessionKey, onClose, completion }: {
                 </>
               ) : (
                 <View style={styles.actionContent}>
-                  <Ionicons name={error === 'denied' ? 'settings-outline' : size ? 'download-outline' : 'mic'}
-                    size={21} color={p.accentText} />
+                  {error === 'denied' || size ? (
+                    <Ionicons
+                      name={error === 'denied' ? 'settings-outline' : 'download-outline'}
+                      size={21}
+                      color={p.accentText}
+                    />
+                  ) : (
+                    <SpeakingFaceIcon variant="filled" size={21} color={p.accentText} />
+                  )}
                   <Text numberOfLines={1} style={[styles.actionLabel, { color: p.accentText }]}>{label}</Text>
                 </View>
               )}

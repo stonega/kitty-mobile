@@ -22,17 +22,20 @@ import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { Ionicons } from '@expo/vector-icons';
 import {
   buildWindowWsUrl,
+  closeWindow,
   fetchSessions,
   formatCwd,
   isLanUrl,
+  launchWindow,
   resolveBestEndpoint,
   type ResolvedEndpoint,
   sendWindowImage,
   sendWindowText,
 } from '../lib/api';
+import { findLaunchedWindow } from '../lib/sessionLaunch';
 import { switchWhenLanOpens } from '../lib/terminalLan';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
-import { draftKey, type PendingImage } from '../lib/promptDrafts';
+import { draftKey, promptDrafts, type PendingImage } from '../lib/promptDrafts';
 import { translate, useI18n } from '../lib/i18n';
 import { StatusLed } from '../components/StatusLed';
 import { RackAlertBanner } from '../components/RackAlertBanner';
@@ -47,6 +50,8 @@ import { parseTerminalTarget, validLinks, type LinkRequest, type PreviewTarget }
 import type { Context as PreviewContext } from '../lib/preview/client';
 import { previewLabels } from '../lib/preview/labels';
 import { TerminalLinksSheet } from '../components/TerminalLinksSheet';
+import { ButtonLoader } from '../components/ButtonLoader';
+import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DialogActions } from '../components/DialogActions';
 import { KittyLoader } from '../components/KittyLoader';
 import { ShortcutBar } from '../components/ShortcutBar';
@@ -109,7 +114,10 @@ interface TerminalScreenProps {
   voiceFirst: boolean;
   notificationsEnabled: boolean;
   onKittyColorsUpdate?: (colors: TerminalThemeColors) => void;
+  initialCommand?: string;
+  onConsumeInitialCommand?: () => void;
   onBack: () => void;
+  onWindowClosed?: () => void;
   onSelectWindow: (next: SelectedWindow) => void;
 }
 
@@ -126,7 +134,10 @@ export function TerminalScreen({
   voiceFirst,
   notificationsEnabled,
   onKittyColorsUpdate,
+  initialCommand,
+  onConsumeInitialCommand,
   onBack,
+  onWindowClosed,
   onSelectWindow,
 }: TerminalScreenProps) {
   const palette = useAppTheme();
@@ -164,6 +175,8 @@ export function TerminalScreen({
   const [rows, setRows] = useState(activeSelected.window.lines || 40);
   const [title, setTitle] = useState(activeSelected.window.title || activeSelected.tabTitle);
   const [cwd, setCwd] = useState(activeSelected.window.cwd || '');
+  const cwdRef = useLatest(cwd);
+  const mountedRef = useRef(true);
   const [status, setStatus] = useState<'running' | 'idle'>('idle');
   const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
   const [zoomToastSize, setZoomToastSize] = useState<number | null>(null);
@@ -190,6 +203,62 @@ export function TerminalScreen({
   const [renameValue, setRenameValue] = useState('');
   const [renaming, setRenaming] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [closeConfirmOpen, setCloseConfirmOpen] = useState(false);
+  const [closingWindow, setClosingWindow] = useState(false);
+  const [launchingTab, setLaunchingTab] = useState(false);
+  const launchingTabRef = useRef(false);
+  const ranInitialCommandRef = useRef<string | null>(null);
+  const onConsumeInitialCommandRef = useLatest(onConsumeInitialCommand);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!initialCommand || !connected) return;
+    const runToken = `${sessionKey}::${initialCommand}`;
+    if (ranInitialCommandRef.current === runToken) return;
+
+    let cancelled = false;
+    const execute = () => {
+      if (cancelled || ranInitialCommandRef.current === runToken) return;
+      ranInitialCommandRef.current = runToken;
+      onConsumeInitialCommandRef.current?.();
+      const target = { ...configRef.current, url: activeUrlRef.current || configRef.current.url };
+      const { socket, window } = activeSelectedRef.current;
+      void sendWindowText(target, socket, window.id, initialCommand, true)
+        .then(() => {
+          void recordCommandHistory(initialCommand).catch(() => {});
+        })
+        .catch((err) => {
+          if (mountedRef.current && sessionKeyRef.current === sessionKey) {
+            setErrorMsg(err instanceof Error ? err.message : t('sessions.errLaunch'));
+          }
+        });
+    };
+
+    // Wait for the shell to render its initial prompt, with a short fallback for blank screens.
+    const delayMs = liveAnsi.trim().length > 0 ? 80 : 450;
+    const timer = setTimeout(execute, delayMs);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    initialCommand,
+    connected,
+    liveAnsi,
+    sessionKey,
+    onConsumeInitialCommandRef,
+    configRef,
+    activeUrlRef,
+    activeSelectedRef,
+    sessionKeyRef,
+    t,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -241,6 +310,7 @@ export function TerminalScreen({
     setScrollback(null);
     setAgentFinishedBanner(false);
     setDismissedApprovalKey(null);
+    setCloseConfirmOpen(false);
     setErrorMsg(null);
   }, [activeSelectedRef, sessionKey]);
 
@@ -252,6 +322,10 @@ export function TerminalScreen({
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (closeConfirmOpen) {
+        if (!closingWindow) setCloseConfirmOpen(false);
+        return true;
+      }
       if (renameOpen) {
         setRenameOpen(false);
         return true;
@@ -285,6 +359,8 @@ export function TerminalScreen({
     });
     return () => sub.remove();
   }, [
+    closeConfirmOpen,
+    closingWindow,
     renameOpen,
     templatesOpen,
     historyOpen,
@@ -882,6 +958,103 @@ export function TerminalScreen({
     }
   };
 
+  const handleConfirmCloseWindow = useCallback(async () => {
+    if (closingWindow) return;
+    const targetKey = sessionKeyRef.current;
+    const { socket, window } = activeSelectedRef.current;
+    setClosingWindow(true);
+    try {
+      const target = { ...configRef.current, url: activeUrlRef.current || configRef.current.url };
+      await closeWindow(target, socket, window.id);
+      promptDrafts.discard(targetKey);
+      if (Platform.OS !== 'web') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+      setCloseConfirmOpen(false);
+      if (mountedRef.current && sessionKeyRef.current === targetKey) {
+        connectSeqRef.current += 1;
+        cancelLanSwitch.current?.();
+        cancelLanSwitch.current = null;
+        if (reconnectTimer.current) {
+          clearTimeout(reconnectTimer.current);
+          reconnectTimer.current = null;
+        }
+        const ws = wsRef.current;
+        wsRef.current = null;
+        ws?.close();
+        if (onWindowClosed) {
+          onWindowClosed();
+        } else {
+          onBack();
+        }
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setCloseConfirmOpen(false);
+        if (sessionKeyRef.current === targetKey) {
+          setErrorMsg(err instanceof Error ? err.message : t('sessions.errCloseWin'));
+        }
+      }
+    } finally {
+      if (mountedRef.current) {
+        setClosingWindow(false);
+      }
+    }
+  }, [closingWindow, activeSelectedRef, configRef, activeUrlRef, sessionKeyRef, onWindowClosed, onBack, t]);
+
+  const handleLaunchSameDirTab = useCallback(async () => {
+    if (launchingTabRef.current || closingWindow) return;
+    launchingTabRef.current = true;
+    setLaunchingTab(true);
+    if (Platform.OS !== 'web') {
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    }
+    const targetKey = sessionKeyRef.current;
+    const { socket, window } = activeSelectedRef.current;
+    const currentCwd = (cwdRef.current || window.cwd || '').trim();
+    try {
+      const target = { ...configRef.current, url: activeUrlRef.current || configRef.current.url };
+      const { id = 0 } = await launchWindow(target, socket, {
+        sourceWindowId: window.id,
+        type: 'tab',
+        cwd: currentCwd || 'current',
+      });
+      if (!mountedRef.current) return;
+      let created: SelectedWindow | null = null;
+      if (id > 0) {
+        const lookup = async () => {
+          const sessions = await fetchSessions(target, { preview: false }).catch(() => null);
+          return findLaunchedWindow(sessions?.instances ?? [], socket, id);
+        };
+        created = await lookup();
+        if (!created && mountedRef.current) {
+          await new Promise((resolve) => setTimeout(resolve, 200));
+          if (mountedRef.current) {
+            created = await lookup();
+          }
+        }
+      }
+      if (!mountedRef.current) return;
+      if (created && sessionKeyRef.current === targetKey) {
+        if (Platform.OS !== 'web') {
+          Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        }
+        onSelectWindow(created);
+      }
+    } catch (err) {
+      if (mountedRef.current && sessionKeyRef.current === targetKey) {
+        setErrorMsg(err instanceof Error ? err.message : t('sessions.errLaunch'));
+      }
+    } finally {
+      launchingTabRef.current = false;
+      if (mountedRef.current) {
+        setLaunchingTab(false);
+      }
+    }
+  }, [closingWindow, activeSelectedRef, configRef, activeUrlRef, cwdRef, sessionKeyRef, onSelectWindow, t]);
+
+  const displayTitle = title || activeSelected.tabTitle || `Window #${activeSelected.window.id}`;
+
   const statusLabel = !connected ? 'OFFLINE' : status === 'running' ? 'LIVE' : 'IDLE';
   const previews = useDevLinks(activeSelected.socket, activeSelected.window.id);
   const tools = [
@@ -1006,6 +1179,23 @@ export function TerminalScreen({
 
           <View style={styles.controls}>
             <TouchableOpacity
+              onPress={() => void handleLaunchSameDirTab()}
+              disabled={launchingTab || closingWindow}
+              style={[
+                styles.ctrlBtn,
+                isLandscape && styles.toolBtnLandscape,
+                { backgroundColor: `${palette.accent}1f`, borderColor: `${palette.accent}66` },
+                (launchingTab || closingWindow) && styles.ctrlBtnDisabled,
+              ]}
+              accessibilityLabel={t('terminal.newTabSameDir')}
+            >
+              {launchingTab ? (
+                <ButtonLoader color={palette.accent} />
+              ) : (
+                <Ionicons name="add" size={18} color={palette.accent} />
+              )}
+            </TouchableOpacity>
+            <TouchableOpacity
               onPress={() => setSwitcherOpen(true)}
               style={[
                 styles.ctrlBtn,
@@ -1015,6 +1205,24 @@ export function TerminalScreen({
               accessibilityLabel="Switch session"
             >
               <Ionicons name="layers-outline" size={18} color={palette.text} />
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => {
+                if (Platform.OS !== 'web') {
+                  Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+                }
+                setCloseConfirmOpen(true);
+              }}
+              disabled={closingWindow || launchingTab}
+              style={[
+                styles.ctrlBtn,
+                isLandscape && styles.toolBtnLandscape,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                (closingWindow || launchingTab) && styles.ctrlBtnDisabled,
+              ]}
+              accessibilityLabel={t('sessions.closeWindowTitle')}
+            >
+              <Ionicons name="close-circle-outline" size={18} color={palette.danger} />
             </TouchableOpacity>
           </View>
         </View>
@@ -1084,6 +1292,7 @@ export function TerminalScreen({
           actionLabel={!connected ? (reconnecting ? 'RETRYING' : 'RETRY') : undefined}
           onAction={!connected ? handleManualReconnect : undefined}
           actionDisabled={reconnecting}
+          onDismiss={connected ? () => setErrorMsg(null) : undefined}
         />
       )}
 
@@ -1498,6 +1707,22 @@ export function TerminalScreen({
           </View>
         </KeyboardAvoidingView>
       </Modal>
+
+      <ConfirmDialog
+        visible={closeConfirmOpen}
+        title={t('sessions.closeWindowTitle')}
+        message={t('sessions.closeWindowMsg', { title: displayTitle })}
+        confirmText={t('common.close')}
+        icon="close-circle-outline"
+        destructive
+        busy={closingWindow}
+        onCancel={() => {
+          if (!closingWindow) setCloseConfirmOpen(false);
+        }}
+        onConfirm={() => {
+          void handleConfirmCloseWindow();
+        }}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -1724,12 +1949,15 @@ const styles = StyleSheet.create({
   },
   ctrlBtn: {
     minHeight: 36,
-    minWidth: 36,
+    minWidth: 34,
     borderRadius: 4,
     borderWidth: 1,
     backgroundColor: '#21262d',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  ctrlBtnDisabled: {
+    opacity: 0.45,
   },
   ctrlText: {
     color: '#c9d1d9',

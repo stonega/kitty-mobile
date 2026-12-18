@@ -1,13 +1,20 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppState, BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { DevProvider } from './src/components/DevPreviews';
+import { RackAlertBanner } from './src/components/RackAlertBanner';
 import { cleanPreviewCopies } from './src/lib/preview/transfers';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
-import { fetchServerTheme, resolveBestEndpoint, type ResolvedEndpoint } from './src/lib/api';
+import { fetchServerTheme, fetchSessions, resolveBestEndpoint, type ResolvedEndpoint } from './src/lib/api';
+import {
+  detectCompletedWindows,
+  getWindowTrackingKey,
+  type CompletionAlert,
+} from './src/lib/completionMonitor';
 import { notificationProfile, type NotificationTarget } from './src/lib/notificationTarget';
 import { refreshPairedProfiles } from './src/lib/deviceRoutes';
-import { promptDrafts } from './src/lib/promptDrafts';
+import { draftKey, promptDrafts } from './src/lib/promptDrafts';
 import { AppThemeContext, getPresetPalette } from './src/lib/appTheme';
 import {
   formatTranslation,
@@ -35,6 +42,7 @@ import {
 import {
   ensureNotificationPermission,
   initNotifications,
+  notifyAgentCompleted,
   subscribeNotificationTap,
 } from './src/lib/notifications';
 import {
@@ -58,6 +66,7 @@ import type {
   AppLanguage,
   AppThemePreset,
   HomeLayoutMode,
+  KittyInstance,
   RouteType,
   SelectedWindow,
   ServerConfig,
@@ -90,12 +99,23 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState(false);
   const [tap, setTap] = useState<NotificationTarget | null>(null);
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
+  const [pendingInitialCommand, setPendingInitialCommand] = useState<{
+    key: string;
+    command: string;
+  } | null>(null);
   const [selectedOsWindowKey, setSelectedOsWindowKey] = useState<string | null>(null);
+  const [completionAlert, setCompletionAlert] = useState<(CompletionAlert & { profileId: string }) | null>(null);
   const lastBackPressRef = useRef<number>(0);
   const resolveSeqRef = useRef(0);
   const terminalLan = useRef<((result: ResolvedEndpoint) => void) | null>(null);
   const profileWrite = useRef<Promise<void> | null>(null);
   const lastColorsJsonRef = useRef<string>('');
+  const prevRunningRef = useRef<Map<string, boolean> | null>(null);
+  const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeProfileIdRef = useRef<string | null>(null);
+  const activeWindowKeyRef = useRef<string | null>(null);
+  const notificationsEnabledRef = useRef<boolean>(true);
+  const configRef = useRef<ServerConfig | null>(null);
 
   // A manual save or profile switch may arrive while a signed snapshot is
   // being persisted. Finish those writes in order, with the user's edit last.
@@ -247,6 +267,128 @@ export default function App() {
       url: resolvedUrl || activeProfile.url,
     };
   }, [activeProfile, resolvedUrl]);
+
+  const currentProfileId = activeProfile?.id ?? null;
+  const hasConfig = Boolean(config);
+  const activeWindowKey =
+    route === 'terminal' && selected
+      ? getWindowTrackingKey(selected.socket, selected.window.id)
+      : null;
+  const isSessionsVisible =
+    route === 'sessions' || (route === 'terminal' && (!config || !activeProfile || !selected));
+
+  useLayoutEffect(() => {
+    activeProfileIdRef.current = currentProfileId;
+    activeWindowKeyRef.current = activeWindowKey;
+    notificationsEnabledRef.current = notificationsEnabled;
+    configRef.current = config;
+  }, [currentProfileId, activeWindowKey, notificationsEnabled, config]);
+
+  const dismissCompletionAlert = useCallback(() => {
+    setCompletionAlert(null);
+    if (completionTimerRef.current) {
+      clearTimeout(completionTimerRef.current);
+      completionTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (completionTimerRef.current) {
+        clearTimeout(completionTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    prevRunningRef.current = null;
+    setPendingInitialCommand(null);
+    dismissCompletionAlert();
+  }, [currentProfileId, dismissCompletionAlert]);
+
+  useEffect(() => {
+    if (activeWindowKey && completionAlert?.key === activeWindowKey) {
+      dismissCompletionAlert();
+    }
+  }, [activeWindowKey, completionAlert?.key, dismissCompletionAlert]);
+
+  const ingestSessionsSnapshot = useCallback(
+    (profileId: string, instances: KittyInstance[]) => {
+      if (!profileId || profileId !== activeProfileIdRef.current) return;
+      const { nextRunning, completed } = detectCompletedWindows(
+        prevRunningRef.current,
+        instances,
+        activeWindowKeyRef.current
+      );
+      prevRunningRef.current = nextRunning;
+      if (completed.length === 0) return;
+
+      if (Platform.OS !== 'web') {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      }
+      if (notificationsEnabledRef.current) {
+        for (const item of completed) {
+          void notifyAgentCompleted(item.title, item.selected, profileId);
+        }
+      }
+      const latest = completed[0];
+      setCompletionAlert({ ...latest, profileId });
+      if (completionTimerRef.current) {
+        clearTimeout(completionTimerRef.current);
+      }
+      completionTimerRef.current = setTimeout(() => {
+        setCompletionAlert(null);
+        completionTimerRef.current = null;
+      }, 8000);
+    },
+    []
+  );
+
+  const handleSessionsSnapshot = useCallback(
+    (instances: KittyInstance[]) => {
+      const profileId = activeProfileIdRef.current;
+      if (profileId) ingestSessionsSnapshot(profileId, instances);
+    },
+    [ingestSessionsSnapshot]
+  );
+
+  // Monitor background session completions while viewing TerminalScreen or SettingsScreen.
+  useEffect(() => {
+    if (!loaded || !currentProfileId || !hasConfig || isSessionsVisible) return;
+    let cancelled = false;
+    let inFlight = false;
+
+    const poll = async () => {
+      if (cancelled || inFlight || AppState.currentState !== 'active') return;
+      const currentConfig = configRef.current;
+      if (!currentConfig) return;
+      inFlight = true;
+      try {
+        const res = await fetchSessions(currentConfig, { preview: false });
+        if (cancelled) return;
+        ingestSessionsSnapshot(currentProfileId, res.instances || []);
+      } catch {
+        // Keep last known status and retry on the next tick.
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    if (prevRunningRef.current === null) {
+      void poll();
+    }
+    const timer = setInterval(() => {
+      void poll();
+    }, 5000);
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void poll();
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [loaded, currentProfileId, hasConfig, isSessionsVisible, ingestSessionsSnapshot]);
 
   // Keep the server list up to date even in Settings. Pause for open drafts.
   useEffect(() => {
@@ -459,6 +601,25 @@ export default function App() {
         <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>
           <StatusBar style={palette.isDark ? 'light' : 'dark'} />
           <DevProvider config={config} profile={activeProfile?.id}>
+          {completionAlert && completionAlert.profileId === activeProfile?.id && (
+            <RackAlertBanner
+              variant="bar"
+              tone="success"
+              code="DONE"
+              pulse
+              message={t('sessions.completedBanner', { title: completionAlert.title })}
+              onPress={() => {
+                const target = completionAlert.selected;
+                dismissCompletionAlert();
+                if (config) {
+                  setPendingInitialCommand(null);
+                  setSelected(target);
+                  setRoute('terminal');
+                }
+              }}
+              onDismiss={dismissCompletionAlert}
+            />
+          )}
           {route === 'settings' && (
             <SettingsScreen
               connection={config}
@@ -502,12 +663,30 @@ export default function App() {
               keepAwake={keepAwake}
               notificationsEnabled={notificationsEnabled}
               onKittyColorsUpdate={handleKittyColorsUpdate}
-              onBack={() => setRoute('sessions')}
-              onSelectWindow={(win) => setSelected(win)}
+              initialCommand={
+                pendingInitialCommand &&
+                pendingInitialCommand.key === draftKey(activeProfile.id, selected.socket, selected.window)
+                  ? pendingInitialCommand.command
+                  : undefined
+              }
+              onConsumeInitialCommand={() => setPendingInitialCommand(null)}
+              onBack={() => {
+                setPendingInitialCommand(null);
+                setRoute('sessions');
+              }}
+              onWindowClosed={() => {
+                setPendingInitialCommand(null);
+                setSelected(null);
+                setRoute('sessions');
+              }}
+              onSelectWindow={(win) => {
+                setPendingInitialCommand(null);
+                setSelected(win);
+              }}
             />
           )}
 
-          {(route === 'sessions' || (route === 'terminal' && (!config || !activeProfile || !selected))) && (
+          {isSessionsVisible && (
             <SessionsScreen
               key={activeProfile?.id}
               config={config}
@@ -522,9 +701,15 @@ export default function App() {
               onChangeDisplayMode={handleChangeDisplayMode}
               selectedOsWindowKey={selectedOsWindowKey}
               onSelectOsWindowKey={setSelectedOsWindowKey}
-              notificationsEnabled={notificationsEnabled}
-              onSelectWindow={(win) => {
+              onSessionsSnapshot={handleSessionsSnapshot}
+              onSelectWindow={(win, initialCommand) => {
                 setSelected(win);
+                const cmd = initialCommand?.trim();
+                setPendingInitialCommand(
+                  cmd && activeProfile
+                    ? { key: draftKey(activeProfile.id, win.socket, win.window), command: cmd }
+                    : null
+                );
                 setRoute('terminal');
               }}
               onOpenSettings={() => setRoute('settings')}
