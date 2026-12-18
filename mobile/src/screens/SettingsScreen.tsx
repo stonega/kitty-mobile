@@ -98,7 +98,6 @@ interface SettingsScreenProps {
 const PROJECT_URL = 'https://github.com/stonega/kitty-mobile';
 const DESKTOP_INSTALL_CMD =
   'curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup';
-const DESKTOP_START_CMD = '~/.local/bin/kitty-bridge start';
 
 function generateProfileId(): string {
   return `profile_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -1115,10 +1114,6 @@ export function SettingsScreen({
                     title: t('settings.setupStep1'),
                     command: DESKTOP_INSTALL_CMD,
                     hint: t('settings.setupStep2'),
-                  },
-                  {
-                    title: t('settings.setupRestart'),
-                    command: DESKTOP_START_CMD,
                   },
                 ].map(({ title, command, hint }) => {
                   const copied = copiedCmd === command;
