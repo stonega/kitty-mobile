@@ -923,7 +923,6 @@ export function SessionsScreen({
   const [confirmState, setConfirmState] = useState<{
     title: string;
     message: string;
-    icon: 'close-circle-outline' | 'trash-outline';
     onConfirm: () => Promise<void>;
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
@@ -934,7 +933,6 @@ export function SessionsScreen({
     setConfirmState({
       title: t('sessions.closeWindowTitle'),
       message: t('sessions.closeWindowMsg', { title: displayTitle }),
-      icon: 'close-circle-outline',
       onConfirm: async () => {
         const key = `${socket}-${win.id}`;
         setBusyWindowKey(key);
@@ -975,7 +973,6 @@ export function SessionsScreen({
     setConfirmState({
       title: t('sessions.closeTabTitle'),
       message: t('sessions.closeTabMsg', { title: displayTitle }),
-      icon: 'close-circle-outline',
       onConfirm: async () => {
         const key = `${socket}-tab-${tab.id}`;
         setBusyWindowKey(key);
@@ -2728,7 +2725,6 @@ export function SessionsScreen({
         title={confirmState?.title ?? ''}
         message={confirmState?.message ?? ''}
         confirmText={t('common.close')}
-        icon={confirmState?.icon}
         destructive
         busy={confirmBusy}
         onCancel={() => {

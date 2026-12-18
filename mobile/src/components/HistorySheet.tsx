@@ -68,7 +68,6 @@ export function HistorySheet({
       visible={visible}
       onShow={refresh}
       onClose={onClose}
-      icon="list-outline"
       title="Command History"
       count={entries.length}
       action={entries.length > 0 && (

@@ -67,7 +67,7 @@ export function TerminalLinksSheet({ request, cwd, services, onOpenFile, onClose
   }
 
   return (
-    <AppSheet visible onClose={onClose} icon="link-outline"
+    <AppSheet visible onClose={onClose}
       title={selected ? (url ? labels.webLink : labels.preview) :
         request.mode === 'nearby' ? labels.nearby : labels.links}
       count={selected ? undefined : request.links.length}

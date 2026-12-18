@@ -83,7 +83,6 @@ export function SessionSwitcherSheet({
       visible={visible}
       onShow={loadWindows}
       onClose={onClose}
-      icon="layers-outline"
       title="Switch Session"
       count={windows.length}
       action={(

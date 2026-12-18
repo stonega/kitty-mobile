@@ -1713,7 +1713,6 @@ export function TerminalScreen({
         title={t('sessions.closeWindowTitle')}
         message={t('sessions.closeWindowMsg', { title: displayTitle })}
         confirmText={t('common.close')}
-        icon="close-circle-outline"
         destructive
         busy={closingWindow}
         onCancel={() => {

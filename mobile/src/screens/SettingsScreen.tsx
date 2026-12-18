@@ -43,7 +43,7 @@ import { AppSheet, SheetFooter } from '../components/AppSheet';
 import { OpenSourceCredits, type Credit } from '../components/OpenSourceCredits';
 import { TailscaleGuide } from '../components/TailscaleGuide';
 import { ConfirmDialog } from '../components/ConfirmDialog';
-import { SpeakingFaceIcon } from '../components/SpeakingFaceIcon';
+import { VoiceInputIcon } from '../components/VoiceInputIcon';
 import { useI18n } from '../lib/i18n';
 import { privacyPolicy } from '../lib/preview/generated/privacyPolicy';
 import { hasPhotoAccess } from '../lib/captureImages';
@@ -759,7 +759,7 @@ export function SettingsScreen({
             ] as const).map(({ label, icon, value, onChange, color }) => (
               <View key={icon} style={styles.toggleRow}>
                 {icon === 'mic-outline' ? (
-                  <SpeakingFaceIcon size={18} color={value ? color : palette.textMuted} />
+                  <VoiceInputIcon size={18} color={value ? color : palette.textMuted} />
                 ) : (
                   <Ionicons name={icon} size={17} color={value ? color : palette.textMuted} />
                 )}
@@ -1032,7 +1032,6 @@ export function SettingsScreen({
         visible={privacyOpen}
         onClose={() => setPrivacyOpen(false)}
         title={t('settings.privacyPolicy')}
-        icon="shield-checkmark-outline"
       >
         <ScrollView style={styles.editorScroll} contentContainerStyle={styles.content} nestedScrollEnabled>
           {privacyPolicy.split(/\r?\n\r?\n/).slice(1).map((block, index) => {
@@ -1055,7 +1054,6 @@ export function SettingsScreen({
         visible={editorOpen}
         onClose={() => setEditorOpen(false)}
         title={t(editingId ? 'settings.editServer' : 'settings.addServer')}
-        icon="server-outline"
         action={editingId && profiles.length > 0 ? (
           <TouchableOpacity onPress={startNewProfile} disabled={testing} hitSlop={6}>
             <Text style={[styles.resetFormText, { color: palette.accent }]}>{t('settings.switchToAdd')}</Text>
@@ -1364,7 +1362,6 @@ export function SettingsScreen({
         title={t('settings.deleteServerTitle')}
         message={deleteTarget ? t('settings.deleteServerMsg', { name: deleteTarget.name }) : ''}
         confirmText={t('common.delete')}
-        icon="trash-outline"
         destructive
         busy={deletingProfile}
         onCancel={() => {

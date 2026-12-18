@@ -10,7 +10,7 @@ import { MATRIX_HTML } from '../lib/matrixDisplay';
 import { downloadSize } from '../lib/speechModels';
 import { useDictation } from '../lib/useDictation';
 import { RackPanel } from './RackPanel';
-import { SpeakingFaceIcon } from './SpeakingFaceIcon';
+import { VoiceInputIcon } from './VoiceInputIcon';
 import { StatusLed } from './StatusLed';
 
 const Display = WebView as unknown as React.ComponentType<WebViewProps & { ref?: React.Ref<WebView> }>;
@@ -196,7 +196,7 @@ export function DictationScreen({ sessionKey, onClose, completion }: {
                       color={p.accentText}
                     />
                   ) : (
-                    <SpeakingFaceIcon size={22} color={p.accentText} />
+                    <VoiceInputIcon size={21} color={p.accentText} />
                   )}
                   <Text numberOfLines={1} style={[styles.actionLabel, { color: p.accentText }]}>{label}</Text>
                 </View>

@@ -128,7 +128,6 @@ export function PromptTemplatesSheet({
       visible={visible}
       onShow={refresh}
       onClose={onClose}
-      icon="flash-outline"
       title="Prompt Templates"
       action={(
         <TouchableOpacity

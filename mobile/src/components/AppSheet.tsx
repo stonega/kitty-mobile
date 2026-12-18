@@ -19,19 +19,18 @@ interface AppSheetProps {
   onClose: () => void;
   onShow?: () => void;
   title: string;
-  icon: React.ComponentProps<typeof Ionicons>['name'];
   count?: number;
   action?: React.ReactNode;
   children: React.ReactNode;
 }
 
 export function AppSheet({
-  visible, onClose, onShow, title, icon, count, action, children,
+  visible, onClose, onShow, title, count, action, children,
 }: AppSheetProps) {
   const palette = useAppTheme();
   const { t } = useI18n();
   const sheet = React.useRef<BottomSheet>(null);
-  const { height, width } = useWindowDimensions();
+  const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const [keyboardTop, setKeyboardTop] = useState<number | null>(null);
 
@@ -73,7 +72,6 @@ export function AppSheet({
           <View style={[styles.grip, { backgroundColor: palette.textMuted }]} />
         </View>
         <View style={[styles.header, { borderBottomColor: palette.border }]}>
-          {width >= 360 && <Ionicons name={icon} size={20} color={palette.accent} />}
           <Text accessibilityRole="header" style={[styles.title, { color: palette.text }]} numberOfLines={2}>
             {title}
           </Text>
