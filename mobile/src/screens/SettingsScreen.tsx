@@ -759,7 +759,7 @@ export function SettingsScreen({
             ] as const).map(({ label, icon, value, onChange, color }) => (
               <View key={icon} style={styles.toggleRow}>
                 {icon === 'mic-outline' ? (
-                  <SpeakingFaceIcon variant="outline" size={18} color={value ? color : palette.textMuted} />
+                  <SpeakingFaceIcon size={18} color={value ? color : palette.textMuted} />
                 ) : (
                   <Ionicons name={icon} size={17} color={value ? color : palette.textMuted} />
                 )}

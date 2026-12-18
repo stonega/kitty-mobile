@@ -560,7 +560,7 @@ export function PromptInputBar({
               activeOpacity={0.75} disabled={sending} onPress={startDictation}
               style={[styles.voiceButton, { backgroundColor: palette.accent }, sending && styles.btnDisabled]}
             >
-              <SpeakingFaceIcon variant="filled" size={19} color={palette.accentText} />
+              <SpeakingFaceIcon size={19} color={palette.accentText} />
               <Text
                 style={[styles.voiceButtonLabel, { color: palette.accentText }]}
                 numberOfLines={1}
@@ -641,7 +641,7 @@ export function PromptInputBar({
             >
               {showVoiceButton
                 ? <MaterialIcons name="keyboard" size={21} color={palette.text} />
-                : <SpeakingFaceIcon variant="outline" size={20} color={palette.accent} />}
+                : <SpeakingFaceIcon size={20} color={palette.accent} />}
             </TouchableOpacity>
           )}
 

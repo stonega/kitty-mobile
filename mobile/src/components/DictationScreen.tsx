@@ -196,7 +196,7 @@ export function DictationScreen({ sessionKey, onClose, completion }: {
                       color={p.accentText}
                     />
                   ) : (
-                    <SpeakingFaceIcon variant="filled" size={21} color={p.accentText} />
+                    <SpeakingFaceIcon size={21} color={p.accentText} />
                   )}
                   <Text numberOfLines={1} style={[styles.actionLabel, { color: p.accentText }]}>{label}</Text>
                 </View>
