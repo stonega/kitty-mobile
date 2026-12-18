@@ -40,28 +40,28 @@ test('iOS recognizes screenshot metadata and camera filenames', () => {
   assert.ok(!isIOSCapture({ filename: 'download.jpg' }));
 });
 
-test('a newer capture updates an automatic preview but protects manual, failed, and sending drafts', async () => {
+test('a newer capture updates the shared automatic preview across terminals while protecting manual, failed, and sending drafts', async () => {
   const drafts = new PromptDrafts();
   drafts.update('a', { text: 'caption' });
   drafts.attach('a', image, true);
   drafts.attach('a', next, true);
-  assert.equal(drafts.get('a').image, next);
+  assert.equal(drafts.getImage('a'), next);
   assert.equal(drafts.get('a').text, 'caption');
-  assert.equal(drafts.get('b').image, null);
+  assert.equal(drafts.getImage('b'), next);
 
   const pending = Promise.withResolvers();
   const sending = drafts.send('a', drafts.get('a'), () => pending.promise);
   drafts.attach('a', image, true);
-  assert.equal(drafts.get('a').image, next);
+  assert.equal(drafts.getImage('a'), next);
   pending.reject(new Error('offline'));
   await sending;
   drafts.attach('a', image, true);
-  assert.equal(drafts.get('a').image, next);
+  assert.equal(drafts.getImage('a'), next);
 
   for (const source of ['gallery', 'clipboard']) {
     const manual = { ...image, source };
     drafts.attach('b', manual);
     drafts.attach('b', next, true);
-    assert.equal(drafts.get('b').image, manual);
+    assert.equal(drafts.getImage('b'), manual);
   }
 });

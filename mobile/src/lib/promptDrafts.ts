@@ -39,6 +39,7 @@ export function canAttachCapture(draft: PromptDraft): boolean {
 export class PromptDrafts {
   private entries = new Map<string, PromptDraft>();
   private listeners = new Set<() => void>();
+  private floatingImage: PendingImage | null = null;
   private lastClipboardImage: string | null = null;
 
   subscribe = (listener: () => void) => {
@@ -48,13 +49,23 @@ export class PromptDrafts {
 
   snapshot = (): ReadonlyMap<string, PromptDraft> => this.entries;
 
+  getFloatingImage = (): PendingImage | null => this.floatingImage;
+
   get(key: string) {
     return this.entries.get(key) ?? EMPTY;
   }
 
+  getImage(key: string): PendingImage | null {
+    return this.get(key).image ?? this.floatingImage;
+  }
+
+  private notify() {
+    this.listeners.forEach((listener) => listener());
+  }
+
   private publish(next: Map<string, PromptDraft>) {
     this.entries = next;
-    this.listeners.forEach((listener) => listener());
+    this.notify();
   }
 
   update(key: string, changes: Partial<PromptDraft>) {
@@ -73,12 +84,30 @@ export class PromptDrafts {
     if (current.sending || (automatic && current.failed)) return;
     if (image.source === 'capture') {
       if (!canAttachCapture(current)) return;
-    } else if (automatic && (current.image || image.fingerprint === this.lastClipboardImage)) {
+    } else if (automatic && (current.image || this.floatingImage || image.fingerprint === this.lastClipboardImage)) {
       return;
     }
-    // An automatic preview belongs to the first window where it appeared.
     if (image.source === 'clipboard') this.lastClipboardImage = image.fingerprint;
+    if (automatic) {
+      // Automatic clipboard/screenshot previews stay available across terminal switches.
+      this.floatingImage = image;
+      this.notify();
+      return;
+    }
     this.update(key, { image });
+  }
+
+  dismissImage(key: string) {
+    const current = this.get(key);
+    if (current.sending) return;
+    if (current.image) {
+      this.update(key, { image: null });
+      return;
+    }
+    if (this.floatingImage) {
+      this.floatingImage = null;
+      this.notify();
+    }
   }
 
   discard(key: string) {
@@ -106,12 +135,12 @@ export class PromptDrafts {
     // A double tap can arrive before React has painted the busy state.
     if (draft.sending || this.get(key) !== draft) return;
     const text = slashCommand ?? draft.text;
-    const image = slashCommand ? null : draft.image;
+    const image = slashCommand ? null : (draft.image ?? this.floatingImage);
     const submit = slashCommand ? true : draft.autoSubmit;
     if (!image && !text.trim() && !submit) return;
 
     const request = Symbol();
-    this.update(key, { sending: request, failed: false });
+    this.update(key, { sending: request, failed: false, ...(!draft.image && image ? { image } : {}) });
     try {
       await deliver(text, submit, image);
     } catch {
@@ -121,6 +150,9 @@ export class PromptDrafts {
 
     const current = this.get(key);
     if (current.sending !== request) return; // The profile or window was removed.
+    if (image && this.floatingImage === image) {
+      this.floatingImage = null;
+    }
     this.update(key, {
       sending: null,
       // Preserve edits made during the request and drafts unrelated to a quick command.

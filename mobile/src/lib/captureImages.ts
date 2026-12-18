@@ -78,6 +78,7 @@ export function watchPromptImages(sessionKey: string, checkClipboard: () => Prom
     }
     busy = true;
     const before = promptDrafts.get(sessionKey);
+    const beforeImage = promptDrafts.getImage(sessionKey);
     try {
       const since = await loadCaptureSince();
       if (since && await hasPhotoAccess() && active) {
@@ -86,9 +87,8 @@ export function watchPromptImages(sessionKey: string, checkClipboard: () => Prom
         if (capture && active) {
           const image = canAttachCapture(before) ? await prepareCapture(capture.uri, capture.id) : null;
           if (!active) return;
-          // Consume even when a manual attachment won. Never offer it in a different window.
           void saveCaptureSince(capture.time);
-          if (image && promptDrafts.get(sessionKey).image === before.image) {
+          if (image && promptDrafts.getImage(sessionKey) === beforeImage) {
             promptDrafts.attach(sessionKey, image, true);
           }
           return;

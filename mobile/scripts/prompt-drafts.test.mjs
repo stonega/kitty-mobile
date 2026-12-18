@@ -25,18 +25,34 @@ test('drafts follow the window across title and route changes, not across profil
   }
 });
 
-test('automatic clipboard preview is offered once, never replaces a gallery draft, and can be explicitly pasted', () => {
+test('automatic clipboard preview stays available across terminals, never replaces a gallery draft, and clears after dismiss or send', async () => {
   const drafts = new PromptDrafts();
   drafts.attach(a, image, true);
-  drafts.attach(b, image, true);
-  assert.equal(drafts.get(b).image, null);
-  drafts.update(a, { image: null });
-  drafts.attach(a, image, true);
+  assert.equal(drafts.getImage(a), image);
+  assert.equal(drafts.getImage(b), image);
   assert.equal(drafts.snapshot().size, 0);
+
+  // Sending from another terminal delivers the floating preview and clears it everywhere.
+  const sent = [];
+  await drafts.send(b, drafts.get(b), async (...args) => { sent.push(args); });
+  assert.deepEqual(sent, [['', true, image]]);
+  assert.equal(drafts.getImage(a), null);
+  assert.equal(drafts.getImage(b), null);
+
+  // Dismissed or already-seen automatic clipboard image is not re-offered automatically.
+  drafts.attach(a, image, true);
+  assert.equal(drafts.getImage(a), null);
+
+  // A new clipboard image stays visible until dismissed, while gallery attachments take precedence per window.
+  const newer = { ...image, fingerprint: 'img-2' };
   const gallery = { ...image, source: 'gallery', fingerprint: 'picked' };
+  drafts.attach(a, newer, true);
   drafts.attach(b, gallery);
-  drafts.attach(b, { ...image, fingerprint: 'new' }, true);
-  assert.equal(drafts.get(b).image, gallery);
+  assert.equal(drafts.getImage(b), gallery);
+  assert.equal(drafts.getImage(a), newer);
+  drafts.dismissImage(a);
+  assert.equal(drafts.getImage(a), null);
+  assert.equal(drafts.getImage(b), gallery);
   drafts.attach(b, image);
   assert.equal(drafts.get(b).image, image);
 });

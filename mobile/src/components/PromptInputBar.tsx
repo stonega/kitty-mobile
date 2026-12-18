@@ -96,7 +96,9 @@ export function PromptInputBar({
   const { t } = useI18n();
   const { width, fontScale } = useWindowDimensions();
   const draft = useSyncExternalStore(promptDrafts.subscribe, () => promptDrafts.get(sessionKey));
-  const { text, autoSubmit, image: pendingImage } = draft;
+  const floatingImage = useSyncExternalStore(promptDrafts.subscribe, promptDrafts.getFloatingImage);
+  const { text, autoSubmit } = draft;
+  const pendingImage = draft.image ?? floatingImage;
   const sending = Boolean(draft.sending);
   const setText = (value: string) => promptDrafts.update(sessionKey, { text: value });
   const [slashOpen, setSlashOpen] = useState(false);
@@ -144,7 +146,7 @@ export function PromptInputBar({
 
   const checkClipboardImage = useCallback(async (automatic = true) => {
     if (Platform.OS === 'web' || checkingClipboardRef.current) return;
-    if (automatic && promptDrafts.get(sessionKey).image) return;
+    if (automatic && promptDrafts.getImage(sessionKey)) return;
     checkingClipboardRef.current = true;
     try {
       const hasImage = await Clipboard.hasImageAsync();
@@ -182,7 +184,7 @@ export function PromptInputBar({
   const handleDismissPendingImage = () => {
     if (sending) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    promptDrafts.update(sessionKey, { image: null });
+    promptDrafts.dismissImage(sessionKey);
   };
 
   const handlePickImage = async () => {
