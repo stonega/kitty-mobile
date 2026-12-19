@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-19
+
+### Added
+
+- Added arbitrary file upload support (`POST /api/window/file`) up to 50 MB via streaming `multipart/form-data`, preserving sanitized original filenames in `<tmp>/kitty-mobile-uploads/` and injecting the desktop path (with optional caption) into the target Kitty window.
+- Added a unified attachment strip in the mobile prompt bar (`Photo`, `File`, `Paste image`) with a floating file preview card showing file icon/thumbnail, filename, and size.
+- Added a special **Numpad** shortcut category (`123`) that opens an inline 4×4 numeric keypad with an optional **Auto ↵** toggle for fast number entry and menu choices.
+- Added a dedicated **Shortcuts** management screen accessible from Settings and the expanded `FN` bar, supporting drag-to-reorder, custom key/text/numpad shortcuts, primary/`FN` placement, visibility toggles, and reset to defaults.
+- Expanded the slash command picker to 36 categorized CLI/agent commands (`Session`, `Mode`, `Code`, `Tools`) with descriptions, inline filtering, a full searchable sheet, and custom slash commands.
+- Added terminal window actions, global background completion alerts, initial command launch support, and an updated outline voice input icon in Kitty Mobile.
+
 ## [0.18.0] - 2026-12-18
 
 ### Added
