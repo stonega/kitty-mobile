@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
+  <a href="https://apps.apple.com/app/id6847439976">iOS App Store</a> ·
   <a href="https://github.com/stonega/kitty-mobile/releases/latest">Android APK</a> ·
   <a href="docs/guide.md">Guide</a> ·
   <a href="docs/quickstart.zh-CN.md">中文</a>
@@ -52,7 +53,7 @@ The installer shows the installation folder at the end (default `~/.local/bin`).
 
 ### Pair your phone
 
-1. On Android, install the `.apk` under **Assets** on the [latest release](https://github.com/stonega/kitty-mobile/releases/latest). On either platform, you can [build the native app](docs/reference.md#manual-builds) or [try Expo Go](docs/guide.md#run-the-app-with-expo-go). Built-in dictation requires the native app.
+1. On iPhone, install [Kitty Mobile from the App Store](https://apps.apple.com/app/id6847439976). On Android, install the `.apk` under **Assets** on the [latest release](https://github.com/stonega/kitty-mobile/releases/latest). On either platform, you can [build the native app](docs/reference.md#manual-builds) or [try Expo Go](docs/guide.md#run-the-app-with-expo-go). Built-in dictation requires the native app.
 2. In Kitty Mobile, tap **Configure Connection** for your first computer or **Settings → Add** for another. Tap **Scan kitty-bridge Pairing QR**, scan the code and tap **Test & Add**.
 3. Open an idle shell on your phone and run `pwd`. Check that the output also appears in the same Kitty session on your computer.
 
