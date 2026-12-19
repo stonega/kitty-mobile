@@ -78,7 +78,7 @@ export function watchPromptImages(sessionKey: string, checkClipboard: () => Prom
     }
     busy = true;
     const before = promptDrafts.get(sessionKey);
-    const beforeImage = promptDrafts.getImage(sessionKey);
+    const beforeAttachment = promptDrafts.getAttachment(sessionKey);
     try {
       const since = await loadCaptureSince();
       if (since && await hasPhotoAccess() && active) {
@@ -88,7 +88,7 @@ export function watchPromptImages(sessionKey: string, checkClipboard: () => Prom
           const image = canAttachCapture(before) ? await prepareCapture(capture.uri, capture.id) : null;
           if (!active) return;
           void saveCaptureSince(capture.time);
-          if (image && promptDrafts.getImage(sessionKey) === beforeImage) {
+          if (image && promptDrafts.getAttachment(sessionKey) === beforeAttachment) {
             promptDrafts.attach(sessionKey, image, true);
           }
           return;

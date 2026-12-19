@@ -10,9 +10,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -21,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
 	"github.com/stonega/kitty-mobile/server/internal/dev"
@@ -29,14 +32,17 @@ import (
 )
 
 const (
-	defaultWSPingInterval   = 25 * time.Second
-	defaultWSPongWait       = 60 * time.Second
-	previewFetchTimeout     = 400 * time.Millisecond
-	previewFetchConcurrency = 6
-	maxPreviewRunes         = 140
-	maxImageUploadBytes     = 20 << 20 // 20 MiB
-	imageUploadMaxAge       = 24 * time.Hour
+	defaultWSPingInterval      = 25 * time.Second
+	defaultWSPongWait          = 60 * time.Second
+	previewFetchTimeout        = 400 * time.Millisecond
+	previewFetchConcurrency    = 6
+	maxPreviewRunes            = 140
+	maxImageUploadBytes        = 20 << 20 // 20 MiB
+	maxFileUploadOverheadBytes = 2 << 20  // 2 MiB for multipart headers and caption
+	imageUploadMaxAge          = 24 * time.Hour
 )
+
+var maxFileUploadBytes int64 = 50 << 20 // 50 MiB
 
 var ansiEscapeRe = regexp.MustCompile(
 	`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)` + // OSC sequences
@@ -135,6 +141,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/window/colors", s.withAuth(s.handleGetWindowColors))
 	s.mux.HandleFunc("POST /api/window/text", s.withAuth(s.handleSendText))
 	s.mux.HandleFunc("POST /api/window/image", s.withAuth(s.handleSendWindowImage))
+	s.mux.HandleFunc("POST /api/window/file", s.withAuth(s.handleSendWindowFile))
 	s.mux.HandleFunc("POST /api/window/key", s.withAuth(s.handleSendKey))
 	s.mux.HandleFunc("POST /api/window/focus", s.withAuth(s.handleFocusWindow))
 	s.mux.HandleFunc("POST /api/window/title", s.withAuth(s.handleSetWindowTitle))
@@ -592,6 +599,331 @@ func (s *Server) handleSendWindowImage(w http.ResponseWriter, r *http.Request) {
 		"path":  savedPath,
 		"bytes": len(imgBytes),
 	})
+}
+
+func (s *Server) handleSendWindowFile(w http.ResponseWriter, r *http.Request) {
+	maxBytes := maxFileUploadBytes
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes+maxFileUploadOverheadBytes)
+
+	mr, err := r.MultipartReader()
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "multipart/form-data required"})
+		return
+	}
+
+	uploadDir := filepath.Join(os.TempDir(), "kitty-mobile-uploads")
+	var (
+		socket          string
+		idRaw           string
+		caption         string
+		submitRaw       string
+		explicitName    string
+		partFilename    string
+		partContentType string
+		hasFile         bool
+		fileBytes       int64
+		tmpPath         string
+		cleanupTmp      = true
+	)
+	defer func() {
+		if cleanupTmp && tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	readField := func(p io.Reader, limit int64) (string, error) {
+		data, err := io.ReadAll(io.LimitReader(p, limit+1))
+		if err != nil {
+			return "", err
+		}
+		if int64(len(data)) > limit {
+			return "", fmt.Errorf("field too large")
+		}
+		return string(data), nil
+	}
+
+	for {
+		part, err := mr.NextPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file too large"})
+				return
+			}
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid multipart body"})
+			return
+		}
+
+		name := part.FormName()
+		switch name {
+		case "socket":
+			val, readErr := readField(part, 4<<10)
+			_ = part.Close()
+			if readErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid socket field"})
+				return
+			}
+			socket = strings.TrimSpace(val)
+		case "id":
+			val, readErr := readField(part, 64)
+			_ = part.Close()
+			if readErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid id field"})
+				return
+			}
+			idRaw = strings.TrimSpace(val)
+		case "caption":
+			val, readErr := readField(part, 256<<10)
+			_ = part.Close()
+			if readErr != nil {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "caption too large"})
+				return
+			}
+			caption = val
+		case "submit":
+			val, readErr := readField(part, 32)
+			_ = part.Close()
+			if readErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid submit field"})
+				return
+			}
+			submitRaw = strings.TrimSpace(val)
+		case "filename":
+			val, readErr := readField(part, 4<<10)
+			_ = part.Close()
+			if readErr != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid filename field"})
+				return
+			}
+			explicitName = strings.TrimSpace(val)
+		case "file":
+			if hasFile {
+				_ = part.Close()
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "multiple files are not supported"})
+				return
+			}
+			hasFile = true
+			partFilename = part.FileName()
+			partContentType = part.Header.Get("Content-Type")
+
+			if err := os.MkdirAll(uploadDir, 0o700); err != nil {
+				_ = part.Close()
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("create upload dir: %v", err)})
+				return
+			}
+			tmpFile, err := os.CreateTemp(uploadDir, ".upload-*")
+			if err != nil {
+				_ = part.Close()
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("create temp file: %v", err)})
+				return
+			}
+			tmpPath = tmpFile.Name()
+			n, copyErr := io.Copy(tmpFile, io.LimitReader(part, maxBytes+1))
+			closeErr := tmpFile.Close()
+			_ = part.Close()
+			if copyErr != nil {
+				var maxErr *http.MaxBytesError
+				if errors.As(copyErr, &maxErr) {
+					writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file too large"})
+					return
+				}
+				writeJSON(w, http.StatusBadRequest, map[string]any{"error": "failed to read file"})
+				return
+			}
+			if closeErr != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("save file: %v", closeErr)})
+				return
+			}
+			if n > maxBytes {
+				writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file too large"})
+				return
+			}
+			fileBytes = n
+		default:
+			_ = part.Close()
+		}
+	}
+
+	id, err := strconv.Atoi(idRaw)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid id"})
+		return
+	}
+	if err := s.validateSocketAndID(socket, id); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	if !hasFile || tmpPath == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "file is required"})
+		return
+	}
+
+	rawName := explicitName
+	if rawName == "" {
+		rawName = partFilename
+	}
+	cleanName := sanitizeUploadFilename(rawName, partContentType)
+
+	randBytes := make([]byte, 2)
+	var randHex4 string
+	if _, err := rand.Read(randBytes); err == nil {
+		randHex4 = hex.EncodeToString(randBytes)
+	} else {
+		randHex4 = fmt.Sprintf("%04x", time.Now().UnixNano()&0xffff)
+	}
+	timestamp := time.Now().UTC().Format("20060102-150405")
+	savedPath := filepath.Join(uploadDir, fmt.Sprintf("file-%s-%s-%s", timestamp, randHex4, cleanName))
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("chmod file: %v", err)})
+		return
+	}
+	if err := os.Rename(tmpPath, savedPath); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": fmt.Sprintf("save file: %v", err)})
+		return
+	}
+	cleanupTmp = false
+
+	go pruneOldUploadedImages(uploadDir, imageUploadMaxAge)
+
+	submit := strings.EqualFold(submitRaw, "true") || submitRaw == "1"
+	trimmedCaption := strings.TrimSpace(caption)
+	textToSend := savedPath + " "
+	if trimmedCaption != "" {
+		textToSend = savedPath + " " + trimmedCaption
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+
+	if err := sendTextWithOptionalSubmit(ctx, socket, id, textToSend, "auto", submit); err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":    true,
+		"path":  savedPath,
+		"name":  cleanName,
+		"bytes": fileBytes,
+	})
+}
+
+func sanitizeUploadFilename(rawName, contentType string) string {
+	normalized := strings.TrimSpace(strings.ReplaceAll(rawName, "\\", "/"))
+	base := ""
+	if normalized != "" {
+		base = path.Base(normalized)
+		if base == "." || base == "/" || base == ".." {
+			base = ""
+		}
+	}
+
+	var b strings.Builder
+	prevUnderscore := false
+	for _, r := range base {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '_' || r == '-' {
+			b.WriteRune(r)
+			prevUnderscore = r == '_'
+		} else if !prevUnderscore {
+			b.WriteByte('_')
+			prevUnderscore = true
+		}
+	}
+
+	clean := b.String()
+	clean = strings.ReplaceAll(clean, "_.", ".")
+	for strings.Contains(clean, "..") {
+		clean = strings.ReplaceAll(clean, "..", ".")
+	}
+	clean = strings.TrimLeft(clean, "._-")
+	clean = strings.TrimRight(clean, "._")
+
+	if clean == "" {
+		return "file" + fileExtensionFromMIME(contentType)
+	}
+
+	const maxBytes = 120
+	if len(clean) > maxBytes {
+		ext := path.Ext(clean)
+		if len(ext) > 0 && len(ext) <= 20 && len(ext) < len(clean) {
+			stem := truncateUTF8Bytes(clean[:len(clean)-len(ext)], maxBytes-len(ext))
+			stem = strings.TrimRight(stem, "._-")
+			if stem == "" {
+				stem = "file"
+			}
+			clean = stem + ext
+		} else {
+			clean = truncateUTF8Bytes(clean, maxBytes)
+			clean = strings.TrimRight(clean, "._-")
+			if clean == "" {
+				clean = "file"
+			}
+		}
+	}
+	return clean
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		end = i
+	}
+	if end == 0 && maxBytes > 0 {
+		_, size := utf8.DecodeRuneInString(s)
+		if size <= maxBytes {
+			return s[:size]
+		}
+		return ""
+	}
+	return s[:end]
+}
+
+func fileExtensionFromMIME(mimeType string) string {
+	m := strings.ToLower(strings.TrimSpace(mimeType))
+	if semi := strings.IndexByte(m, ';'); semi != -1 {
+		m = strings.TrimSpace(m[:semi])
+	}
+	switch m {
+	case "image/png":
+		return ".png"
+	case "image/jpeg", "image/jpg":
+		return ".jpg"
+	case "image/webp":
+		return ".webp"
+	case "image/gif":
+		return ".gif"
+	case "application/pdf":
+		return ".pdf"
+	case "application/json":
+		return ".json"
+	case "application/zip":
+		return ".zip"
+	case "application/gzip":
+		return ".gz"
+	case "text/plain":
+		return ".txt"
+	case "text/markdown":
+		return ".md"
+	case "text/csv":
+		return ".csv"
+	case "video/mp4":
+		return ".mp4"
+	case "audio/mpeg":
+		return ".mp3"
+	case "audio/wav", "audio/x-wav":
+		return ".wav"
+	default:
+		return ""
+	}
 }
 
 func imageExtensionFromMIME(mimeType, dataURIMime string) string {

@@ -1,6 +1,8 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { secureCollections } from './secureCollections';
+import { cloneDefaultShortcuts, normalizeShortcuts, type ShortcutItem } from './shortcuts';
+import { normalizeCustomSlashCommands, type SlashCommandItem } from './slashCommands';
 
 export interface PromptTemplate {
   id: string;
@@ -72,6 +74,8 @@ export const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
 
 const KEY_CUSTOM_TEMPLATES = 'kitty_mobile_prompt_templates';
 const KEY_COMMAND_HISTORY = 'kitty_mobile_command_history';
+const KEY_SHORTCUTS = 'kitty_mobile_shortcuts';
+const KEY_CUSTOM_SLASH_COMMANDS = 'kitty_mobile_custom_slash_commands';
 const KEY_TERMINAL_THEME = 'kitty_mobile_terminal_theme';
 const KEY_TERMINAL_FONT_SIZE = 'kitty_mobile_terminal_font_size';
 const KEY_KEEP_AWAKE = 'kitty_mobile_keep_awake';
@@ -86,7 +90,12 @@ export const MAX_TERMINAL_FONT_SIZE = 18;
 export const TERMINAL_FONT_SIZE_PRESETS = [8, 10, 12, 14] as const;
 
 const collections = secureCollections(SecureStore);
-const collectionKeys = new Set([KEY_CUSTOM_TEMPLATES, KEY_COMMAND_HISTORY]);
+const collectionKeys = new Set([
+  KEY_CUSTOM_TEMPLATES,
+  KEY_COMMAND_HISTORY,
+  KEY_SHORTCUTS,
+  KEY_CUSTOM_SLASH_COMMANDS,
+]);
 
 async function setItem(key: string, value: string): Promise<void> {
   try {
@@ -306,4 +315,41 @@ export async function loadNotificationsEnabled(): Promise<boolean> {
 
 export async function saveNotificationsEnabled(enabled: boolean): Promise<void> {
   await setItem(KEY_NOTIFICATIONS_ENABLED, enabled ? '1' : '0');
+}
+
+export async function loadShortcuts(): Promise<ShortcutItem[]> {
+  const raw = await getItem(KEY_SHORTCUTS);
+  if (!raw) return cloneDefaultShortcuts();
+  try {
+    return normalizeShortcuts(JSON.parse(raw));
+  } catch {
+    return cloneDefaultShortcuts();
+  }
+}
+
+export async function saveShortcuts(items: ShortcutItem[]): Promise<void> {
+  await setItem(KEY_SHORTCUTS, JSON.stringify(items));
+}
+
+export async function resetShortcuts(): Promise<ShortcutItem[]> {
+  await deleteItem(KEY_SHORTCUTS);
+  return cloneDefaultShortcuts();
+}
+
+export async function loadCustomSlashCommands(): Promise<SlashCommandItem[]> {
+  const raw = await getItem(KEY_CUSTOM_SLASH_COMMANDS);
+  if (!raw) return [];
+  try {
+    return normalizeCustomSlashCommands(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCustomSlashCommands(items: SlashCommandItem[]): Promise<void> {
+  const clean = normalizeCustomSlashCommands(items).map((item) => ({
+    command: item.command,
+    description: item.description ?? '',
+  }));
+  await setItem(KEY_CUSTOM_SLASH_COMMANDS, JSON.stringify(clean));
 }

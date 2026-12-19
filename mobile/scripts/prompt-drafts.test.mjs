@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { draftKey, hasDraft, PromptDrafts } from '../src/lib/promptDrafts.ts';
-import { sendWindowImage, sendWindowText } from '../src/lib/api.ts';
+import {
+  buildWindowFileUploadRequest,
+  formatByteSize,
+  parseWindowFileUploadResult,
+  PromptDeliveryError,
+  sendWindowImage,
+  sendWindowText,
+} from '../src/lib/api.ts';
 
 const win = { id: 7, pid: 42 };
 const a = draftKey('work', '/tmp/kitty-a', win);
@@ -157,4 +164,131 @@ test('HTTP errors, a portal response and missing acknowledgements do not clear o
     assert.equal(drafts.get(a).failed, true);
     assert.equal(fetchMock.mock.callCount(), i);
   }
+});
+
+test('file attachments follow window drafts, supersede floating images, clean up on lifecycle transitions, and retain failed sends', async () => {
+  const drafts = new PromptDrafts();
+  const cleaned = [];
+  drafts.setFileCleanup((file) => cleaned.push(file.cleanupDirUri ?? file.uri));
+
+  const fileA = {
+    source: 'file',
+    uri: 'file:///cache/pending-uploads/a/report.pdf',
+    name: 'report.pdf',
+    mimeType: 'application/pdf',
+    size: 4096,
+    cleanupDirUri: 'file:///cache/pending-uploads/a',
+  };
+  const fileB = {
+    source: 'file',
+    uri: 'file:///cache/pending-uploads/b/notes.txt',
+    name: 'notes.txt',
+    mimeType: 'text/plain',
+    size: 512,
+    cleanupDirUri: 'file:///cache/pending-uploads/b',
+  };
+
+  drafts.attach(a, image, true);
+  drafts.attach(a, fileA);
+  assert.equal(drafts.getAttachment(a), fileA);
+  assert.equal(drafts.getAttachment(b), image);
+  assert.equal(hasDraft(drafts.get(a)), true);
+
+  // Automatic captures do not replace a manually attached file.
+  const capture = { ...image, source: 'capture', fingerprint: 'cap-1' };
+  drafts.attach(a, capture, true);
+  assert.equal(drafts.getAttachment(a), fileA);
+
+  // Replacing with another file cleans up the previous staged directory.
+  drafts.attach(a, fileB);
+  assert.deepEqual(cleaned, ['file:///cache/pending-uploads/a']);
+  assert.equal(drafts.get(a).file, fileB);
+
+  // Failed sends retain the file and propagate known failure reasons without cleaning up.
+  await drafts.send(a, drafts.get(a), async () => {
+    throw new PromptDeliveryError('too large', 'too_large');
+  });
+  assert.equal(drafts.get(a).file, fileB);
+  assert.equal(drafts.get(a).failed, true);
+  assert.equal(drafts.get(a).failedReason, 'too_large');
+  assert.deepEqual(cleaned, ['file:///cache/pending-uploads/a']);
+
+  // Successful retry delivers the file and releases its staged directory.
+  const delivered = [];
+  await drafts.send(a, drafts.get(a), async (...args) => { delivered.push(args); });
+  assert.deepEqual(delivered, [['', true, fileB]]);
+  assert.equal(drafts.get(a).file, null);
+  assert.equal(drafts.get(a).failed, false);
+  assert.deepEqual(cleaned, ['file:///cache/pending-uploads/a', 'file:///cache/pending-uploads/b']);
+
+  // Dismiss, discard, and clearProfile all release staged files.
+  const fileC = { ...fileA, cleanupDirUri: 'file:///cache/pending-uploads/c' };
+  const fileD = { ...fileA, cleanupDirUri: 'file:///cache/pending-uploads/d' };
+  drafts.attach(a, fileC);
+  drafts.dismissAttachment(a);
+  drafts.attach(b, fileD);
+  drafts.clearProfile('work');
+  assert.deepEqual(cleaned, [
+    'file:///cache/pending-uploads/a',
+    'file:///cache/pending-uploads/b',
+    'file:///cache/pending-uploads/c',
+    'file:///cache/pending-uploads/d',
+  ]);
+});
+
+test('window file upload request builder, response parser, and byte formatter handle bridge responses', () => {
+  const req = buildWindowFileUploadRequest(cfg, '/tmp/kitty-a', 7, {
+    filename: 'spec.pdf',
+    caption: 'review this',
+    submit: true,
+  });
+  assert.deepEqual(req, {
+    url: 'http://localhost:8787/api/window/file',
+    headers: { Authorization: 'Bearer test-only' },
+    parameters: {
+      socket: '/tmp/kitty-a',
+      id: '7',
+      filename: 'spec.pdf',
+      submit: 'true',
+      caption: 'review this',
+    },
+  });
+
+  assert.deepEqual(
+    parseWindowFileUploadResult(200, JSON.stringify({
+      ok: true,
+      path: '/tmp/kitty-mobile-uploads/file-1-spec.pdf',
+      name: 'spec.pdf',
+      bytes: 2048,
+    })),
+    {
+      ok: true,
+      path: '/tmp/kitty-mobile-uploads/file-1-spec.pdf',
+      name: 'spec.pdf',
+      bytes: 2048,
+    }
+  );
+
+  assert.throws(
+    () => parseWindowFileUploadResult(413, JSON.stringify({ error: 'file too large' })),
+    (err) => err instanceof PromptDeliveryError && err.reason === 'too_large'
+  );
+  assert.throws(
+    () => parseWindowFileUploadResult(404, '404 page not found\n'),
+    (err) => err instanceof PromptDeliveryError && err.reason === 'unsupported'
+  );
+  assert.throws(
+    () => parseWindowFileUploadResult(401, JSON.stringify({ error: 'unauthorized' })),
+    /Unauthorized/
+  );
+  assert.throws(
+    () => parseWindowFileUploadResult(200, JSON.stringify({ ok: false })),
+    /Bridge did not confirm/
+  );
+
+  assert.equal(formatByteSize(0), '0 B');
+  assert.equal(formatByteSize(512), '512 B');
+  assert.equal(formatByteSize(1536), '1.5 KB');
+  assert.equal(formatByteSize(15 * 1024), '15 KB');
+  assert.equal(formatByteSize(2.5 * 1024 * 1024), '2.5 MB');
 });

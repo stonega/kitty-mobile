@@ -17,25 +17,24 @@ import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { ButtonLoader } from './ButtonLoader';
+import { formatByteSize } from '../lib/api';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
+import { pickAttachmentFile } from '../lib/fileUpload';
 import { useI18n } from '../lib/i18n';
-import { promptDrafts, type DeliverPrompt, type PromptDraft } from '../lib/promptDrafts';
+import {
+  isPendingFile,
+  promptDrafts,
+  type DeliverPrompt,
+  type PendingFile,
+  type PromptDraft,
+} from '../lib/promptDrafts';
 import { watchPromptImages } from '../lib/captureImages';
 import { RackAlertBanner } from './RackAlertBanner';
 import { DictationScreen } from './DictationScreen';
+import { SlashCommandsPanel } from './SlashCommandsPanel';
 import { VoiceInputIcon } from './VoiceInputIcon';
 import { dictation } from '../lib/speechModels';
 import { MAX_PROMPT } from '../lib/dictation';
-
-const SLASH_COMMANDS = [
-  '/compact',
-  '/status',
-  '/diff',
-  '/clear',
-  '/help',
-  '/model',
-  '/plan',
-] as const;
 
 const RAW_SENTINEL = ' ';
 
@@ -70,6 +69,41 @@ function parseClipboardImageData(raw: string): {
   };
 }
 
+function fileIconName(file: PendingFile): React.ComponentProps<typeof Ionicons>['name'] {
+  const mime = file.mimeType.toLowerCase();
+  const ext = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.')).toLowerCase() : '';
+  if (mime.startsWith('image/')) return 'image-outline';
+  if (mime.startsWith('video/')) return 'film-outline';
+  if (mime.startsWith('audio/')) return 'musical-notes-outline';
+  if (
+    mime.includes('zip') ||
+    mime.includes('tar') ||
+    mime.includes('gzip') ||
+    mime.includes('compressed') ||
+    ['.zip', '.tar', '.gz', '.tgz', '.bz2', '.xz', '.7z', '.rar'].includes(ext)
+  ) {
+    return 'archive-outline';
+  }
+  if (
+    mime.includes('json') ||
+    mime.includes('javascript') ||
+    mime.includes('typescript') ||
+    mime.includes('xml') ||
+    mime.includes('yaml') ||
+    ['.ts', '.tsx', '.js', '.jsx', '.json', '.py', '.go', '.rs', '.java', '.kt', '.swift', '.c', '.cpp', '.h', '.sh', '.yaml', '.yml', '.toml', '.sql', '.html', '.css'].includes(ext)
+  ) {
+    return 'code-slash-outline';
+  }
+  if (
+    mime.startsWith('text/') ||
+    mime === 'application/pdf' ||
+    ['.pdf', '.txt', '.md', '.csv', '.log', '.doc', '.docx'].includes(ext)
+  ) {
+    return 'document-text-outline';
+  }
+  return 'document-outline';
+}
+
 export interface PromptInputBarHandle {
   focus(): void;
 }
@@ -99,10 +133,12 @@ export function PromptInputBar({
   const draft = useSyncExternalStore(promptDrafts.subscribe, () => promptDrafts.get(sessionKey));
   const floatingImage = useSyncExternalStore(promptDrafts.subscribe, promptDrafts.getFloatingImage);
   const { text, autoSubmit } = draft;
-  const pendingImage = draft.image ?? floatingImage;
+  const pendingAttachment = draft.file ?? draft.image ?? floatingImage;
   const sending = Boolean(draft.sending);
   const setText = (value: string) => promptDrafts.update(sessionKey, { text: value });
   const [slashOpen, setSlashOpen] = useState(false);
+  const [attachOpen, setAttachOpen] = useState(false);
+  const [pickError, setPickError] = useState<string | null>(null);
   const [rawMode, setRawMode] = useState(false);
   const [dictating, setDictating] = useState<PromptDraft | null>(null);
   const [typing, setTyping] = useState(false);
@@ -142,12 +178,13 @@ export function PromptInputBar({
     Keyboard.dismiss();
     setTyping(false);
     setSlashOpen(false);
+    setAttachOpen(false);
     setDictating(draft);
   };
 
   const checkClipboardImage = useCallback(async (automatic = true) => {
     if (Platform.OS === 'web' || checkingClipboardRef.current) return;
-    if (automatic && promptDrafts.getImage(sessionKey)) return;
+    if (automatic && promptDrafts.getAttachment(sessionKey)) return;
     checkingClipboardRef.current = true;
     try {
       const hasImage = await Clipboard.hasImageAsync();
@@ -158,6 +195,7 @@ export function PromptInputBar({
       if (!parsed) return;
       const fingerprint = computeImageFingerprint(parsed.dataBase64);
       if (!mounted.current) return;
+      if (!automatic) setPickError(null);
       promptDrafts.attach(sessionKey, {
         previewUri: parsed.previewUri,
         dataBase64: parsed.dataBase64,
@@ -182,14 +220,17 @@ export function PromptInputBar({
     return watchPromptImages(sessionKey, checkClipboardImage);
   }, [sessionKey, checkClipboardImage, rawMode, dictating]);
 
-  const handleDismissPendingImage = () => {
+  const handleDismissPendingAttachment = () => {
     if (sending) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    promptDrafts.dismissImage(sessionKey);
+    setPickError(null);
+    promptDrafts.dismissAttachment(sessionKey);
   };
 
   const handlePickImage = async () => {
     if (sending) return;
+    setAttachOpen(false);
+    setPickError(null);
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     try {
       const result = await ImagePicker.launchImageLibraryAsync({
@@ -215,6 +256,31 @@ export function PromptInputBar({
     }
   };
 
+  const handlePickFile = async () => {
+    if (sending) return;
+    setAttachOpen(false);
+    setPickError(null);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    try {
+      const outcome = await pickAttachmentFile();
+      if (!mounted.current || outcome.status === 'canceled') return;
+      if (outcome.status === 'too_large') {
+        setPickError(t('terminal.fileTooLarge'));
+        return;
+      }
+      promptDrafts.attach(sessionKey, outcome.file);
+    } catch {
+      // Ignore picker errors or cancellation
+    }
+  };
+
+  const handleToggleAttach = () => {
+    if (sending) return;
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setSlashOpen(false);
+    setAttachOpen((v) => !v);
+  };
+
   const resetRawSentinel = () => {
     setRawState((prev) => ({ value: RAW_SENTINEL, rev: prev.rev + 1 }));
   };
@@ -235,6 +301,7 @@ export function PromptInputBar({
       const next = !prev;
       if (next) {
         setSlashOpen(false);
+        setAttachOpen(false);
         backspaceFromKeyPressRef.current = false;
         resetRawSentinel();
       }
@@ -303,15 +370,18 @@ export function PromptInputBar({
 
   const handleSend = (command?: string) => {
     if (disabled || sending || dictating) return;
-    if (!command && !pendingImage && !text.trim() && !autoSubmit) return;
+    if (!command && !pendingAttachment && !text.trim() && !autoSubmit) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
     setSlashOpen(false);
+    setAttachOpen(false);
+    setPickError(null);
     void promptDrafts.send(sessionKey, draft, onSend, command);
   };
 
   const handleToggleSlash = () => {
     if (disabled || sending) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+    setAttachOpen(false);
     setSlashOpen((v) => !v);
   };
 
@@ -326,70 +396,159 @@ export function PromptInputBar({
     setSlashOpen(false);
   };
 
+  const failureBannerMessage = draft.failed
+    ? draft.failedReason === 'too_large'
+      ? t('terminal.fileTooLarge')
+      : draft.failedReason === 'unsupported'
+        ? t('terminal.fileUploadUnsupported')
+        : t('terminal.sendUnconfirmed')
+    : pickError;
+
   return (
     <View style={styles.outerContainer}>
       {dictating && (
         <DictationScreen sessionKey={sessionKey} onClose={() => setDictating(null)}
           completion={disabled || draft !== dictating ? 'draft' : { draft, send: onSend }} />
       )}
-      {draft.failed && (
+      {failureBannerMessage && (
         <RackAlertBanner
           variant="bar"
           tone="danger"
-          code="SEND"
-          message={t('terminal.sendUnconfirmed')}
-          onDismiss={() => promptDrafts.update(sessionKey, { failed: false })}
+          code={draft.failed ? 'SEND' : 'FILE'}
+          message={failureBannerMessage}
+          onDismiss={() => {
+            setPickError(null);
+            if (draft.failed) {
+              promptDrafts.update(sessionKey, { failed: false, failedReason: undefined });
+            }
+          }}
         />
       )}
-      {pendingImage && !rawMode && (
+      {pendingAttachment && !rawMode && (
         <View style={styles.floatingPreviewRow} pointerEvents="box-none">
-          <View
-            style={[
-              styles.previewCard,
-              { backgroundColor: palette.surface, borderColor: palette.border },
-            ]}
-          >
-            <TouchableOpacity
-              activeOpacity={0.85}
-              onPress={() => handleSend()}
-              disabled={disabled || sending}
-              style={styles.previewImageTouch}
-              accessibilityLabel="Send pending image"
+          {isPendingFile(pendingAttachment) ? (
+            <View
+              style={[
+                styles.filePreviewCard,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
             >
-              <Image
-                source={{ uri: pendingImage.previewUri }}
-                style={[styles.previewImage, pendingImage.source === 'capture' && styles.capturePreview]}
-                resizeMode={pendingImage.source === 'capture' ? 'contain' : 'cover'}
-              />
-              <View style={[styles.previewSendBadge, { backgroundColor: palette.success }]}>
-                <Ionicons name="paper-plane" size={10} color="#ffffff" />
-                <Text style={styles.previewSendBadgeText}>{t('common.send')}</Text>
-              </View>
-              {sending && (
-                <View style={styles.previewSendingOverlay}>
-                  <ButtonLoader color="#ffffff" />
-                </View>
-              )}
-            </TouchableOpacity>
-            {!sending && (
               <TouchableOpacity
-                activeOpacity={0.75}
-                onPress={handleDismissPendingImage}
-                hitSlop={6}
-                style={[
-                  styles.previewDismissBtn,
-                  { backgroundColor: `${palette.surface}dd`, borderColor: palette.border },
-                ]}
-                accessibilityLabel="Dismiss image preview"
+                activeOpacity={0.85}
+                onPress={() => handleSend()}
+                disabled={disabled || sending}
+                style={styles.filePreviewTouch}
+                accessibilityLabel={t('terminal.sendPendingFile', { name: pendingAttachment.name })}
               >
-                <Ionicons name="close" size={12} color={palette.text} />
+                <View style={styles.filePreviewBody}>
+                  {pendingAttachment.mimeType.toLowerCase().startsWith('image/') &&
+                  pendingAttachment.uri.startsWith('file://') ? (
+                    <Image
+                      source={{ uri: pendingAttachment.uri }}
+                      style={styles.filePreviewThumb}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View
+                      style={[
+                        styles.filePreviewIconBox,
+                        { backgroundColor: `${palette.accent}1a`, borderColor: `${palette.accent}44` },
+                      ]}
+                    >
+                      <Ionicons
+                        name={fileIconName(pendingAttachment)}
+                        size={18}
+                        color={palette.accent}
+                      />
+                    </View>
+                  )}
+                  <View style={styles.filePreviewMeta}>
+                    <Text
+                      style={[styles.filePreviewName, { color: palette.text }]}
+                      numberOfLines={2}
+                      ellipsizeMode="middle"
+                    >
+                      {pendingAttachment.name}
+                    </Text>
+                    <Text style={[styles.filePreviewSize, { color: palette.textMuted }]} numberOfLines={1}>
+                      {formatByteSize(pendingAttachment.size)}
+                    </Text>
+                  </View>
+                </View>
+                <View style={[styles.previewSendBadge, { backgroundColor: palette.success }]}>
+                  <Ionicons name="paper-plane" size={10} color="#ffffff" />
+                  <Text style={styles.previewSendBadgeText}>{t('common.send')}</Text>
+                </View>
+                {sending && (
+                  <View style={styles.previewSendingOverlay}>
+                    <ButtonLoader color="#ffffff" />
+                  </View>
+                )}
               </TouchableOpacity>
-            )}
-          </View>
+              {!sending && (
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={handleDismissPendingAttachment}
+                  hitSlop={6}
+                  style={[
+                    styles.previewDismissBtn,
+                    { backgroundColor: `${palette.surface}dd`, borderColor: palette.border },
+                  ]}
+                  accessibilityLabel={t('terminal.dismissAttachment')}
+                >
+                  <Ionicons name="close" size={12} color={palette.text} />
+                </TouchableOpacity>
+              )}
+            </View>
+          ) : (
+            <View
+              style={[
+                styles.previewCard,
+                { backgroundColor: palette.surface, borderColor: palette.border },
+              ]}
+            >
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={() => handleSend()}
+                disabled={disabled || sending}
+                style={styles.previewImageTouch}
+                accessibilityLabel="Send pending image"
+              >
+                <Image
+                  source={{ uri: pendingAttachment.previewUri }}
+                  style={[styles.previewImage, pendingAttachment.source === 'capture' && styles.capturePreview]}
+                  resizeMode={pendingAttachment.source === 'capture' ? 'contain' : 'cover'}
+                />
+                <View style={[styles.previewSendBadge, { backgroundColor: palette.success }]}>
+                  <Ionicons name="paper-plane" size={10} color="#ffffff" />
+                  <Text style={styles.previewSendBadgeText}>{t('common.send')}</Text>
+                </View>
+                {sending && (
+                  <View style={styles.previewSendingOverlay}>
+                    <ButtonLoader color="#ffffff" />
+                  </View>
+                )}
+              </TouchableOpacity>
+              {!sending && (
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={handleDismissPendingAttachment}
+                  hitSlop={6}
+                  style={[
+                    styles.previewDismissBtn,
+                    { backgroundColor: `${palette.surface}dd`, borderColor: palette.border },
+                  ]}
+                  accessibilityLabel={t('terminal.dismissAttachment')}
+                >
+                  <Ionicons name="close" size={12} color={palette.text} />
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
         </View>
       )}
       <View style={[styles.wrapper, { backgroundColor: palette.surface, borderTopColor: palette.border }]}>
-      {!rawMode && slashOpen && !disabled && (
+      {!rawMode && attachOpen && !sending && (
         <View style={[styles.slashStrip, { backgroundColor: palette.bg, borderBottomColor: palette.border }]}>
           <ScrollView
             horizontal
@@ -397,36 +556,67 @@ export function PromptInputBar({
             keyboardShouldPersistTaps="always"
             contentContainerStyle={styles.slashStripContent}
           >
-            {SLASH_COMMANDS.map((cmd) => {
-              const isSelected = text.trim() === cmd;
-              return (
-                <TouchableOpacity
-                  key={cmd}
-                  activeOpacity={0.75}
-                  onPress={() => handleSelectSlashCommand(cmd)}
-                  onLongPress={() => handleSend(cmd)}
-                  style={[
-                    styles.slashChip,
-                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                    isSelected && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-                  ]}
-                  accessibilityLabel={
-                    isSelected ? `Send ${cmd} now` : `Insert ${cmd}`
-                  }
-                >
-                  <Text
-                    style={[
-                      styles.slashChipText,
-                      { color: isSelected ? palette.accent : palette.text },
-                    ]}
-                  >
-                    {cmd}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => void handlePickImage()}
+              style={[
+                styles.attachChip,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              ]}
+              accessibilityLabel={t('terminal.pickImage')}
+            >
+              <Ionicons name="image-outline" size={14} color={palette.accent} />
+              <Text style={[styles.attachChipText, { color: palette.text }]}>
+                {t('terminal.attachPhoto')}
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.75}
+              onPress={() => void handlePickFile()}
+              style={[
+                styles.attachChip,
+                { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+              ]}
+              accessibilityLabel={t('terminal.pickFile')}
+            >
+              <Ionicons name="document-outline" size={14} color={palette.accent} />
+              <Text style={[styles.attachChipText, { color: palette.text }]}>
+                {t('terminal.attachFile')}
+              </Text>
+            </TouchableOpacity>
+
+            {Platform.OS !== 'web' && (
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => {
+                  setAttachOpen(false);
+                  void checkClipboardImage(false);
+                }}
+                style={[
+                  styles.attachChip,
+                  { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                ]}
+                accessibilityLabel={t('terminal.pasteImage')}
+              >
+                <Ionicons name="clipboard-outline" size={14} color={palette.textMuted} />
+                <Text style={[styles.attachChipText, { color: palette.text }]}>
+                  {t('terminal.pasteImage')}
+                </Text>
+              </TouchableOpacity>
+            )}
           </ScrollView>
         </View>
+      )}
+      {!rawMode && (
+        <SlashCommandsPanel
+          visible={slashOpen}
+          currentText={text}
+          disabled={disabled}
+          onSelect={handleSelectSlashCommand}
+          onSend={handleSend}
+          onClose={() => setSlashOpen(false)}
+        />
       )}
 
       {rawMode ? (
@@ -605,25 +795,28 @@ export function PromptInputBar({
 
           <TouchableOpacity
             activeOpacity={0.75}
-            onPress={() => void handlePickImage()}
-            onLongPress={() => void checkClipboardImage(false)}
+            onPress={handleToggleAttach}
+            onLongPress={() => {
+              setAttachOpen(false);
+              void checkClipboardImage(false);
+            }}
             disabled={sending}
             style={[
               styles.imagePickerBtn,
               { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-              pendingImage && {
+              (attachOpen || pendingAttachment) && {
                 backgroundColor: `${palette.accent}22`,
                 borderColor: palette.accent,
               },
               sending && styles.btnDisabled,
             ]}
-            accessibilityLabel={t('terminal.pickImage')}
+            accessibilityLabel={t('terminal.attach')}
             accessibilityHint={t('terminal.pasteImageHint')}
           >
             <Ionicons
-              name="image-outline"
-              size={18}
-              color={pendingImage ? palette.accent : palette.textMuted}
+              name="attach-outline"
+              size={19}
+              color={attachOpen || pendingAttachment ? palette.accent : palette.textMuted}
             />
           </TouchableOpacity>
 
@@ -694,6 +887,70 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.35,
     shadowRadius: 6,
     elevation: 6,
+  },
+  filePreviewCard: {
+    minWidth: 148,
+    maxWidth: 220,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    overflow: 'hidden',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.35,
+    shadowRadius: 6,
+    elevation: 6,
+  },
+  filePreviewTouch: {
+    width: '100%',
+  },
+  filePreviewBody: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingLeft: 8,
+    paddingRight: 26,
+    paddingTop: 8,
+    paddingBottom: 24,
+  },
+  filePreviewThumb: {
+    width: 34,
+    height: 34,
+    borderRadius: 6,
+  },
+  filePreviewIconBox: {
+    width: 34,
+    height: 34,
+    borderRadius: 7,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  filePreviewMeta: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  filePreviewName: {
+    fontSize: 12,
+    fontWeight: '600',
+    lineHeight: 15,
+  },
+  filePreviewSize: {
+    fontFamily: MONO_FONT,
+    fontSize: 10,
+  },
+  attachChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 4,
+    borderWidth: 1,
+  },
+  attachChipText: {
+    fontSize: 12,
+    fontWeight: '600',
   },
   previewImageTouch: {
     width: '100%',

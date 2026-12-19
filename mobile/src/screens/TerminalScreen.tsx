@@ -24,6 +24,7 @@ import {
   buildWindowWsUrl,
   closeWindow,
   fetchSessions,
+  formatByteSize,
   formatCwd,
   isLanUrl,
   launchWindow,
@@ -32,10 +33,11 @@ import {
   sendWindowImage,
   sendWindowText,
 } from '../lib/api';
+import { sendWindowFile } from '../lib/fileUpload';
 import { findLaunchedWindow } from '../lib/sessionLaunch';
 import { switchWhenLanOpens } from '../lib/terminalLan';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
-import { draftKey, promptDrafts, type PendingImage } from '../lib/promptDrafts';
+import { draftKey, isPendingFile, promptDrafts, type PendingAttachment } from '../lib/promptDrafts';
 import { translate, useI18n } from '../lib/i18n';
 import { StatusLed } from '../components/StatusLed';
 import { RackAlertBanner } from '../components/RackAlertBanner';
@@ -55,6 +57,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DialogActions } from '../components/DialogActions';
 import { KittyLoader } from '../components/KittyLoader';
 import { ShortcutBar } from '../components/ShortcutBar';
+import type { ShortcutItem } from '../lib/shortcuts';
 import { PromptInputBar, type PromptInputBarHandle } from '../components/PromptInputBar';
 import { PromptTemplatesSheet } from '../components/PromptTemplatesSheet';
 import { HistorySheet } from '../components/HistorySheet';
@@ -113,6 +116,8 @@ interface TerminalScreenProps {
   keepAwake: boolean;
   voiceFirst: boolean;
   notificationsEnabled: boolean;
+  shortcuts?: ShortcutItem[];
+  onManageShortcuts?: () => void;
   onKittyColorsUpdate?: (colors: TerminalThemeColors) => void;
   initialCommand?: string;
   onConsumeInitialCommand?: () => void;
@@ -133,6 +138,8 @@ export function TerminalScreen({
   keepAwake,
   voiceFirst,
   notificationsEnabled,
+  shortcuts,
+  onManageShortcuts,
   onKittyColorsUpdate,
   initialCommand,
   onConsumeInitialCommand,
@@ -196,8 +203,8 @@ export function TerminalScreen({
   const [agentFinishedBanner, setAgentFinishedBanner] = useState(false);
   const [dismissedApprovalKey, setDismissedApprovalKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [imageToast, setImageToast] = useState<string | null>(null);
-  const imageToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [uploadToast, setUploadToast] = useState<{ code: 'IMG' | 'FILE'; message: string } | null>(null);
+  const uploadToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameValue, setRenameValue] = useState('');
@@ -299,7 +306,11 @@ export function TerminalScreen({
     setLinkSheet(null);
     setLiveAnsi('');
     setGraphics(null);
-    setImageToast(null);
+    if (uploadToastTimerRef.current) {
+      clearTimeout(uploadToastTimerRef.current);
+      uploadToastTimerRef.current = null;
+    }
+    setUploadToast(null);
     setKittyColors(null);
     setCols(window.columns || 120);
     setRows(window.lines || 40);
@@ -554,24 +565,24 @@ export function TerminalScreen({
 
   useEffect(() => {
     return () => {
-      if (imageToastTimerRef.current) {
-        clearTimeout(imageToastTimerRef.current);
+      if (uploadToastTimerRef.current) {
+        clearTimeout(uploadToastTimerRef.current);
       }
     };
   }, []);
 
-  const showImageToast = useCallback((text: string) => {
-    if (imageToastTimerRef.current) {
-      clearTimeout(imageToastTimerRef.current);
+  const showUploadToast = useCallback((code: 'IMG' | 'FILE', message: string) => {
+    if (uploadToastTimerRef.current) {
+      clearTimeout(uploadToastTimerRef.current);
     }
-    setImageToast(text);
-    imageToastTimerRef.current = setTimeout(() => {
-      setImageToast(null);
-      imageToastTimerRef.current = null;
-    }, 2200);
+    setUploadToast({ code, message });
+    uploadToastTimerRef.current = setTimeout(() => {
+      setUploadToast(null);
+      uploadToastTimerRef.current = null;
+    }, 2400);
   }, []);
 
-  const handleSendPrompt = async (text: string, submit: boolean, image: PendingImage | null) => {
+  const handleSendPrompt = async (text: string, submit: boolean, attachment: PendingAttachment | null) => {
     if (!connected || sessionKeyRef.current !== sessionKey || wsRef.current?.readyState !== WebSocket.OPEN) {
       throw new Error(t('terminal.disconnected'));
     }
@@ -579,14 +590,26 @@ export function TerminalScreen({
     const { socket, window } = activeSelected;
     setScrollback(null);
     setAgentFinishedBanner(false);
-    if (image) {
+    if (isPendingFile(attachment)) {
+      const res = await sendWindowFile(target, socket, window.id, attachment, {
+        caption: text,
+        submit,
+      });
+      if (sessionKeyRef.current === sessionKey && wsRef.current) {
+        Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+        showUploadToast('FILE', t('terminal.fileSent', {
+          name: res.name || attachment.name,
+          size: formatByteSize(res.bytes),
+        }));
+      }
+    } else if (attachment) {
       const res = await sendWindowImage(target, socket, window.id, {
-        dataBase64: image.dataBase64, mimeType: image.mimeType, caption: text, submit,
+        dataBase64: attachment.dataBase64, mimeType: attachment.mimeType, caption: text, submit,
       });
       if (sessionKeyRef.current === sessionKey && wsRef.current) {
         const kb = Math.max(1, Math.round(res.bytes / 1024));
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
-        showImageToast(t('terminal.imageSent', { kb }));
+        showUploadToast('IMG', t('terminal.imageSent', { kb }));
       }
     } else {
       await sendWindowText(target, socket, window.id, text, submit);
@@ -1602,16 +1625,21 @@ export function TerminalScreen({
         </View>
       )}
 
-      {imageToast && (
+      {uploadToast && (
         <RackAlertBanner
           variant="bar"
           tone="success"
-          code="IMG"
-          message={imageToast}
+          code={uploadToast.code}
+          message={uploadToast.message}
         />
       )}
 
-      <ShortcutBar onSendKey={handleSendKey} onSendText={handleSendText} />
+      <ShortcutBar
+        shortcuts={shortcuts}
+        onSendKey={handleSendKey}
+        onSendText={handleSendText}
+        onManageShortcuts={onManageShortcuts}
+      />
       <View {...inputSwipeResponder.panHandlers}>
         <PromptInputBar
           key={sessionKey}

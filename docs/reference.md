@@ -269,6 +269,7 @@ The health check is public. Device discovery uses a token proof and signed reply
 | `GET /api/window/export` | Export full ANSI-stripped session transcript (`socket`, `id`, optional `format=md\|txt`, default `md`) as downloadable Markdown or plain text |
 | `POST /api/window/text` | Send text to a window (`{socket, id, text, submit?, bracketed_paste?}`). With `submit: true` the bridge also sends Enter. A successful response is `{ok: true}`. |
 | `POST /api/window/image` | Upload a base64/data-URI image (up to 20MB, `{socket, id, data_base64, mime_type?, caption?, submit?}`), save it to `<tmp>/kitty-mobile-uploads/`, and inject the local file path (and optional caption) into the Kitty window |
+| `POST /api/window/file` | Upload a `multipart/form-data` file (up to 50MB, fields `socket`, `id`, `file`, optional `filename`, `caption`, `submit`), save it to `<tmp>/kitty-mobile-uploads/` with a sanitized filename, and inject the local file path (and optional caption) into the Kitty window |
 | `POST /api/window/key` | Send a special key sequence (e.g. `Enter`, `Esc`, `Tab`, `Ctrl+C`) to a window |
 | `POST /api/windows/broadcast` | Broadcast text or key sequences concurrently to multiple Kitty windows (`{targets: [{socket, id}], text?, keys?, submit?, bracketed_paste?}`) |
 | `POST /api/window/scroll` | Scroll a Kitty window (`{socket, id, amount}`: `"page_up"`, `"page_down"`, `"home"`, `"end"`, or integer line delta) |

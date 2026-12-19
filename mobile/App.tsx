@@ -27,18 +27,22 @@ import {
   DEFAULT_TERMINAL_FONT_SIZE,
   loadKeepAwake,
   loadNotificationsEnabled,
+  loadShortcuts,
   loadTerminalFontSize,
   loadTerminalTheme,
   loadVoiceFirst,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
+  resetShortcuts,
   saveKeepAwake,
   saveNotificationsEnabled,
+  saveShortcuts,
   saveTerminalFontSize,
   saveTerminalTheme,
   saveVoiceFirst,
   type TerminalThemeId,
 } from './src/lib/promptStore';
+import { cloneDefaultShortcuts, type ShortcutItem } from './src/lib/shortcuts';
 import {
   ensureNotificationPermission,
   initNotifications,
@@ -62,6 +66,7 @@ import {
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
 import { SettingsScreen } from './src/screens/SettingsScreen';
+import { ShortcutsScreen } from './src/screens/ShortcutsScreen';
 import type {
   AppLanguage,
   AppThemePreset,
@@ -75,7 +80,7 @@ import type {
   TerminalThemeColors,
 } from './src/types/kitty';
 
-type Route = 'sessions' | 'terminal' | 'settings';
+type Route = 'sessions' | 'terminal' | 'settings' | 'shortcuts';
 
 export default function App() {
   useEffect(cleanPreviewCopies, []);
@@ -93,9 +98,11 @@ export default function App() {
   const [keepAwake, setKeepAwake] = useState<boolean>(false);
   const [voiceFirst, setVoiceFirst] = useState(false);
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(true);
+  const [shortcuts, setShortcuts] = useState<ShortcutItem[]>(() => cloneDefaultShortcuts());
   const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
+  const [shortcutsReturnTo, setShortcutsReturnTo] = useState<'settings' | 'terminal'>('settings');
   const [editingProfile, setEditingProfile] = useState(false);
   const [tap, setTap] = useState<NotificationTarget | null>(null);
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
@@ -173,6 +180,10 @@ export default function App() {
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (route === 'shortcuts') {
+        setRoute(shortcutsReturnTo);
+        return true;
+      }
       if (route !== 'sessions') {
         setRoute('sessions');
         return true;
@@ -186,7 +197,7 @@ export default function App() {
       return true;
     });
     return () => sub.remove();
-  }, [route, t]);
+  }, [route, shortcutsReturnTo, t]);
 
   useEffect(() => {
     initNotifications();
@@ -206,6 +217,7 @@ export default function App() {
       loadKeepAwake(),
       loadVoiceFirst(),
       loadNotificationsEnabled(),
+      loadShortcuts(),
       loadCachedKittyColors(),
     ])
       .then(
@@ -220,6 +232,7 @@ export default function App() {
           savedKeepAwake,
           savedVoiceFirst,
           savedNotifications,
+          savedShortcuts,
           cachedColors,
         ]) => {
           if (cancelled) return;
@@ -235,6 +248,7 @@ export default function App() {
           setKeepAwake(savedKeepAwake);
           setVoiceFirst(savedVoiceFirst);
           setNotificationsEnabled(savedNotifications);
+          setShortcuts(savedShortcuts);
           if (savedNotifications) {
             void ensureNotificationPermission(true);
           }
@@ -556,6 +570,22 @@ export default function App() {
     }
   }, []);
 
+  const handleChangeShortcuts = useCallback((next: ShortcutItem[]) => {
+    setShortcuts(next);
+    void saveShortcuts(next).catch(() => {});
+  }, []);
+
+  const handleResetShortcuts = useCallback(() => {
+    const defaults = cloneDefaultShortcuts();
+    setShortcuts(defaults);
+    void resetShortcuts().catch(() => {});
+  }, []);
+
+  const openShortcutsManager = useCallback((from: 'settings' | 'terminal') => {
+    setShortcutsReturnTo(from);
+    setRoute('shortcuts');
+  }, []);
+
   const handleKittyColorsUpdate = useCallback((colors: TerminalThemeColors) => {
     const serialized = JSON.stringify(colors);
     if (serialized === lastColorsJsonRef.current) return;
@@ -643,8 +673,19 @@ export default function App() {
               onToggleVoiceFirst={handleToggleVoiceFirst}
               notificationsEnabled={notificationsEnabled}
               onToggleNotifications={handleToggleNotifications}
+              shortcutCount={shortcuts.filter((item) => item.enabled !== false).length}
+              onOpenShortcuts={() => openShortcutsManager('settings')}
               kittyColors={kittyColors}
               onBack={() => setRoute('sessions')}
+            />
+          )}
+
+          {route === 'shortcuts' && (
+            <ShortcutsScreen
+              shortcuts={shortcuts}
+              onChangeShortcuts={handleChangeShortcuts}
+              onResetShortcuts={handleResetShortcuts}
+              onBack={() => setRoute(shortcutsReturnTo)}
             />
           )}
 
@@ -662,6 +703,8 @@ export default function App() {
               onChangeFontSize={handleChangeTerminalFontSize}
               keepAwake={keepAwake}
               notificationsEnabled={notificationsEnabled}
+              shortcuts={shortcuts}
+              onManageShortcuts={() => openShortcutsManager('terminal')}
               onKittyColorsUpdate={handleKittyColorsUpdate}
               initialCommand={
                 pendingInitialCommand &&

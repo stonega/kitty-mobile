@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -417,6 +418,15 @@ func TestAuthMiddlewareAndCORS(t *testing.T) {
 		srv.ServeHTTP(rr, req)
 		if rr.Code != http.StatusUnauthorized {
 			t.Fatalf("window image without token: got %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("window file requires auth", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodPost, "/api/window/file", strings.NewReader(`{}`))
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("window file without token: got %d, want 401", rr.Code)
 		}
 	})
 
@@ -2206,6 +2216,241 @@ func TestSendWindowImage(t *testing.T) {
 		})
 		if rr.Code != http.StatusBadRequest {
 			t.Fatalf("invalid id: got %d, want 400", rr.Code)
+		}
+	})
+}
+
+func TestSendWindowFile(t *testing.T) {
+	dir := testTempDir(t)
+	fk := startTestKitty(t, dir, "kitty-file")
+	outside := startTestKitty(t, dir, "other-file")
+
+	const tok = "file-secret"
+	srv := NewServer(Config{
+		Token:      tok,
+		SocketGlob: filepath.Join(dir, "kitty-*"),
+	})
+
+	postFile := func(withAuth bool, fields map[string]string, fileName string, fileContent []byte) *httptest.ResponseRecorder {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		for k, v := range fields {
+			if err := mw.WriteField(k, v); err != nil {
+				t.Fatalf("write field %s: %v", k, err)
+			}
+		}
+		if fileContent != nil {
+			part, err := mw.CreateFormFile("file", fileName)
+			if err != nil {
+				t.Fatalf("create form file: %v", err)
+			}
+			if _, err := part.Write(fileContent); err != nil {
+				t.Fatalf("write form file: %v", err)
+			}
+		}
+		if err := mw.Close(); err != nil {
+			t.Fatalf("close multipart: %v", err)
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/window/file", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		if withAuth {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		return rr
+	}
+
+	samplePDF := []byte("%PDF-1.7\nsample content\n")
+
+	t.Run("unauthorized returns 401", func(t *testing.T) {
+		rr := postFile(false, map[string]string{"socket": fk.socketPath, "id": "7"}, "spec.pdf", samplePDF)
+		if rr.Code != http.StatusUnauthorized {
+			t.Fatalf("got status %d, want 401", rr.Code)
+		}
+	})
+
+	t.Run("valid multipart upload saves file with sanitized name and sends path", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.sentTexts = nil
+		fk.sentKeys = nil
+		fk.mu.Unlock()
+
+		rr := postFile(true, map[string]string{
+			"socket": fk.socketPath,
+			"id":     "7",
+		}, "My Report (final).pdf", samplePDF)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+
+		var resp struct {
+			OK    bool   `json:"ok"`
+			Path  string `json:"path"`
+			Name  string `json:"name"`
+			Bytes int64  `json:"bytes"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(resp.Path) })
+
+		if !resp.OK || resp.Bytes != int64(len(samplePDF)) || resp.Name != "My_Report_final.pdf" {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+		if !strings.HasSuffix(resp.Path, "-My_Report_final.pdf") {
+			t.Fatalf("expected sanitized suffix in path, got %q", resp.Path)
+		}
+		saved, err := os.ReadFile(resp.Path)
+		if err != nil {
+			t.Fatalf("read saved file %s: %v", resp.Path, err)
+		}
+		if !bytes.Equal(saved, samplePDF) {
+			t.Fatalf("saved file bytes mismatch")
+		}
+
+		fk.mu.Lock()
+		sentTexts := append([]string(nil), fk.sentTexts...)
+		sentKeys := append([][]string(nil), fk.sentKeys...)
+		fk.mu.Unlock()
+
+		wantData := "base64:" + base64.StdEncoding.EncodeToString([]byte(resp.Path+" "))
+		if len(sentTexts) != 1 || sentTexts[0] != wantData {
+			t.Fatalf("sentTexts = %q, want [%q]", sentTexts, wantData)
+		}
+		if len(sentKeys) != 0 {
+			t.Fatalf("expected no submit enter key when submit=false, got %+v", sentKeys)
+		}
+	})
+
+	t.Run("explicit UTF-8 filename with caption and submit", func(t *testing.T) {
+		fk.mu.Lock()
+		fk.sentTexts = nil
+		fk.sentKeys = nil
+		fk.mu.Unlock()
+
+		rr := postFile(true, map[string]string{
+			"socket":   fk.socketPath,
+			"id":       "7",
+			"filename": "../../需求文档 v2.md",
+			"caption":  "  summarize this file  ",
+			"submit":   "true",
+		}, "upload.bin", []byte("# Notes\n"))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+
+		var resp struct {
+			OK    bool   `json:"ok"`
+			Path  string `json:"path"`
+			Name  string `json:"name"`
+			Bytes int64  `json:"bytes"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(resp.Path) })
+
+		if resp.Name != "需求文档_v2.md" || !strings.HasSuffix(resp.Path, "-需求文档_v2.md") {
+			t.Fatalf("unexpected sanitized name/path: %+v", resp)
+		}
+		if filepath.Dir(resp.Path) != filepath.Join(os.TempDir(), "kitty-mobile-uploads") {
+			t.Fatalf("file escaped upload dir: %q", resp.Path)
+		}
+
+		fk.mu.Lock()
+		sentTexts := append([]string(nil), fk.sentTexts...)
+		sentKeys := append([][]string(nil), fk.sentKeys...)
+		fk.mu.Unlock()
+
+		wantData := "base64:" + base64.StdEncoding.EncodeToString([]byte(resp.Path+" summarize this file"))
+		if len(sentTexts) != 1 || sentTexts[0] != wantData {
+			t.Fatalf("sentTexts = %q, want [%q]", sentTexts, wantData)
+		}
+		if len(sentKeys) != 1 || len(sentKeys[0]) != 1 || sentKeys[0][0] != "enter" {
+			t.Fatalf("expected submit enter key, got %+v", sentKeys)
+		}
+	})
+
+	t.Run("allows empty file when file part is present", func(t *testing.T) {
+		rr := postFile(true, map[string]string{
+			"socket": fk.socketPath,
+			"id":     "7",
+		}, "empty.txt", []byte{})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			OK    bool   `json:"ok"`
+			Path  string `json:"path"`
+			Bytes int64  `json:"bytes"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal: %v", err)
+		}
+		t.Cleanup(func() { _ = os.Remove(resp.Path) })
+		if !resp.OK || resp.Bytes != 0 {
+			t.Fatalf("unexpected resp: %+v", resp)
+		}
+	})
+
+	t.Run("rejects missing file, non-multipart, disallowed socket, and invalid id", func(t *testing.T) {
+		rr := postFile(true, map[string]string{"socket": fk.socketPath, "id": "7"}, "", nil)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("missing file: got %d, want 400", rr.Code)
+		}
+
+		req := httptest.NewRequest(http.MethodPost, "/api/window/file", strings.NewReader(`{}`))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		rr = httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("json body: got %d, want 400", rr.Code)
+		}
+
+		rr = postFile(true, map[string]string{"socket": outside.socketPath, "id": "7"}, "a.txt", []byte("hi"))
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("disallowed socket: got %d, want 400", rr.Code)
+		}
+
+		rr = postFile(true, map[string]string{"socket": fk.socketPath, "id": "0"}, "a.txt", []byte("hi"))
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("invalid id: got %d, want 400", rr.Code)
+		}
+	})
+
+	t.Run("oversized file returns 413", func(t *testing.T) {
+		prev := maxFileUploadBytes
+		maxFileUploadBytes = 16
+		t.Cleanup(func() { maxFileUploadBytes = prev })
+
+		rr := postFile(true, map[string]string{"socket": fk.socketPath, "id": "7"}, "big.bin", bytes.Repeat([]byte("a"), 17))
+		if rr.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("oversized file: got %d, want 413 (%s)", rr.Code, rr.Body.String())
+		}
+	})
+
+	t.Run("sanitizeUploadFilename handles edge cases", func(t *testing.T) {
+		cases := []struct {
+			raw, ct, want string
+		}{
+			{"../../etc/passwd", "", "passwd"},
+			{`C:\Users\me\data (1).csv`, "", "data_1.csv"},
+			{"_.", "application/pdf", "file.pdf"},
+			{"...", "text/plain; charset=utf-8", "file.txt"},
+			{"-weird..name$.json", "", "weird.name.json"},
+		}
+		for _, tc := range cases {
+			if got := sanitizeUploadFilename(tc.raw, tc.ct); got != tc.want {
+				t.Fatalf("sanitizeUploadFilename(%q, %q) = %q, want %q", tc.raw, tc.ct, got, tc.want)
+			}
+		}
+		longName := strings.Repeat("a", 200) + ".tar.gz"
+		got := sanitizeUploadFilename(longName, "")
+		if len(got) > 120 || !strings.HasSuffix(got, ".gz") {
+			t.Fatalf("long filename not bounded with extension preserved: %q (len %d)", got, len(got))
 		}
 	})
 }

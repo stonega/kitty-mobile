@@ -179,7 +179,7 @@ Open **Prompt Templates** in a session. Tap a template to send it immediately, o
 
 ### Resume a draft
 
-You can keep typing while disconnected or switch windows mid-prompt. **Filter → With drafts** shows windows with unsent text or an image. The app keeps drafts in memory until you send them, close the window from the app, change the server connection details, remove the profile or quit the app. Long-press the image button to paste a clipboard image again.
+You can keep typing while disconnected or switch windows mid-prompt. **Filter → With drafts** shows windows with unsent text, an image, or a file. The app keeps drafts in memory until you send them, close the window from the app, change the server connection details, remove the profile or quit the app. Tap the paperclip button to attach a photo, choose a file (up to 50 MB), or paste a clipboard image; long-press it to paste a clipboard image directly.
 
 Reconnecting never sends a draft. If a send is unconfirmed, check the desktop terminal before trying again. Kitty may have received the input even if the reply was lost.
 

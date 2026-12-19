@@ -92,6 +92,8 @@ interface SettingsScreenProps {
   onToggleVoiceFirst: (enabled: boolean) => void;
   notificationsEnabled: boolean;
   onToggleNotifications: (enabled: boolean) => void;
+  shortcutCount: number;
+  onOpenShortcuts: () => void;
   kittyColors: TerminalThemeColors | null;
   onBack: () => void;
 }
@@ -147,6 +149,8 @@ export function SettingsScreen({
   onToggleVoiceFirst,
   notificationsEnabled,
   onToggleNotifications,
+  shortcutCount,
+  onOpenShortcuts,
   kittyColors,
   onBack,
 }: SettingsScreenProps) {
@@ -777,6 +781,28 @@ export function SettingsScreen({
               </View>
             ))}
           </View>
+
+          <TouchableOpacity
+            activeOpacity={0.75}
+            onPress={() => {
+              if (Platform.OS !== 'web') Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+              onOpenShortcuts();
+            }}
+            style={[
+              styles.manageRowBtn,
+              { backgroundColor: palette.bg, borderColor: palette.border },
+            ]}
+            accessibilityLabel={t('shortcuts.manageTitle')}
+          >
+            <Ionicons name="keypad-outline" size={17} color={palette.accent} />
+            <Text style={[styles.manageRowLabel, { color: palette.text }]}>
+              {t('shortcuts.manageTitle')}
+            </Text>
+            <Text style={[styles.manageRowCount, { color: palette.textMuted }]}>
+              {shortcutCount}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={palette.textMuted} />
+          </TouchableOpacity>
 
           <View style={styles.prefGroup}>
             <Text style={[styles.prefLabel, { color: palette.textMuted }]}>{t('settings.homeLayoutLabel')}</Text>
@@ -1544,6 +1570,26 @@ const styles = StyleSheet.create({
     flex: 1,
     fontWeight: '600',
     fontSize: 13,
+  },
+  manageRowBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    borderRadius: 6,
+    borderWidth: 1,
+    marginBottom: 14,
+  },
+  manageRowLabel: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+  },
+  manageRowCount: {
+    fontFamily: MONO_FONT,
+    fontSize: 12,
+    fontWeight: '600',
   },
   segmentedBtn: {
     flex: 1,

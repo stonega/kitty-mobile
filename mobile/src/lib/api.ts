@@ -374,6 +374,36 @@ export async function scrollWindow(
   }
 }
 
+export const MAX_FILE_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+export type PromptDeliveryFailureReason = 'too_large' | 'unsupported';
+
+export class PromptDeliveryError extends Error {
+  reason?: PromptDeliveryFailureReason;
+
+  constructor(message: string, reason?: PromptDeliveryFailureReason) {
+    super(message);
+    this.name = 'PromptDeliveryError';
+    this.reason = reason;
+  }
+}
+
+export interface WindowFileUploadResponse {
+  ok: boolean;
+  path: string;
+  name: string;
+  bytes: number;
+}
+
+export function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) return `${kb < 10 ? kb.toFixed(1).replace(/\.0$/, '') : Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  return `${mb < 10 ? mb.toFixed(1).replace(/\.0$/, '') : Math.round(mb)} MB`;
+}
+
 // A prompt may already have reached Kitty when the connection drops. Require a
 // positive bridge response and never retry an ambiguous POST automatically.
 async function postWindowInput(
@@ -393,13 +423,75 @@ async function postWindowInput(
       body: JSON.stringify(payload),
       signal: controller.signal,
     });
-    if (!res.ok) throw new Error(await parseErrorMessage(res, 'Failed to send input'));
+    if (!res.ok) {
+      const msg = await parseErrorMessage(res, 'Failed to send input');
+      if (res.status === 413) throw new PromptDeliveryError(msg, 'too_large');
+      throw new Error(msg);
+    }
     const data = await res.json();
     if (data?.ok !== true) throw new Error('Bridge did not confirm input');
     return data;
   } finally {
     clearTimeout(timer);
   }
+}
+
+export function buildWindowFileUploadRequest(
+  cfg: ServerConfig,
+  socket: string,
+  id: number,
+  opts: { filename: string; caption?: string; submit?: boolean }
+): { url: string; headers: Record<string, string>; parameters: Record<string, string> } {
+  const parameters: Record<string, string> = {
+    socket,
+    id: String(id),
+    filename: opts.filename,
+    submit: opts.submit ? 'true' : 'false',
+  };
+  if (opts.caption) {
+    parameters.caption = opts.caption;
+  }
+  return {
+    url: `${normalizeBaseUrl(cfg.url)}/api/window/file`,
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+    },
+    parameters,
+  };
+}
+
+export function parseWindowFileUploadResult(status: number, body: string): WindowFileUploadResponse {
+  if (status === 401) {
+    throw new Error('Unauthorized: invalid token');
+  }
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const candidate = JSON.parse(body);
+    if (candidate && typeof candidate === 'object') {
+      parsed = candidate as Record<string, unknown>;
+    }
+  } catch {
+    // non-JSON response (e.g. older bridge 404 page not found or proxy error)
+  }
+  const errorMessage = typeof parsed?.error === 'string' && parsed.error ? parsed.error : '';
+  if (status === 413) {
+    throw new PromptDeliveryError(errorMessage || 'File exceeds 50 MB limit', 'too_large');
+  }
+  if (status === 404) {
+    throw new PromptDeliveryError(errorMessage || 'Bridge does not support file uploads', 'unsupported');
+  }
+  if (status < 200 || status >= 300) {
+    throw new Error(errorMessage || `Failed to send file (HTTP ${status})`);
+  }
+  if (parsed?.ok !== true || typeof parsed.path !== 'string' || typeof parsed.bytes !== 'number') {
+    throw new Error('Bridge did not confirm input');
+  }
+  return {
+    ok: true,
+    path: parsed.path,
+    name: typeof parsed.name === 'string' ? parsed.name : '',
+    bytes: parsed.bytes,
+  };
 }
 
 export async function sendWindowText(

@@ -8,18 +8,40 @@ export interface PendingImage {
   source: 'clipboard' | 'gallery' | 'capture';
 }
 
-export type DeliverPrompt = (text: string, submit: boolean, image: PendingImage | null) => Promise<void>;
+export interface PendingFile {
+  uri: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  cleanupDirUri?: string;
+  source: 'file';
+}
+
+export type PendingAttachment = PendingImage | PendingFile;
+export type PromptFailureReason = 'too_large' | 'unsupported';
+
+export function isPendingFile(attachment: PendingAttachment | null | undefined): attachment is PendingFile {
+  return attachment?.source === 'file';
+}
+
+export type DeliverPrompt = (
+  text: string,
+  submit: boolean,
+  attachment: PendingAttachment | null
+) => Promise<void>;
 
 export interface PromptDraft {
   text: string;
   image: PendingImage | null;
+  file: PendingFile | null;
   autoSubmit: boolean;
   sending: symbol | null;
   failed: boolean;
+  failedReason?: PromptFailureReason;
 }
 
 const EMPTY: PromptDraft = {
-  text: '', image: null, autoSubmit: true, sending: null, failed: false,
+  text: '', image: null, file: null, autoSubmit: true, sending: null, failed: false,
 };
 
 // LAN and remote URLs can change mid-session. The shell PID distinguishes reused window IDs.
@@ -28,11 +50,17 @@ export function draftKey(profileId: string, socket: string, win: Pick<KittyWindo
 }
 
 export function hasDraft(draft?: PromptDraft): boolean {
-  return Boolean(draft?.text || draft?.image);
+  return Boolean(draft?.text || draft?.image || draft?.file);
 }
 
 export function canAttachCapture(draft: PromptDraft): boolean {
-  return !draft.sending && !draft.failed && (!draft.image || draft.image.source === 'capture');
+  return !draft.sending && !draft.failed && !draft.file && (!draft.image || draft.image.source === 'capture');
+}
+
+function readFailureReason(err: unknown): PromptFailureReason | undefined {
+  if (!err || typeof err !== 'object' || !('reason' in err)) return undefined;
+  const reason = (err as { reason?: unknown }).reason;
+  return reason === 'too_large' || reason === 'unsupported' ? reason : undefined;
 }
 
 // Drafts (especially attachments and unsubmitted commands) never go to persistent storage.
@@ -41,11 +69,25 @@ export class PromptDrafts {
   private listeners = new Set<() => void>();
   private floatingImage: PendingImage | null = null;
   private lastClipboardImage: string | null = null;
+  private fileCleanup: ((file: PendingFile) => void) | null = null;
 
   subscribe = (listener: () => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
   };
+
+  setFileCleanup(cleanup: ((file: PendingFile) => void) | null) {
+    this.fileCleanup = cleanup;
+  }
+
+  private releaseFile(file: PendingFile | null | undefined) {
+    if (!file) return;
+    try {
+      this.fileCleanup?.(file);
+    } catch {
+      // Ignore cleanup errors for temporary staged files.
+    }
+  }
 
   snapshot = (): ReadonlyMap<string, PromptDraft> => this.entries;
 
@@ -59,6 +101,11 @@ export class PromptDrafts {
     return this.get(key).image ?? this.floatingImage;
   }
 
+  getAttachment(key: string): PendingAttachment | null {
+    const current = this.get(key);
+    return current.file ?? current.image ?? this.floatingImage;
+  }
+
   private notify() {
     this.listeners.forEach((listener) => listener());
   }
@@ -69,7 +116,11 @@ export class PromptDrafts {
   }
 
   update(key: string, changes: Partial<PromptDraft>) {
-    const value = { ...this.get(key), ...changes };
+    const previous = this.get(key);
+    const value = { ...previous, ...changes };
+    if (changes.file !== undefined && previous.file && previous.file !== value.file) {
+      this.releaseFile(previous.file);
+    }
     const next = new Map(this.entries);
     if (!hasDraft(value) && value.autoSubmit && !value.sending && !value.failed) {
       next.delete(key);
@@ -79,29 +130,45 @@ export class PromptDrafts {
     this.publish(next);
   }
 
-  attach(key: string, image: PendingImage, automatic = false) {
+  attach(key: string, attachment: PendingAttachment, automatic = false) {
     const current = this.get(key);
-    if (current.sending || (automatic && current.failed)) return;
-    if (image.source === 'capture') {
-      if (!canAttachCapture(current)) return;
-    } else if (automatic && (current.image || this.floatingImage || image.fingerprint === this.lastClipboardImage)) {
+    if (isPendingFile(attachment)) {
+      if (current.sending) {
+        this.releaseFile(attachment);
+        return;
+      }
+      this.update(key, { file: attachment, image: null, failed: false, failedReason: undefined });
       return;
     }
-    if (image.source === 'clipboard') this.lastClipboardImage = image.fingerprint;
+
+    if (current.sending || (automatic && current.failed)) return;
+    if (attachment.source === 'capture') {
+      if (!canAttachCapture(current)) return;
+    } else if (
+      automatic &&
+      (current.file || current.image || this.floatingImage || attachment.fingerprint === this.lastClipboardImage)
+    ) {
+      return;
+    }
+    if (attachment.source === 'clipboard') this.lastClipboardImage = attachment.fingerprint;
     if (automatic) {
       // Automatic clipboard/screenshot previews stay available across terminal switches.
-      this.floatingImage = image;
+      this.floatingImage = attachment;
       this.notify();
       return;
     }
-    this.update(key, { image });
+    this.update(key, { image: attachment, file: null, failed: false, failedReason: undefined });
   }
 
-  dismissImage(key: string) {
+  dismissAttachment(key: string) {
     const current = this.get(key);
     if (current.sending) return;
+    if (current.file) {
+      this.update(key, { file: null, failed: false, failedReason: undefined });
+      return;
+    }
     if (current.image) {
-      this.update(key, { image: null });
+      this.update(key, { image: null, failed: false, failedReason: undefined });
       return;
     }
     if (this.floatingImage) {
@@ -110,8 +177,14 @@ export class PromptDrafts {
     }
   }
 
+  dismissImage(key: string) {
+    this.dismissAttachment(key);
+  }
+
   discard(key: string) {
-    if (!this.entries.has(key)) return;
+    const current = this.entries.get(key);
+    if (!current) return;
+    this.releaseFile(current.file);
     const next = new Map(this.entries);
     next.delete(key);
     this.publish(next);
@@ -120,8 +193,11 @@ export class PromptDrafts {
   clearProfile(profileId: string) {
     const prefix = JSON.stringify(profileId) + ':';
     const next = new Map(this.entries);
-    for (const key of next.keys()) {
-      if (key.startsWith(prefix)) next.delete(key);
+    for (const [key, entry] of next.entries()) {
+      if (key.startsWith(prefix)) {
+        this.releaseFile(entry.file);
+        next.delete(key);
+      }
     }
     if (next.size !== this.entries.size) this.publish(next);
   }
@@ -135,30 +211,43 @@ export class PromptDrafts {
     // A double tap can arrive before React has painted the busy state.
     if (draft.sending || this.get(key) !== draft) return;
     const text = slashCommand ?? draft.text;
-    const image = slashCommand ? null : (draft.image ?? this.floatingImage);
+    const attachment: PendingAttachment | null = slashCommand
+      ? null
+      : (draft.file ?? draft.image ?? this.floatingImage);
     const submit = slashCommand ? true : draft.autoSubmit;
-    if (!image && !text.trim() && !submit) return;
+    if (!attachment && !text.trim() && !submit) return;
 
     const request = Symbol();
-    this.update(key, { sending: request, failed: false, ...(!draft.image && image ? { image } : {}) });
+    const pinnedImage = !draft.file && !draft.image && attachment && !isPendingFile(attachment)
+      ? { image: attachment }
+      : {};
+    this.update(key, { sending: request, failed: false, failedReason: undefined, ...pinnedImage });
     try {
-      await deliver(text, submit, image);
-    } catch {
-      if (this.get(key).sending === request) this.update(key, { sending: null, failed: true });
+      await deliver(text, submit, attachment);
+    } catch (err) {
+      if (this.get(key).sending === request) {
+        this.update(key, { sending: null, failed: true, failedReason: readFailureReason(err) });
+      }
       return;
     }
 
     const current = this.get(key);
-    if (current.sending !== request) return; // The profile or window was removed.
-    if (image && this.floatingImage === image) {
+    if (current.sending !== request) {
+      // The profile or window was removed while sending.
+      if (isPendingFile(attachment)) this.releaseFile(attachment);
+      return;
+    }
+    if (attachment && !isPendingFile(attachment) && this.floatingImage === attachment) {
       this.floatingImage = null;
     }
     this.update(key, {
       sending: null,
+      failedReason: undefined,
       // Preserve edits made during the request and drafts unrelated to a quick command.
       text: current.text === draft.text && (!slashCommand || draft.text.trim() === slashCommand)
         ? '' : current.text,
-      image: current.image === image ? null : current.image,
+      image: !isPendingFile(attachment) && current.image === attachment ? null : current.image,
+      file: isPendingFile(attachment) && current.file === attachment ? null : current.file,
     });
   }
 }
