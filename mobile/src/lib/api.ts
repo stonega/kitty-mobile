@@ -158,7 +158,7 @@ export interface LaunchWindowOptions {
   sourceWindowId?: number;
   cwd?: string;
   title?: string;
-  type?: 'tab' | 'window';
+  type?: 'tab' | 'window' | 'os-window';
   location?: 'hsplit' | 'vsplit';
 }
 

@@ -1,4 +1,20 @@
 import type { KittyInstance, KittyOSWindow, SelectedWindow } from '../types/kitty';
+import type { LaunchWindowOptions } from './api';
+
+export type LaunchMode = 'tab' | 'window' | 'hsplit' | 'vsplit';
+
+export const LAUNCH_MODES: {
+  id: LaunchMode;
+  label: string;
+  type: NonNullable<LaunchWindowOptions['type']>;
+  location?: LaunchWindowOptions['location'];
+  notice: string;
+}[] = [
+  { id: 'tab', label: 'Tab', type: 'tab', notice: '已新建标签页' },
+  { id: 'window', label: 'Window', type: 'os-window', notice: '已新建窗口' },
+  { id: 'hsplit', label: 'Split H', type: 'window', location: 'hsplit', notice: '已新建水平分屏' },
+  { id: 'vsplit', label: 'Split V', type: 'window', location: 'vsplit', notice: '已新建垂直分屏' },
+];
 
 function activeItem<T extends { is_focused: boolean; is_active: boolean }>(items: T[]): T | undefined {
   return items.find((item) => item.is_focused) ?? items.find((item) => item.is_active) ?? items[0];

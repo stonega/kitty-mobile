@@ -16,7 +16,7 @@ Usage: uninstall.sh [options]
 
 Options:
   --install-dir DIR  Directory where kitty-bridge is installed (default: $HOME/.local/bin or $INSTALL_DIR)
-  --purge-config     Also remove $HOME/.config/kitty-mobile (auth token & env file)
+  --purge-config     Also remove the kitty-mobile config directory (auth token & env file)
   -h, --help         Show this help message
 EOF
 }
@@ -88,13 +88,26 @@ fi
 
 # 4. Optional config cleanup
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/kitty-mobile"
+MAC_CONFIG_DIR=""
+if [ "$UNAME_S" = "Darwin" ]; then
+  MAC_CONFIG_DIR="${HOME}/Library/Application Support/kitty-mobile"
+fi
 if [ "$PURGE_CONFIG" -eq 1 ]; then
   if [ -d "$CONFIG_DIR" ]; then
     rm -rf "$CONFIG_DIR"
     log "Removed config directory: ${CONFIG_DIR}"
   fi
+  if [ -n "$MAC_CONFIG_DIR" ] && [ "$MAC_CONFIG_DIR" != "$CONFIG_DIR" ] && [ -d "$MAC_CONFIG_DIR" ]; then
+    rm -rf "$MAC_CONFIG_DIR"
+    log "Removed config directory: ${MAC_CONFIG_DIR}"
+  fi
 elif [ -d "$CONFIG_DIR" ]; then
   log "Kept config directory: ${CONFIG_DIR} (pass --purge-config to remove)."
+  if [ -n "$MAC_CONFIG_DIR" ] && [ "$MAC_CONFIG_DIR" != "$CONFIG_DIR" ] && [ -d "$MAC_CONFIG_DIR" ]; then
+    log "Kept config directory: ${MAC_CONFIG_DIR} (pass --purge-config to remove)."
+  fi
+elif [ -n "$MAC_CONFIG_DIR" ] && [ -d "$MAC_CONFIG_DIR" ]; then
+  log "Kept config directory: ${MAC_CONFIG_DIR} (pass --purge-config to remove)."
 fi
 
 log "Note: ~/.config/kitty/kitty.conf was not modified."

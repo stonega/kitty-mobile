@@ -733,9 +733,28 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 		fk.mu.Lock()
 		launch := fk.requests[len(fk.requests)-1]
 		fk.mu.Unlock()
-		if launch.Cmd != "launch" || launch.Payload["match"] != "window_id:7" ||
+		if launch.Cmd != "launch" || launch.Payload["type"] != "tab" || launch.Payload["match"] != "window_id:7" ||
 			launch.Payload["source_window"] != "id:7" || launch.Payload["cwd"] != "/tmp/work tree" {
 			t.Fatalf("unexpected tab target or directory: %+v", launch)
+		}
+
+		rr = doReq(http.MethodPost, "/api/window/launch", map[string]any{
+			"socket":           fk.socketPath,
+			"source_window_id": 7,
+			"cwd":              "/tmp/work tree",
+			"title":            "desktop",
+			"type":             "os-window",
+		})
+		if rr.Code != http.StatusOK {
+			t.Fatalf("desktop window status %d: %s", rr.Code, rr.Body.String())
+		}
+		fk.mu.Lock()
+		launch = fk.requests[len(fk.requests)-1]
+		fk.mu.Unlock()
+		if launch.Cmd != "launch" || launch.Payload["type"] != "os-window" ||
+			launch.Payload["source_window"] != "id:7" || launch.Payload["cwd"] != "/tmp/work tree" ||
+			launch.Payload["window_title"] != "desktop" {
+			t.Fatalf("unexpected desktop window launch: %+v", launch)
 		}
 
 		rr = doReq(http.MethodPost, "/api/window/launch", map[string]any{
@@ -772,8 +791,8 @@ func TestHTTPEndpointsAndValidation(t *testing.T) {
 				}
 			}
 			fk.mu.Unlock()
-			if launchReq == nil || launchReq.Payload["location"] != loc {
-				t.Fatalf("expected launch payload location=%q, got %+v", loc, launchReq)
+			if launchReq == nil || launchReq.Payload["type"] != "window" || launchReq.Payload["location"] != loc {
+				t.Fatalf("expected pane launch with location=%q, got %+v", loc, launchReq)
 			}
 		}
 

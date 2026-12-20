@@ -367,10 +367,23 @@ escape_sed_repl() {
   printf '%s' "$1" | sed 's/[&|\\]/\\&/g'
 }
 
+systemd_escape() {
+  value="$(printf '%s' "$1" | sed 's/%/%%/g; s/\$/$$/g; s/\\/\\\\/g; s/"/\\"/g')"
+  case "$value" in
+    *[!A-Za-z0-9_./:@+-]*) printf '"%s"' "$value" ;;
+    *) printf '%s' "$value" ;;
+  esac
+}
+
+xml_escape() {
+  printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'
+}
+
 install_service() {
   BIN_PATH="$1"
-  ESCAPED_BIN="$(escape_sed_repl "$BIN_PATH")"
-  ESCAPED_HOME="$(escape_sed_repl "$HOME")"
+  ESCAPED_SYSTEMD_BIN="$(escape_sed_repl "$(systemd_escape "$BIN_PATH")")"
+  ESCAPED_XML_BIN="$(escape_sed_repl "$(xml_escape "$BIN_PATH")")"
+  ESCAPED_HOME="$(escape_sed_repl "$(xml_escape "$HOME")")"
 
   if [ "$OS" = "linux" ]; then
     UNIT_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
@@ -388,8 +401,8 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-EnvironmentFile=-%h/.config/kitty-mobile/env
-ExecStart=%h/.local/bin/kitty-bridge -qr=false
+EnvironmentFile=-"%h/.config/kitty-mobile/env"
+ExecStart="%h/.local/bin/kitty-bridge" -qr=false
 Restart=on-failure
 RestartSec=3
 
@@ -398,7 +411,7 @@ WantedBy=default.target
 EOF
     fi
 
-    sed "s|%h/.local/bin/kitty-bridge|${ESCAPED_BIN}|g" "$UNIT_TEMPLATE" > "$UNIT_PATH"
+    sed "s|%h/.local/bin/kitty-bridge|${ESCAPED_SYSTEMD_BIN}|g" "$UNIT_TEMPLATE" > "$UNIT_PATH"
     log "Installed systemd user unit: ${UNIT_PATH}"
 
     if command -v systemctl >/dev/null 2>&1; then
@@ -448,7 +461,7 @@ EOF
 EOF
     fi
 
-    sed -e "s|__KITTY_BRIDGE_BIN__|${ESCAPED_BIN}|g" \
+    sed -e "s|__KITTY_BRIDGE_BIN__|${ESCAPED_XML_BIN}|g" \
         -e "s|__HOME__|${ESCAPED_HOME}|g" \
         "$PLIST_TEMPLATE" > "$PLIST_PATH"
     log "Installed launchd user agent: ${PLIST_PATH}"

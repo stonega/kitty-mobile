@@ -276,7 +276,7 @@ The health check is public. Device discovery uses a token proof and signed reply
 | `POST /api/window/clear` | Clear/redraw a Kitty window's terminal screen (`{socket, id}`) |
 | `POST /api/window/focus` | Focus a Kitty window on the desktop (`{socket, id}`) |
 | `POST /api/window/title` | Rename a Kitty window title (`{socket, id, title}`) |
-| `POST /api/window/launch` | Launch a Kitty `tab` or `window` with optional `title`, `cwd`, and split `location` (`"hsplit"` \| `"vsplit"`). Set `source_window_id` to a pane ID on the same socket to open in its OS window. |
+| `POST /api/window/launch` | Launch a pane (`type: "window"`, the default), a tab (`"tab"`), or a desktop window (`"os-window"`). Pass optional `title` and `cwd`, or set a pane's split `location` to `"hsplit"` or `"vsplit"`. Set `source_window_id` to a pane ID on the same socket to target its tab for pane launches or its OS window for tab launches. |
 | `POST /api/window/close` | Close a Kitty window (`{socket, id}`) |
 | `POST /api/tab/focus` | Focus a Kitty tab on the desktop (`{socket, id}`) |
 | `POST /api/tab/close` | Close a Kitty tab (`{socket, id}`) |

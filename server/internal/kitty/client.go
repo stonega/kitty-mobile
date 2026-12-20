@@ -382,7 +382,7 @@ type LaunchOptions struct {
 	Location       string `json:"location,omitempty"`
 }
 
-// LaunchWindow launches a new Kitty window or tab and returns the created window ID.
+// LaunchWindow starts a terminal in a pane, tab, or OS window and returns its pane ID.
 func LaunchWindow(ctx context.Context, socketPath string, opts LaunchOptions) (int, error) {
 	if opts.Type == "" {
 		opts.Type = "window"

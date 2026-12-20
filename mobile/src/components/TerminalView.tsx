@@ -20,6 +20,14 @@ const THEME_BACKGROUNDS: Record<string, string> = {
   'solarized-light': '#fdf6e3',
 };
 
+const DEFAULT_DARK_THEME: TerminalThemeColors = {
+  background: '#0d1117',
+  foreground: '#e6edf3',
+  cursor: '#58a6ff',
+  selectionBackground: '#264f78',
+  selectionForeground: '#ffffff',
+};
+
 interface TerminalViewProps {
   ansi: string;
   graphics?: TerminalGraphics | null;
@@ -75,6 +83,8 @@ export function TerminalView({
     if (!ready) return;
     if (theme === 'kitty-sync' && customTheme) {
       sendPayload({ type: 'customTheme', theme: customTheme });
+    } else if (theme === 'kitty-sync') {
+      sendPayload({ type: 'customTheme', theme: DEFAULT_DARK_THEME });
     } else if (theme && theme !== 'kitty-sync') {
       sendPayload({ type: 'theme', name: theme });
     }

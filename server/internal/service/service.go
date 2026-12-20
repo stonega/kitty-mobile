@@ -164,10 +164,7 @@ func RenderSystemdUnit(execPath, envPath string, args []string) string {
 	// environment variable references and systemd specifiers.
 	escaped := make([]string, len(args))
 	for i, arg := range args {
-		if strings.HasPrefix(arg, "-preview-root=") {
-			arg = strconv.Quote(strings.NewReplacer("%", "%%", "$", "$$").Replace(arg))
-		}
-		escaped[i] = arg
+		escaped[i] = systemdEscape(arg)
 	}
 	return fmt.Sprintf(`[Unit]
 Description=Kitty Mobile Bridge Daemon
@@ -184,7 +181,15 @@ RestartSec=3
 
 [Install]
 WantedBy=default.target
-`, envPath, execPath, strings.Join(escaped, " "))
+`, systemdEscape(envPath), systemdEscape(execPath), strings.Join(escaped, " "))
+}
+
+func systemdEscape(value string) string {
+	escaped := strings.NewReplacer("%", "%%", "$", "$$").Replace(value)
+	if strings.ContainsAny(value, " \t\r\n\\\"'%$") {
+		return strconv.Quote(escaped)
+	}
+	return escaped
 }
 
 func xmlEscape(s string) string {

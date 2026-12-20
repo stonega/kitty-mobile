@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fetchSessions, launchWindow } from '../src/lib/api.ts';
-import { findLaunchedWindow, getLaunchTarget } from '../src/lib/sessionLaunch.ts';
+import { findLaunchedWindow, getLaunchTarget, LAUNCH_MODES } from '../src/lib/sessionLaunch.ts';
 
 const selected = {
   tabs: [
@@ -20,6 +20,25 @@ const instance = {
     { is_focused: true, tabs: [{ windows: [{ id: 4, cwd: '/desktop' }] }] },
   ],
 };
+
+test('launch dialog sends distinct desktop window, tab, and split requests', async (t) => {
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_, init) => {
+    const { type, location } = JSON.parse(init.body);
+    requests.push(location ? { type, location } : { type });
+    return Response.json({ ok: true, id: 5 });
+  });
+  const config = { url: 'http://localhost:8787', token: 'test' };
+  for (const { type, location } of LAUNCH_MODES) {
+    await launchWindow(config, instance.socket, { type, location });
+  }
+  assert.deepEqual(requests, [
+    { type: 'tab' },
+    { type: 'os-window' },
+    { type: 'window', location: 'hsplit' },
+    { type: 'window', location: 'vsplit' },
+  ]);
+});
 
 test('new tab inherits the active pane of the selected OS window across desktop focus changes', async (t) => {
   const target = getLaunchTarget(instance, selected);

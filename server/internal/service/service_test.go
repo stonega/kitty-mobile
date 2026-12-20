@@ -212,6 +212,22 @@ func TestRenderSystemdUnit(t *testing.T) {
 	}
 }
 
+func TestRenderSystemdUnitEscapesSpecialPaths(t *testing.T) {
+	unit := RenderSystemdUnit(
+		"/home/alice/Bridge $release/kitty-bridge",
+		"/home/alice/Bridge $release/.config/kitty-mobile/env",
+		[]string{"-preview-root=/home/alice/Work Files/100%/$HOME"},
+	)
+	for _, want := range []string{
+		`EnvironmentFile=-"/home/alice/Bridge $$release/.config/kitty-mobile/env"`,
+		`ExecStart="/home/alice/Bridge $$release/kitty-bridge" "-preview-root=/home/alice/Work Files/100%%/$$HOME"`,
+	} {
+		if !strings.Contains(unit, want) {
+			t.Fatalf("systemd unit missing %q:\n%s", want, unit)
+		}
+	}
+}
+
 func TestRenderLaunchdPlist(t *testing.T) {
 	plist := RenderLaunchdPlist("/Users/alice/.local/bin/kitty-bridge", "/Users/alice", true, Config{}.bridgeArgs())
 	for _, want := range []string{

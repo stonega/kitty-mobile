@@ -256,11 +256,11 @@ export function SettingsScreen({
         if (!cancelled) setDiagnostics({ ...request, data });
       })
       .catch((err) => {
-        const error = err instanceof Error ? err.message : '获取诊断信息失败';
+        const error = err instanceof Error ? err.message : t('settings.metricsFailed');
         if (!cancelled) setDiagnostics({ ...request, error });
       });
     return () => { cancelled = true; };
-  }, [initialActive, metricsRevision]);
+  }, [initialActive, metricsRevision, t]);
 
   const startNewProfile = () => {
     setDraft(serverDraft(null));
@@ -332,7 +332,7 @@ export function SettingsScreen({
           startNewProfile();
         }
       }
-      setStatusMsg({ ok: true, text: `已删除「${profile.name}」` });
+      setStatusMsg({ ok: true, text: t('settings.deletedProfile', { name: profile.name }) });
     } finally {
       setDeletingProfile(false);
       setDeleteTarget(null);
@@ -413,17 +413,22 @@ export function SettingsScreen({
   };
 
   const handleTestAndSave = async () => {
-    const candidate = normalizeServerConfig(draft);
-    if (!candidate.url) {
-      setStatusMsg({ ok: false, text: t('settings.urlRequired') });
-      return;
-    }
+    let candidate: ServerConfig | null = null;
     setTesting(true);
     setStatusMsg(null);
     try {
+      if (draft.deviceId && !draft.token.trim()) {
+        setStatusMsg({ ok: false, text: t('settings.tokenRequired') });
+        return;
+      }
+      candidate = normalizeServerConfig(draft);
+      if (!candidate.url) {
+        setStatusMsg({ ok: false, text: t('settings.urlRequired') });
+        return;
+      }
       const resolved = await resolveForPairing(candidate, !editingId).catch(err => {
         if (err instanceof DeviceUnreachableError) throw err;
-        if (candidate.deviceId) throw new Error(t('settings.deviceOffline'));
+        if (candidate?.deviceId) throw new Error(t('settings.deviceOffline'));
         throw err;
       });
       if (resolved && resolved.latencyMs === undefined) await checkHealth(resolved.url);
@@ -454,7 +459,7 @@ export function SettingsScreen({
       }, resolved ? 600 : 2200);
     } catch (err) {
       if (err instanceof DeviceUnreachableError) {
-        const retryTailnet = requiresTailscale(candidate);
+        const retryTailnet = requiresTailscale(candidate ?? draft);
         setStatusMsg({
           ok: false,
           retryTailnet,
@@ -464,7 +469,7 @@ export function SettingsScreen({
       }
       setStatusMsg({
         ok: false,
-        text: err instanceof Error ? err.message : '连接失败',
+        text: err instanceof Error ? err.message : t('sessions.errConnect'),
       });
     } finally {
       setTesting(false);
@@ -1021,7 +1026,7 @@ export function SettingsScreen({
                 </View>
               </View>
             ) : metricsLoading ? (
-              <Text style={[styles.diagLoadingText, { color: palette.textMuted }]}>正在加载服务器指标...</Text>
+              <Text style={[styles.diagLoadingText, { color: palette.textMuted }]}>{t('settings.metricsLoading')}</Text>
             ) : null}
           </View>
         )}

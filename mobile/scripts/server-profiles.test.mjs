@@ -129,6 +129,21 @@ test('a LAN-only QR with identical url and local_url contributes a single addres
   assert.deepEqual(normalizeServerConfig({ url: home }).localUrls, [home]);
 });
 
+test('v2 profile tokens are trimmed and whitespace-only tokens are rejected', () => {
+  const deviceId = 'ab'.repeat(32);
+  const config = normalizeServerConfig({
+    deviceId,
+    token: '  secret-token  ',
+    remoteUrls: [tunnel],
+  });
+  assert.equal(config.token, 'secret-token');
+  assert.throws(() => normalizeServerConfig({
+    deviceId,
+    token: ' \n\t ',
+    remoteUrls: [tunnel],
+  }), /Invalid device pairing/);
+});
+
 test('LAN probes race without credentials and skip the healthy tunnel when a LAN answers', async (t) => {
   const probes = [];
   let slow;

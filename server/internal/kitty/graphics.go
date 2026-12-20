@@ -101,17 +101,18 @@ func WatchGraphics(ctx context.Context, socket string, id int, emit func(*Graphi
 		// Recheck stationary placements occasionally for in-place pixel updates.
 		if layout != lastLayout || (layout != "" && time.Since(lastCapture) >= 3*time.Second) {
 			next, err := source.capture(ctx, layout)
-			lastCapture = time.Now()
-			lastLayout = layout
-			if errors.Is(err, errLayoutChanged) {
-				// Re-probe next tick even if the pane returns to the same layout.
+			if err != nil {
+				// Keep the last frame and retry transient capture failures on the next tick.
 				lastLayout = ""
-			}
-			if !sameGraphics(last, next) {
-				if ctx.Err() != nil || emit(next) != nil {
-					return
+			} else {
+				lastCapture = time.Now()
+				lastLayout = layout
+				if !sameGraphics(last, next) {
+					if ctx.Err() != nil || emit(next) != nil {
+						return
+					}
+					last = next
 				}
-				last = next
 			}
 		}
 		select {

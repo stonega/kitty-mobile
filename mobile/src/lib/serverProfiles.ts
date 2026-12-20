@@ -159,7 +159,8 @@ export function deviceOrigin(raw: unknown): string {
 }
 
 export function deviceConfig(cfg: Partial<ServerConfig>, addresses: unknown[]): ServerConfig {
-  if (!cfg.deviceId || !/^[a-f0-9]{64}$/.test(cfg.deviceId) || !cfg.token || addresses.length > 20) {
+  const token = trimmed(cfg.token);
+  if (!cfg.deviceId || !/^[a-f0-9]{64}$/.test(cfg.deviceId) || !token || addresses.length > 20) {
     throw new Error('Invalid device pairing');
   }
   const urls = [...new Set(addresses.map(deviceOrigin).filter(Boolean))];
@@ -172,7 +173,7 @@ export function deviceConfig(cfg: Partial<ServerConfig>, addresses: unknown[]): 
   return {
     ...(named.length && { cloudflareNamed: named }),
     ...(preferredUrl && { preferredUrl }),
-    deviceId: cfg.deviceId, token: cfg.token,
+    deviceId: cfg.deviceId, token,
     url: preferredUrl || localUrls[0] || remoteUrls[0] || '',
     localUrl: localUrls[0], localUrls, remoteUrl: remoteUrls[0], remoteUrls,
   };

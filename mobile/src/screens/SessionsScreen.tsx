@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Animated,
+  AppState,
   BackHandler,
   KeyboardAvoidingView,
   Modal,
@@ -31,7 +32,7 @@ import {
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
 import { isTailnet } from '../lib/serverProfiles';
-import { findLaunchedWindow, getLaunchTarget } from '../lib/sessionLaunch';
+import { findLaunchedWindow, getLaunchTarget, LAUNCH_MODES, type LaunchMode } from '../lib/sessionLaunch';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
@@ -89,20 +90,6 @@ interface OsWindowTabItem {
 }
 
 type FilterMode = 'all' | 'pinned' | 'ai' | 'running' | 'drafts';
-type LaunchMode = 'tab' | 'window' | 'hsplit' | 'vsplit';
-
-const LAUNCH_MODES: {
-  id: LaunchMode;
-  label: string;
-  type: 'tab' | 'window';
-  location?: 'hsplit' | 'vsplit';
-  notice: string;
-}[] = [
-  { id: 'tab', label: 'Tab', type: 'tab', notice: '已新建标签页' },
-  { id: 'window', label: 'Window', type: 'window', notice: '已新建窗口' },
-  { id: 'hsplit', label: 'Split H', type: 'window', location: 'hsplit', notice: '已新建水平分屏' },
-  { id: 'vsplit', label: 'Split V', type: 'window', location: 'vsplit', notice: '已新建垂直分屏' },
-];
 
 const AI_APPS = new Set(['codex', 'agy', 'claude', 'opencode', 'gemini', 'aider']);
 
@@ -318,7 +305,7 @@ export function SessionsScreen({
         setError(null);
       } catch (err) {
         if (!silent && requestId === requestIdRef.current) {
-          setError(err instanceof Error ? err.message : '连接失败');
+          setError(err instanceof Error ? err.message : t('sessions.errConnect'));
         }
       } finally {
         if (requestId === requestIdRef.current) {
@@ -330,7 +317,7 @@ export function SessionsScreen({
         }
       }
     },
-    [config, onRouteResolved]
+    [config, onRouteResolved, t]
   );
 
   // SessionsScreen is keyed by profile in App. A route change within the same
@@ -356,14 +343,27 @@ export function SessionsScreen({
   useEffect(() => {
     if (!config || !autoRefresh) return;
     let step = 1;
+    let active = AppState.currentState === 'active';
     const timer = setInterval(() => {
+      if (!active) return;
       step = step >= 5 ? 1 : step + 1;
       setRefreshTick(step);
       if (step === 5) {
         void fetchWindows(false, true);
       }
     }, 1000);
-    return () => clearInterval(timer);
+    const sub = AppState.addEventListener('change', state => {
+      active = state === 'active';
+      if (active) {
+        step = 1;
+        setRefreshTick(step);
+        void fetchWindows(false, true);
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
   }, [config, autoRefresh, fetchWindows]);
 
   const counts = useMemo(() => {
@@ -824,12 +824,12 @@ export function SessionsScreen({
         }
         showNotice(`Sent to ${okCount}/${total} sessions`);
       } catch (err) {
-        setError(err instanceof Error ? err.message : '广播发送失败');
+        setError(err instanceof Error ? err.message : t('sessions.errBroadcast'));
       } finally {
         setBroadcasting(false);
       }
     },
-    [config, broadcasting, selectedTargets, showNotice]
+    [config, broadcasting, selectedTargets, showNotice, t]
   );
 
   const openLaunchDialog = (inst: KittyInstance, selected?: KittyOSWindow) => {
@@ -875,7 +875,7 @@ export function SessionsScreen({
       showNotice(modeConfig.notice);
       void load(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '新建窗口失败');
+      setError(err instanceof Error ? err.message : t('sessions.errLaunch'));
     } finally {
       setLaunching(false);
     }
@@ -888,10 +888,10 @@ export function SessionsScreen({
     setError(null);
     try {
       await focusWindow(config, socket, win.id);
-      showNotice(`已在桌面聚焦：${win.title || `Window #${win.id}`}`);
+      showNotice(t('sessions.noticeFocusWin', { title: win.title || `Window #${win.id}` }));
       await load(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '聚焦窗口失败');
+      setError(err instanceof Error ? err.message : t('sessions.errFocusWin'));
     } finally {
       setBusyWindowKey(null);
     }
@@ -912,9 +912,9 @@ export function SessionsScreen({
       await setWindowTitle(config, renameTarget.socket, renameTarget.id, trimmed);
       setRenameTarget(null);
       await load(true);
-      showNotice('窗口标题已更新');
+      showNotice(t('sessions.noticeRenamed'));
     } catch (err) {
-      setError(err instanceof Error ? err.message : '重命名窗口失败');
+      setError(err instanceof Error ? err.message : t('sessions.errRename'));
     } finally {
       setRenaming(false);
     }
@@ -940,10 +940,10 @@ export function SessionsScreen({
         try {
           await closeWindow(config, socket, win.id);
           promptDrafts.discard(draftKey(profileId, socket, win));
-          showNotice(`已关闭：${displayTitle}`);
+          showNotice(t('sessions.noticeClosedWin', { title: displayTitle }));
           await load(true);
         } catch (err) {
-          setError(err instanceof Error ? err.message : '关闭窗口失败');
+          setError(err instanceof Error ? err.message : t('sessions.errCloseWin'));
         } finally {
           setBusyWindowKey(null);
         }
@@ -958,10 +958,10 @@ export function SessionsScreen({
     setError(null);
     try {
       await focusTab(config, socket, tab.id);
-      showNotice(`已在桌面切换标签页：${tab.title || `Tab #${tab.id}`}`);
+      showNotice(t('sessions.noticeFocusTab', { title: tab.title || `Tab #${tab.id}` }));
       await load(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '切换标签页失败');
+      setError(err instanceof Error ? err.message : t('sessions.errFocusTab'));
     } finally {
       setBusyWindowKey(null);
     }
@@ -980,10 +980,10 @@ export function SessionsScreen({
         try {
           await closeTab(config, socket, tab.id);
           for (const win of tab.windows) promptDrafts.discard(draftKey(profileId, socket, win));
-          showNotice(`已关闭标签页：${displayTitle}`);
+          showNotice(t('sessions.noticeClosedTab', { title: displayTitle }));
           await load(true);
         } catch (err) {
-          setError(err instanceof Error ? err.message : '关闭标签页失败');
+          setError(err instanceof Error ? err.message : t('sessions.errCloseTab'));
         } finally {
           setBusyWindowKey(null);
         }
@@ -2242,7 +2242,7 @@ export function SessionsScreen({
           {error && instances.length === 0 && (
             <View style={styles.center}>
               <Ionicons name="cloud-offline-outline" size={44} color={palette.danger} />
-              <Text style={[styles.emptyTitle, { color: palette.text }]}>无法连接到 Kitty Bridge</Text>
+              <Text style={[styles.emptyTitle, { color: palette.text }]}>{t('sessions.cannotConnect')}</Text>
               <Text style={[styles.errorStateDesc, { color: palette.danger }]}>{error}</Text>
               <View style={styles.errorStateActions}>
                 <TouchableOpacity
@@ -2259,7 +2259,7 @@ export function SessionsScreen({
                   ]}
                 >
                   <Ionicons name="settings-outline" size={16} color={palette.text} />
-                  <Text style={[styles.secondaryBtnText, { color: palette.text }]}>打开设置</Text>
+                  <Text style={[styles.secondaryBtnText, { color: palette.text }]}>{t('sessions.openSettings')}</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -2267,9 +2267,9 @@ export function SessionsScreen({
 
           {instances.length === 0 && !error && (
             <View style={styles.center}>
-              <Text style={[styles.emptyTitle, { color: palette.text }]}>没有发现活跃的 Kitty 窗口</Text>
+              <Text style={[styles.emptyTitle, { color: palette.text }]}>{t('sessions.noActiveWindows')}</Text>
               <Text style={[styles.emptyDesc, { color: palette.textMuted }]}>
-                请确认电脑上 Kitty 已开启 allow_remote_control 与 listen_on。
+                {t('sessions.remoteControlHint')}
               </Text>
             </View>
           )}

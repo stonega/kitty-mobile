@@ -1063,8 +1063,10 @@ func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Type = strings.TrimSpace(req.Type)
-	if req.Type != "" && req.Type != "window" && req.Type != "tab" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid launch type: must be \"window\" or \"tab\""})
+	switch req.Type {
+	case "", "window", "tab", "os-window":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid launch type: must be \"window\", \"tab\", or \"os-window\""})
 		return
 	}
 	req.Location = strings.TrimSpace(req.Location)
@@ -1578,7 +1580,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 
 		// Refresh live Kitty color theme on first frame and every ~8s
 		colorsChanged := false
-		if cachedColors == nil || time.Since(lastColorsFetch) >= 8*time.Second {
+		if lastColorsFetch.IsZero() || time.Since(lastColorsFetch) >= 8*time.Second {
 			lastColorsFetch = time.Now()
 			if colors, err := kitty.GetColors(pollCtx, socketPath, id); err == nil && colors != nil {
 				if rawColors, err := json.Marshal(colors); err == nil {
