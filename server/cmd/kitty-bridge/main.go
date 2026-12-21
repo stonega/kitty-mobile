@@ -22,7 +22,7 @@ import (
 	"golang.org/x/term"
 )
 
-var version = "0.19.0"
+var version = "0.20.0"
 
 type pairingPayload struct {
 	Version         int      `json:"v,omitempty"`
@@ -64,6 +64,7 @@ func main() {
 	showQR := flag.Bool("qr", true, "Print pairing QR code on startup")
 	useSaved := flag.Bool("saved", false, "Supervise saved setup connections in the foreground (used by autostart service)")
 	showVersion := flag.Bool("version", false, "Print version and exit")
+	noUpdateCheck := flag.Bool("no-update-check", false, "Skip checking for a newer kitty-bridge release")
 	printToken := flag.Bool("print-token", false, "Print the current auth token and exit")
 	doRotateToken := flag.Bool("rotate-token", false, "Generate and persist a new auth token, print it, and exit")
 	installService := flag.Bool("install-service", false, "Install and enable kitty-bridge as a user autostart service (systemd/launchd) and exit")
@@ -209,6 +210,15 @@ func main() {
 	}
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) &&
 		term.IsTerminal(int(os.Stderr.Fd())) && os.Getenv("TERM") != "dumb"
+	if interactive && *showQR && !*useSaved && !*noUpdateCheck && (command == "" || command == setupCommand) {
+		updated, err := maybeUpdate(ctx, version, os.Stdin, os.Stdout, usesChinese())
+		if err != nil {
+			log.Fatal(err)
+		}
+		if updated {
+			return
+		}
+	}
 	configured := networkExplicit || addrExplicit || cfg.tailscale || cfg.cloudflare || cfg.quick || cfg.tunnelName != "" || cfg.publicURL != ""
 	if command == setupCommand {
 		if !interactive {
