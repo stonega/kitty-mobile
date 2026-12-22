@@ -264,10 +264,15 @@ class DebugService : Service() {
       request != null -> label("Connecting to your computer…", "正在连接电脑…")
       else -> label("Forwarding Metro to Expo Go", "正在为 Expo Go 转发 Metro")
     }
+    val smallIcon = resources.getIdentifier("notification_icon", "drawable", packageName)
+      .takeIf { it != 0 } ?: android.R.drawable.stat_notify_sync
+    val iconColor = resources.getIdentifier("notification_icon_color", "color", packageName)
+      .takeIf { it != 0 }?.let { getColor(it) } ?: 0xFF38BDF8.toInt()
     val note = Notification.Builder(this, CHANNEL).setContentTitle("Kitty Mobile · " + title.joinToString(" + "))
       .setContentText(body).setStyle(Notification.BigTextStyle().bigText(body))
       .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(true).setOnlyAlertOnce(true)
-      .setSmallIcon(android.R.drawable.stat_notify_sync)
+      .setSmallIcon(smallIcon)
+      .setColor(iconColor)
     packageManager.getLaunchIntentForPackage(packageName)?.let {
       note.setContentIntent(PendingIntent.getActivity(this, 2, it, PendingIntent.FLAG_IMMUTABLE))
     }
