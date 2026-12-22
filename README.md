@@ -20,18 +20,19 @@
   <a href="docs/media/kitty-mobile.mp4?raw=true">
     <picture>
       <source media="(prefers-reduced-motion: no-preference)" srcset="docs/media/kitty-mobile.webp">
-      <img src="docs/media/kitty-mobile.jpg" width="704" alt="Kitty Mobile demo showing QR pairing, a six-session grid and a voice prompt to run tests">
+      <img src="docs/media/kitty-mobile.jpg" width="704" alt="Kitty Mobile on Android. Swipe between sessions, preview a screenshot, send it to the terminal and dictate a prompt.">
     </picture>
   </a>
   <br>
-  <a href="docs/media/kitty-mobile.mp4?raw=true"><strong>▶ Watch with sound (20s)</strong></a>
+  <a href="docs/media/kitty-mobile.mp4?raw=true"><strong>▶ Watch the full demo with sound</strong> (32s · 1080p · 60 fps)</a>
 </p>
 
 ## Away from your desk?
 
-- **Check on a build.** See your sessions in a list or grid, follow live output, and scroll back to the first error.
-- **Keep your coding agent working.** [Dictate your next prompt](docs/guide.md#dictate-a-prompt), attach a screenshot, or [reuse a saved prompt](docs/guide.md#reuse-a-prompt).
-- **See what changed.** Tap a [file path](docs/guide.md#preview-files-in-terminal-output) to read the code or [open a local website or Expo app](docs/guide.md#preview-a-website-or-expo-project) on your phone.
+- **Check on a build.** Pick a session from the list or grid, then swipe left or right on the input bar to switch sessions. Follow live output and scroll back to the first error.
+- **Send a screenshot to the terminal.** Tap the paperclip, choose **Photo**, then tap **Send** on the thumbnail. Kitty Mobile uploads the image and pastes its path into the active session.
+- **Keep your coding agent working.** [Dictate your next prompt](docs/guide.md#dictate-a-prompt) or [reuse a saved prompt](docs/guide.md#reuse-a-prompt).
+- **See what changed.** Tap a [file path](docs/guide.md#preview-files-in-terminal-output) to preview an image or read code. You can also [open a local website or Expo app](docs/guide.md#preview-a-website-or-expo-project) on your phone.
 
 ## Quick start
 
