@@ -8,12 +8,17 @@ import {
   systemFile,
 } from '../src/lib/fileLinks.ts';
 import {
+  isEditableFile,
+  listDirectory,
   localName,
+  maxEditSize,
   openFile,
   readDocument,
+  readTextForEdit,
   pageSize,
   inlineImage,
   release,
+  saveFile,
 } from '../src/lib/preview/client.ts';
 import { previewPage } from '../src/lib/preview/page.ts';
 
@@ -285,4 +290,71 @@ test('reject changed and binary content, refuse oversized rich documents before 
   await assert.rejects(readDocument(ctx, file, signal), /changed/);
   fetch.mock.mockImplementation(async () => new Response(new Uint8Array([0, 20, 40])));
   await assert.rejects(readDocument(ctx, file, signal), /unsupported/);
+});
+
+test('directory listing authenticates, validates response, and prompts upgrade on legacy bridge', async (t) => {
+  const listing = {
+    path: '/tmp/work',
+    cwd: '/tmp/work',
+    parent: '/tmp',
+    entries: [{ name: 'README.md', path: '/tmp/work/README.md', is_dir: false, kind: 'markdown', size: 12, modified: 1 }],
+  };
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, ctx.base + '/api/preview/list');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.Authorization, 'Bearer ' + ctx.token);
+    assert.deepEqual(JSON.parse(options.body), {
+      path: '',
+      socket: ctx.socket,
+      id: ctx.id,
+      pid: ctx.pid,
+      cwd: ctx.cwd,
+    });
+    return Response.json(listing);
+  });
+  assert.deepEqual(await listDirectory(ctx, '', signal), listing);
+
+  fetch.mock.mockImplementation(async () => new Response('not found', { status: 404 }));
+  await assert.rejects(listDirectory(ctx, '', signal), /upgrade/);
+  await assert.rejects(
+    listDirectory({ ...ctx, base: 'http://public.example.org' }, '', signal),
+    /secure/,
+  );
+});
+
+test('editable file detection, full text read, and optimistic save handle limits and conflicts', async (t) => {
+  assert.equal(isEditableFile({ kind: 'markdown', path: '/tmp/work/README.md', size: 100 }), true);
+  assert.equal(isEditableFile({ kind: 'code', path: '/tmp/work/app.ts', size: maxEditSize }), true);
+  assert.equal(isEditableFile({ kind: 'code', path: '/tmp/work/big.ts', size: maxEditSize + 1 }), false);
+  assert.equal(isEditableFile({ kind: 'code', path: '/tmp/work/report.pdf', size: 100 }), false);
+  assert.equal(isEditableFile({ kind: 'image', path: '/tmp/work/a.png', size: 100 }), false);
+
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('hello world\n'));
+  assert.equal(await readTextForEdit(ctx, file, signal), 'hello world\n');
+
+  fetch.mock.mockImplementation(async () => new Response(new Uint8Array([0, 65, 66])));
+  await assert.rejects(readTextForEdit(ctx, file, signal), /unsupported/);
+
+  const updated = { ...file, size: 11, modified: 2000, version: 'v2' };
+  fetch.mock.mockImplementation(async (url, options) => {
+    assert.equal(url, ctx.base + '/api/preview/save');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.Authorization, 'Bearer ' + ctx.token);
+    assert.deepEqual(JSON.parse(options.body), {
+      path: file.path,
+      socket: ctx.socket,
+      id: ctx.id,
+      pid: ctx.pid,
+      cwd: ctx.cwd,
+      version: 'v1',
+      content: 'hello world',
+    });
+    return Response.json(updated);
+  });
+  assert.deepEqual(await saveFile(ctx, file.path, 'hello world', signal, 'v1'), updated);
+
+  fetch.mock.mockImplementation(async () => Response.json({ error: 'changed' }, { status: 409 }));
+  await assert.rejects(saveFile(ctx, file.path, 'hello world', signal, 'v1'), /changed/);
+
+  await assert.rejects(saveFile(ctx, file.path, 'a'.repeat(maxEditSize + 1), signal, 'v1'), /limit/);
 });

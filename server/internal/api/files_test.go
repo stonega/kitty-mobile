@@ -99,3 +99,92 @@ func TestPreviewFiles(t *testing.T) {
 		t.Fatal(err, data)
 	}
 }
+
+func TestPreviewListAndSaveAPI(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "project")
+	if err := os.MkdirAll(filepath.Join(root, "notes"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	notePath := filepath.Join(root, "notes", "todo.md")
+	if err := os.WriteFile(notePath, []byte("- item 1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".env"), []byte("TOKEN=1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fk := startTestKitty(t, dir, "kitty-browser")
+	server := NewServer(Config{Token: "test", SocketGlob: filepath.Join(dir, "kitty-*"), PreviewRoots: []string{root}})
+	post := func(route string, payload map[string]any, auth, origin string) *httptest.ResponseRecorder {
+		b, _ := json.Marshal(payload)
+		r := httptest.NewRequest("POST", route, bytes.NewReader(b))
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		w := httptest.NewRecorder()
+		server.ServeHTTP(w, r)
+		if w.Header().Get("Access-Control-Allow-Origin") != "" || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("exposed headers on %s: %v", route, w.Header())
+		}
+		return w
+	}
+
+	// Auth & Origin rejection
+	if post("/api/preview/list", map[string]any{"socket": fk.socketPath, "id": 7, "pid": 555, "path": root}, "", "").Code != 401 {
+		t.Fatal("expected 401 without auth")
+	}
+	if post("/api/preview/save", map[string]any{"socket": fk.socketPath, "id": 7, "pid": 555, "path": notePath, "content": "x"}, "Bearer test", "https://evil.invalid").Code != 401 {
+		t.Fatal("expected 401 with Origin")
+	}
+
+	// List root directory
+	w := post("/api/preview/list", map[string]any{"socket": fk.socketPath, "id": 7, "pid": 555, "path": root}, "Bearer test", "")
+	if w.Code != 200 {
+		t.Fatalf("list failed: %d %s", w.Code, w.Body.String())
+	}
+	var listing preview.Listing
+	if err := json.Unmarshal(w.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	if listing.Path != root || len(listing.Entries) != 1 || listing.Entries[0].Name != "notes" || !listing.Entries[0].IsDir {
+		t.Fatalf("unexpected listing: %+v", listing)
+	}
+
+	// Open then save with optimistic concurrency check
+	openW := post("/api/preview/open", map[string]any{"socket": fk.socketPath, "id": 7, "pid": 555, "path": notePath, "cwd": "/tmp/work"}, "Bearer test", "")
+	if openW.Code != 200 {
+		t.Fatalf("open failed: %d %s", openW.Code, openW.Body.String())
+	}
+	var opened preview.Info
+	if err := json.Unmarshal(openW.Body.Bytes(), &opened); err != nil {
+		t.Fatal(err)
+	}
+
+	saveW := post("/api/preview/save", map[string]any{
+		"socket": fk.socketPath, "id": 7, "pid": 555, "path": notePath,
+		"cwd": "/tmp/work", "version": opened.Version, "content": "- item 1\n- item 2\n",
+	}, "Bearer test", "")
+	if saveW.Code != 200 {
+		t.Fatalf("save failed: %d %s", saveW.Code, saveW.Body.String())
+	}
+	var saved preview.Info
+	if err := json.Unmarshal(saveW.Body.Bytes(), &saved); err != nil || saved.ID == "" || saved.Version == opened.Version {
+		t.Fatalf("unexpected saved response: %s", saveW.Body.String())
+	}
+	gotBytes, err := os.ReadFile(notePath)
+	if err != nil || string(gotBytes) != "- item 1\n- item 2\n" {
+		t.Fatalf("unexpected file content: %q %v", string(gotBytes), err)
+	}
+
+	// Stale version conflict returns 409 changed
+	conflictW := post("/api/preview/save", map[string]any{
+		"socket": fk.socketPath, "id": 7, "pid": 555, "path": notePath,
+		"cwd": "/tmp/work", "version": opened.Version, "content": "conflict",
+	}, "Bearer test", "")
+	if conflictW.Code != 409 {
+		t.Fatalf("expected 409 conflict, got %d %s", conflictW.Code, conflictW.Body.String())
+	}
+}

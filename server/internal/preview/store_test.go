@@ -122,3 +122,113 @@ func TestDefaultPreviews(t *testing.T) {
 		}
 	}
 }
+
+func TestListAndSaveFiles(t *testing.T) {
+	dir := t.TempDir()
+	root := filepath.Join(dir, "project")
+	sub := filepath.Join(root, "src")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"README.md":       []byte("# Hello\n"),
+		"src/app.ts":      []byte("export const n = 1;\n"),
+		".env":            []byte("SECRET=1"),
+		"private.pem":     []byte("pem"),
+		"blob.unknown":    {0x00, 0x01, 0x02},
+		"photo.png":       {0x89, 0x50, 0x4e, 0x47},
+		"script.sh":       []byte("#!/bin/sh\necho hi\n"),
+	} {
+		perm := os.FileMode(0600)
+		if name == "script.sh" {
+			perm = 0750
+		}
+		if err := os.WriteFile(filepath.Join(root, name), data, perm); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "README.md"), filepath.Join(root, "link.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "outside.txt"), []byte("nope"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := New([]string{root}, nil)
+	session := Session{Socket: "test", Window: 1, PID: 2}
+
+	listing, err := s.List(root, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if listing.Path != root || listing.Parent != "" {
+		t.Fatalf("unexpected root listing: %+v", listing)
+	}
+	// Expect src (dir) first, then regular allowed files (no .git, .env, private.pem, link.md).
+	var names []string
+	for _, e := range listing.Entries {
+		names = append(names, e.Name)
+	}
+	wantNames := []string{"src", "blob.unknown", "photo.png", "README.md", "script.sh"}
+	if len(names) != len(wantNames) {
+		t.Fatalf("got entries %v, want %v", names, wantNames)
+	}
+	for i := range wantNames {
+		if names[i] != wantNames[i] {
+			t.Fatalf("entry %d: got %q, want %q (all: %v)", i, names[i], wantNames[i], names)
+		}
+	}
+	if !listing.Entries[0].IsDir || listing.Entries[3].Kind != "markdown" {
+		t.Fatalf("unexpected entry metadata: %+v", listing.Entries)
+	}
+
+	subListing, err := s.List(root, "src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if subListing.Parent != root || len(subListing.Entries) != 1 || subListing.Entries[0].Name != "app.ts" {
+		t.Fatalf("unexpected sub listing: %+v", subListing)
+	}
+	if _, err := s.List(root, dir); err == nil {
+		t.Fatal("listed directory outside preview root")
+	}
+
+	// Open and save text file with version check, preserving permissions.
+	opened, err := s.Open(session, root, "script.sh", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.Save(session, root, "script.sh", opened.Version, "#!/bin/sh\necho updated\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Version == opened.Version || saved.Size != int64(len("#!/bin/sh\necho updated\n")) {
+		t.Fatalf("unexpected saved info: %+v", saved)
+	}
+	st, err := os.Stat(filepath.Join(root, "script.sh"))
+	if err != nil || st.Mode().Perm() != 0750 {
+		t.Fatalf("permissions not preserved: %v %v", st, err)
+	}
+	// Stale version fails with ErrChanged.
+	if _, err := s.Save(session, root, "script.sh", opened.Version, "stale"); err != ErrChanged {
+		t.Fatalf("expected ErrChanged, got %v", err)
+	}
+	// Binary / media / restricted / symlink / outside / NUL saves must fail.
+	if _, err := s.Save(session, root, "photo.png", "", "text"); err != ErrUnsupported {
+		t.Fatalf("expected ErrUnsupported for png, got %v", err)
+	}
+	if _, err := s.Save(session, root, "blob.unknown", "", "text"); err != ErrUnsupported {
+		t.Fatalf("expected ErrUnsupported for binary file, got %v", err)
+	}
+	if _, err := s.Save(session, root, "README.md", "", "has\x00nul"); err != ErrUnsupported {
+		t.Fatalf("expected ErrUnsupported for NUL content, got %v", err)
+	}
+	for _, blocked := range []string{".env", "link.md", "../outside.txt", "missing.txt"} {
+		if _, err := s.Save(session, root, blocked, "", "x"); err == nil {
+			t.Fatalf("unexpectedly saved %q", blocked)
+		}
+	}
+}

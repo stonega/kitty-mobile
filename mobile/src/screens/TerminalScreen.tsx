@@ -48,6 +48,7 @@ import {
 } from '../lib/promptStore';
 import { TerminalView } from '../components/TerminalView';
 import { FilePreview } from '../components/preview/FilePreview';
+import { FileBrowser } from '../components/preview/FileBrowser';
 import { parseTerminalTarget, validLinks, type LinkRequest, type PreviewTarget } from '../lib/fileLinks';
 import type { Context as PreviewContext } from '../lib/preview/client';
 import { previewLabels } from '../lib/preview/labels';
@@ -156,6 +157,9 @@ export function TerminalScreen({
   } | null>(null);
   const [preview, setPreview] = useState<{
     session: string; target: PreviewTarget; ctx: PreviewContext;
+  } | null>(null);
+  const [fileBrowser, setFileBrowser] = useState<{
+    session: string; ctx: PreviewContext;
   } | null>(null);
   const sessionKey = draftKey(profileId, activeSelected.socket, activeSelected.window);
   const { width, height, fontScale } = useWindowDimensions();
@@ -303,6 +307,7 @@ export function TerminalScreen({
   useEffect(() => {
     const { window, tabTitle } = activeSelectedRef.current;
     setPreview(null);
+    setFileBrowser(null);
     setLinkSheet(null);
     setLiveAnsi('');
     setGraphics(null);
@@ -664,16 +669,25 @@ export function TerminalScreen({
     [activeSelected.socket, activeSelected.window.id, config.token, config.url, activeUrlRef]
   );
 
+  const buildPreviewCtx = useCallback((): PreviewContext => ({
+    base: (activeUrlRef.current || config.url).replace(/\/+$/, ''),
+    token: config.token,
+    socket: activeSelected.socket,
+    id: activeSelected.window.id,
+    pid: activeSelected.window.pid,
+    cwd,
+  }), [activeUrlRef, config.url, config.token, activeSelected.socket, activeSelected.window.id,
+    activeSelected.window.pid, cwd]);
+
   const openTerminalFile = useCallback((target: PreviewTarget) => {
     if (sessionKeyRef.current !== sessionKey) return;
-    const ctx = {
-      base: (activeUrlRef.current || config.url).replace(/\/+$/, ''),
-      token: config.token, socket: activeSelected.socket, id: activeSelected.window.id,
-      pid: activeSelected.window.pid, cwd,
-    };
-    setPreview({ session: sessionKey, target, ctx });
-  }, [activeUrlRef, config.url, config.token, activeSelected.socket, activeSelected.window.id,
-    activeSelected.window.pid, cwd, sessionKey, sessionKeyRef]);
+    setPreview({ session: sessionKey, target, ctx: buildPreviewCtx() });
+  }, [buildPreviewCtx, sessionKey, sessionKeyRef]);
+
+  const openFileBrowser = useCallback(() => {
+    if (sessionKeyRef.current !== sessionKey) return;
+    setFileBrowser({ session: sessionKey, ctx: buildPreviewCtx() });
+  }, [buildPreviewCtx, sessionKey, sessionKeyRef]);
 
   const showTerminalLinks = useCallback(({ mode, links: raw }: LinkRequest) => {
     if (sessionKeyRef.current !== sessionKey) return;
@@ -1080,8 +1094,10 @@ export function TerminalScreen({
 
   const statusLabel = !connected ? 'OFFLINE' : status === 'running' ? 'LIVE' : 'IDLE';
   const previews = useDevLinks(activeSelected.socket, activeSelected.window.id);
+  const previewStrings = previewLabels(resolvedLanguage);
   const tools = [
-    { label: previewLabels(resolvedLanguage).links, icon: 'link-outline', onPress: () => listLinksRef.current?.() },
+    { label: previewStrings.files, icon: 'folder-open-outline', onPress: openFileBrowser },
+    { label: previewStrings.links, icon: 'link-outline', onPress: () => listLinksRef.current?.() },
     ...(connected && !scrollbackMode ? previews : []),
     { label: 'Templates', icon: 'flash-outline', onPress: () => setTemplatesOpen(true) },
     { label: 'History', icon: 'list-outline', onPress: () => setHistoryOpen(true) },
@@ -1659,6 +1675,13 @@ export function TerminalScreen({
       )}
       {preview?.session === sessionKey && preview.ctx.token === config.token &&
         <FilePreview target={preview.target} ctx={preview.ctx} onClose={() => setPreview(null)} />}
+      {fileBrowser?.session === sessionKey && fileBrowser.ctx.token === config.token && (
+        <FileBrowser
+          ctx={fileBrowser.ctx}
+          onClose={() => setFileBrowser(null)}
+          onSendPath={connected ? handleSendRawText : undefined}
+        />
+      )}
 
       <PromptTemplatesSheet
         visible={templatesOpen}

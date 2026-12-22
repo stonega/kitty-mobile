@@ -129,6 +129,8 @@ func (s *Server) registerRoutes() {
 		s.mux.Handle("POST /api/connections", s.cfg.Connections)
 	}
 	s.mux.HandleFunc("POST /api/preview/open", s.devAuth(s.openPreviewFile))
+	s.mux.HandleFunc("POST /api/preview/list", s.devAuth(s.listPreviewDir))
+	s.mux.HandleFunc("POST /api/preview/save", s.devAuth(s.savePreviewFile))
 	s.mux.HandleFunc("GET /api/preview/{id}", s.devAuth(s.files.ServeHTTP))
 	s.mux.HandleFunc("DELETE /api/preview/{id}", s.devAuth(s.files.ServeHTTP))
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)

@@ -2,21 +2,30 @@
 package preview
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
+)
+
+const (
+	maxListEntries = 1000
+	maxEditBytes   = 2 << 20 // 2 MiB
 )
 
 type Session struct {
@@ -30,6 +39,21 @@ type Info struct {
 	Size     int64  `json:"size"`
 	Modified int64  `json:"modified"`
 	Version  string `json:"version"`
+}
+type DirEntry struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	IsDir    bool   `json:"is_dir"`
+	Kind     string `json:"kind,omitempty"`
+	Size     int64  `json:"size"`
+	Modified int64  `json:"modified"`
+}
+type Listing struct {
+	Path      string     `json:"path"`
+	Cwd       string     `json:"cwd"`
+	Parent    string     `json:"parent,omitempty"`
+	Entries   []DirEntry `json:"entries"`
+	Truncated bool       `json:"truncated,omitempty"`
 }
 type entry struct {
 	Info
@@ -46,7 +70,12 @@ type Store struct {
 	streams chan struct{}
 }
 
-var denied = errors.New("file unavailable")
+var (
+	denied         = errors.New("file unavailable")
+	ErrChanged     = errors.New("file changed")
+	ErrLimit       = errors.New("file too large")
+	ErrUnsupported = errors.New("unsupported file")
+)
 
 // A nil root list permits ordinary files by default. An explicit list limits
 // previews to those directories, even when all its entries are invalid.
@@ -84,12 +113,23 @@ func previewPath(path, goos string) string {
 }
 
 func (s *Store) allows(path string) bool {
+	return s.allowsPath(path, false)
+}
+
+func (s *Store) allowsDir(path string) bool {
+	if path == "/" {
+		return false
+	}
+	return s.allowsPath(path, true)
+}
+
+func (s *Store) allowsPath(path string, allowRoot bool) bool {
 	if restricted(path) {
 		return false
 	}
 	if s.roots != nil {
 		for _, root := range s.roots {
-			if rel, err := filepath.Rel(root, path); err == nil && rel != "." && filepath.IsLocal(rel) {
+			if rel, err := filepath.Rel(root, path); err == nil && (rel != "." || allowRoot) && filepath.IsLocal(rel) {
 				return true
 			}
 		}
@@ -151,6 +191,72 @@ func openFile(path string) (*os.File, os.FileInfo, error) {
 	return f, st, nil
 }
 
+func openDir(path string) (*os.File, error) {
+	flags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK | unix.O_DIRECTORY
+	fd, err := unix.Open("/", flags, 0)
+	if err != nil {
+		return nil, denied
+	}
+	trimmed := strings.TrimPrefix(path, "/")
+	if trimmed != "" {
+		for _, part := range strings.Split(trimmed, "/") {
+			next, err := unix.Openat(fd, part, flags, 0)
+			unix.Close(fd)
+			if err != nil {
+				return nil, denied
+			}
+			fd = next
+		}
+	}
+	f := os.NewFile(uintptr(fd), path)
+	st, err := f.Stat()
+	if err != nil || !st.IsDir() {
+		f.Close()
+		return nil, denied
+	}
+	return f, nil
+}
+
+func fileVersion(st os.FileInfo) string {
+	return fmt.Sprintf("%x-%x", st.ModTime().UnixNano(), st.Size())
+}
+
+func resolvePath(cwd, path string) (string, error) {
+	if path == "" || len(path) > 4096 || strings.IndexFunc(path, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 || strings.Contains(path, "://") || strings.HasPrefix(path, "//") {
+		return "", denied
+	}
+	if path == "~" || strings.HasPrefix(path, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", denied
+		}
+		if path == "~" {
+			path = home
+		} else {
+			path = filepath.Join(home, path[2:])
+		}
+	} else if !filepath.IsAbs(path) {
+		if !filepath.IsAbs(cwd) {
+			return "", denied
+		}
+		path = filepath.Join(cwd, path)
+	}
+	path = previewPath(filepath.Clean(path), runtime.GOOS)
+	if !filepath.IsAbs(path) {
+		return "", denied
+	}
+	return path, nil
+}
+
+func isEditableKind(k string) bool {
+	switch k {
+	case "code", "text", "markdown", "config", "table", "html", "svg", "mermaid", "diff", "notebook":
+		return true
+	default:
+		return false
+	}
+}
+
 func (s *Store) lookup(id string, remove bool) (entry, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -179,32 +285,24 @@ func (s *Store) Open(session Session, cwd, path, parent string) (Info, error) {
 		}
 		cwd = filepath.Dir(p.Path)
 	}
-	if strings.HasPrefix(path, "~/") {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return Info{}, denied
-		}
-		path = filepath.Join(home, path[2:])
-	} else if !filepath.IsAbs(path) {
-		if !filepath.IsAbs(cwd) {
-			return Info{}, denied
-		}
-		path = filepath.Join(cwd, path)
-	}
-	path = previewPath(filepath.Clean(path), runtime.GOOS)
-	if !filepath.IsAbs(path) || !s.allows(path) {
+	resolved, err := resolvePath(cwd, path)
+	if err != nil || !s.allows(resolved) {
 		return Info{}, denied
 	}
-	f, st, err := openFile(path)
+	f, st, err := openFile(resolved)
 	if err != nil {
 		return Info{}, denied
 	}
 	f.Close()
+	return s.register(session, liveCwd, resolved, st)
+}
+
+func (s *Store) register(session Session, liveCwd, path string, st os.FileInfo) (Info, error) {
 	var buf [16]byte
 	if _, err := rand.Read(buf[:]); err != nil {
 		return Info{}, err
 	}
-	info := Info{ID: hex.EncodeToString(buf[:]), Path: path, Size: st.Size(), Modified: st.ModTime().UnixMilli(), Kind: kind(path), Version: fmt.Sprintf("%x-%x", st.ModTime().UnixNano(), st.Size())}
+	info := Info{ID: hex.EncodeToString(buf[:]), Path: path, Size: st.Size(), Modified: st.ModTime().UnixMilli(), Kind: kind(path), Version: fileVersion(st)}
 	s.mu.Lock()
 	if len(s.entries) >= 128 {
 		var oldest entry
@@ -218,6 +316,211 @@ func (s *Store) Open(session Session, cwd, path, parent string) (Info, error) {
 	s.entries[info.ID] = entry{Info: info, cwd: liveCwd, session: session, stat: st, used: time.Now()}
 	s.mu.Unlock()
 	return info, nil
+}
+
+func (s *Store) List(cwd, targetPath string) (Listing, error) {
+	liveCwd := previewPath(filepath.Clean(cwd), runtime.GOOS)
+	if targetPath == "" {
+		targetPath = liveCwd
+	}
+	resolved, err := resolvePath(liveCwd, targetPath)
+	if err != nil || !s.allowsDir(resolved) {
+		return Listing{}, denied
+	}
+	dir, err := openDir(resolved)
+	if err != nil {
+		return Listing{}, denied
+	}
+	defer dir.Close()
+
+	rawEntries, err := dir.ReadDir(maxListEntries + 1)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return Listing{}, denied
+	}
+	truncated := false
+	if len(rawEntries) > maxListEntries {
+		rawEntries = rawEntries[:maxListEntries]
+		truncated = true
+	}
+
+	entries := make([]DirEntry, 0, len(rawEntries))
+	for _, de := range rawEntries {
+		name := de.Name()
+		if name == "" || strings.IndexFunc(name, func(r rune) bool { return !unicode.IsPrint(r) }) >= 0 {
+			continue
+		}
+		mode := de.Type()
+		if mode&os.ModeSymlink != 0 {
+			continue
+		}
+		full := filepath.Join(resolved, name)
+		if !s.allows(full) {
+			continue
+		}
+		info, err := de.Info()
+		if err != nil {
+			continue
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if info.IsDir() {
+			entries = append(entries, DirEntry{
+				Name:     name,
+				Path:     full,
+				IsDir:    true,
+				Modified: info.ModTime().UnixMilli(),
+			})
+		} else if info.Mode().IsRegular() {
+			entries = append(entries, DirEntry{
+				Name:     name,
+				Path:     full,
+				IsDir:    false,
+				Kind:     kind(full),
+				Size:     info.Size(),
+				Modified: info.ModTime().UnixMilli(),
+			})
+		}
+	}
+
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].IsDir != entries[j].IsDir {
+			return entries[i].IsDir
+		}
+		li, lj := strings.ToLower(entries[i].Name), strings.ToLower(entries[j].Name)
+		if li != lj {
+			return li < lj
+		}
+		return entries[i].Name < entries[j].Name
+	})
+
+	parent := ""
+	if p := filepath.Dir(resolved); p != resolved && s.allowsDir(p) {
+		parent = p
+	}
+	return Listing{
+		Path:      resolved,
+		Cwd:       liveCwd,
+		Parent:    parent,
+		Entries:   entries,
+		Truncated: truncated,
+	}, nil
+}
+
+func (s *Store) Save(session Session, cwd, path, expectedVersion, content string) (Info, error) {
+	liveCwd := filepath.Clean(cwd)
+	if len(content) > maxEditBytes {
+		return Info{}, ErrLimit
+	}
+	if strings.ContainsRune(content, 0) || !utf8.ValidString(content) {
+		return Info{}, ErrUnsupported
+	}
+	resolved, err := resolvePath(liveCwd, path)
+	if err != nil || !s.allows(resolved) {
+		return Info{}, denied
+	}
+	if !isEditableKind(kind(resolved)) {
+		return Info{}, ErrUnsupported
+	}
+	parentDir := filepath.Dir(resolved)
+	base := filepath.Base(resolved)
+	if base == "" || base == "." || base == ".." {
+		return Info{}, denied
+	}
+	dir, err := openDir(parentDir)
+	if err != nil {
+		return Info{}, denied
+	}
+	defer dir.Close()
+	dirFD := int(dir.Fd())
+
+	readFlags := unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NOFOLLOW | unix.O_NONBLOCK
+	existingFD, err := unix.Openat(dirFD, base, readFlags, 0)
+	if err != nil {
+		return Info{}, denied
+	}
+	existing := os.NewFile(uintptr(existingFD), resolved)
+	st, err := existing.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		existing.Close()
+		return Info{}, denied
+	}
+	if st.Size() > maxEditBytes {
+		existing.Close()
+		return Info{}, ErrLimit
+	}
+	if expectedVersion != "" && fileVersion(st) != expectedVersion {
+		existing.Close()
+		return Info{}, ErrChanged
+	}
+	// Refuse to overwrite binary files even when their extension falls back to "code".
+	var sniff [8192]byte
+	n, _ := existing.Read(sniff[:])
+	existing.Close()
+	if n > 0 && bytes.IndexByte(sniff[:n], 0) >= 0 {
+		return Info{}, ErrUnsupported
+	}
+
+	var randBuf [8]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		return Info{}, err
+	}
+	tmpName := ".kitty-edit-" + hex.EncodeToString(randBuf[:]) + ".tmp"
+	perm := uint32(st.Mode().Perm())
+	tmpFD, err := unix.Openat(dirFD, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC|unix.O_NOFOLLOW, perm)
+	if err != nil {
+		return Info{}, denied
+	}
+	tmpFile := os.NewFile(uintptr(tmpFD), filepath.Join(parentDir, tmpName))
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = unix.Unlinkat(dirFD, tmpName, 0)
+		}
+	}()
+	_ = unix.Fchmod(tmpFD, perm)
+	if _, err := tmpFile.WriteString(content); err != nil {
+		tmpFile.Close()
+		return Info{}, err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		tmpFile.Close()
+		return Info{}, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return Info{}, err
+	}
+
+	// Re-check target immediately before atomic replace to narrow race window.
+	if expectedVersion != "" {
+		checkFD, err := unix.Openat(dirFD, base, readFlags, 0)
+		if err != nil {
+			return Info{}, denied
+		}
+		checkFile := os.NewFile(uintptr(checkFD), resolved)
+		checkStat, err := checkFile.Stat()
+		checkFile.Close()
+		if err != nil || !checkStat.Mode().IsRegular() || fileVersion(checkStat) != expectedVersion {
+			return Info{}, ErrChanged
+		}
+	}
+
+	if err := unix.Renameat(dirFD, tmpName, dirFD, base); err != nil {
+		return Info{}, err
+	}
+	cleanup = false
+
+	newFD, err := unix.Openat(dirFD, base, readFlags, 0)
+	if err != nil {
+		return Info{}, denied
+	}
+	newFile := os.NewFile(uintptr(newFD), resolved)
+	newStat, err := newFile.Stat()
+	newFile.Close()
+	if err != nil || !newStat.Mode().IsRegular() {
+		return Info{}, denied
+	}
+	return s.register(session, liveCwd, resolved, newStat)
 }
 
 func kind(p string) string {

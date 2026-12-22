@@ -22,8 +22,42 @@ export type Document = {
   start: number;
   next: number;
 };
+export type DirEntry = {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  kind?: string;
+  size: number;
+  modified: number;
+};
+export type DirListing = {
+  path: string;
+  cwd: string;
+  parent?: string;
+  entries: DirEntry[];
+  truncated?: boolean;
+};
 export const pageSize = 256 * 1024;
+export const maxEditSize = 2 * 1024 * 1024;
 const cap = 8 * 1024 * 1024;
+const editableKinds = new Set([
+  'code',
+  'text',
+  'markdown',
+  'config',
+  'table',
+  'html',
+  'svg',
+  'mermaid',
+  'diff',
+  'notebook',
+]);
+
+export function isEditableFile(file: Pick<FileInfo, 'kind' | 'path' | 'size'>): boolean {
+  if (!editableKinds.has(file.kind)) return false;
+  if (file.kind === 'code' && systemFile(file.path)) return false;
+  return file.size <= maxEditSize;
+}
 
 export function localName(path: string) {
   const name = path
@@ -124,6 +158,92 @@ export async function readDocument(
     if (invalid > text.length / 50) throw Error('unsupported');
   }
   return { text, start, next: start + length };
+}
+
+export async function listDirectory(
+  ctx: Context,
+  path: string,
+  signal: AbortSignal,
+): Promise<DirListing> {
+  if (!trustedTransport(ctx.base)) throw Error('secure');
+  const { socket, id, pid, cwd } = ctx;
+  const res = await fetch(ctx.base + '/api/preview/list', {
+    method: 'POST',
+    signal,
+    headers: { Authorization: 'Bearer ' + ctx.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, socket, id, pid, cwd }),
+  });
+  const data = await res.json().catch(() => null);
+  if (res.status === 403 && data?.error === 'access_required') throw Error('upgrade');
+  if (!res.ok) throw Error(data?.error || (res.status === 404 ? 'upgrade' : 'unavailable'));
+  if (!data || typeof data.path !== 'string' || !Array.isArray(data.entries)) throw Error('invalid');
+  return data;
+}
+
+export async function readTextForEdit(
+  ctx: Context,
+  file: FileInfo,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!editableKinds.has(file.kind) || (file.kind === 'code' && systemFile(file.path)))
+    throw Error('unsupported');
+  if (file.size > maxEditSize) throw Error('limit');
+  const { uri, headers } = source(ctx, file);
+  const res = await fetch(uri, { signal, headers });
+  if (!res.ok)
+    throw Error([409, 410].includes(res.status) ? 'changed' : res.status === 422 ? 'limit' : 'unavailable');
+  const data = new Uint8Array(await res.arrayBuffer());
+  if (data.length > maxEditSize) throw Error('limit');
+  if (data.includes(0)) throw Error('unsupported');
+  const text = new TextDecoder().decode(data);
+  if (file.kind === 'code') {
+    const invalid = text.match(/[\x01-\x08\x0e-\x1a\x1c-\x1f\uFFFD]/g)?.length ?? 0;
+    if (invalid > text.length / 50) throw Error('unsupported');
+  }
+  return text;
+}
+
+export async function saveFile(
+  ctx: Context,
+  path: string,
+  content: string,
+  signal: AbortSignal,
+  version?: string,
+): Promise<FileInfo> {
+  if (!trustedTransport(ctx.base)) throw Error('secure');
+  if (new TextEncoder().encode(content).length > maxEditSize) throw Error('limit');
+  const { socket, id, pid, cwd } = ctx;
+  const res = await fetch(ctx.base + '/api/preview/save', {
+    method: 'POST',
+    signal,
+    headers: { Authorization: 'Bearer ' + ctx.token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, socket, id, pid, cwd, version: version ?? '', content }),
+  });
+  const file = await res.json().catch(() => null);
+  if (res.status === 403 && file?.error === 'access_required') throw Error('upgrade');
+  if (!res.ok)
+    throw Error(
+      file?.error ||
+        (res.status === 404
+          ? 'upgrade'
+          : res.status === 409
+            ? 'changed'
+            : res.status === 413
+              ? 'limit'
+              : res.status === 422
+                ? 'unsupported'
+                : 'unavailable'),
+    );
+  if (
+    !file ||
+    !/^[a-f0-9]{32}$/.test(file.id) ||
+    typeof file.path !== 'string' ||
+    typeof file.kind !== 'string' ||
+    !Number.isSafeInteger(file.size) ||
+    file.size < 0
+  )
+    throw Error('invalid');
+  return file;
 }
 
 export async function inlineImage(ctx: Context, parent: FileInfo, raw: string, signal: AbortSignal) {

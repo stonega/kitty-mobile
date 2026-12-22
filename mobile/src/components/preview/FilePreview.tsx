@@ -8,14 +8,29 @@ import * as MediaLibrary from 'expo-media-library';
 import { openWithSystem, withPreviewCopy } from '../../lib/preview/transfers';
 import { useI18n } from '../../lib/i18n';
 import { useAppTheme } from '../../lib/appTheme';
-import { type Context, type FileInfo, openFile, release, source } from '../../lib/preview/client';
+import {
+  type Context,
+  type FileInfo,
+  isEditableFile,
+  openFile,
+  release,
+  source,
+} from '../../lib/preview/client';
 import { type PreviewTarget } from '../../lib/fileLinks';
 import { previewLabels, errorLabel } from '../../lib/preview/labels';
 import { DocumentView } from './DocumentView';
 import { Movie, Picture, Sound } from './Media';
+import { TextFileEditor } from './TextFileEditor';
 
 type Entry = { target: PreviewTarget; parent?: string };
-type Props = { ctx: Context; target: PreviewTarget; onClose: () => void };
+type Props = {
+  ctx: Context;
+  target: PreviewTarget;
+  initialMode?: 'preview' | 'edit';
+  onFileSaved?: (file: FileInfo) => void;
+  onClose: () => void;
+};
+
 function Icon({
   name,
   label,
@@ -43,9 +58,17 @@ function EntryView({
   target,
   parent,
   visible,
+  initialMode = 'preview',
+  onFileSaved,
   onClose,
   onLink,
-}: Props & Entry & { visible: boolean; onLink: (e: Entry) => void }) {
+  backRef,
+}: Props &
+  Entry & {
+    visible: boolean;
+    onLink: (e: Entry) => void;
+    backRef: React.MutableRefObject<(() => void) | null>;
+  }) {
   const p = useAppTheme();
   const { resolvedLanguage } = useI18n();
   const labels = previewLabels(resolvedLanguage);
@@ -53,20 +76,31 @@ function EntryView({
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [reload, setReload] = useState(0);
+  const [editing, setEditing] = useState(initialMode === 'edit');
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
   const abort = useRef<AbortController | null>(null);
+  const openedRef = useRef<FileInfo | undefined>(undefined);
+  const saveRef = useRef<(() => void) | null>(null);
+
   useEffect(() => {
     const controller = new AbortController();
     abort.current = controller;
-    let opened: FileInfo | undefined;
     void openFile(ctx, target, controller.signal, parent)
       .then((info) => {
         if (controller.signal.aborted) {
           release(ctx, info);
           return;
         }
-        opened = info;
+        if (openedRef.current && openedRef.current.id !== info.id) {
+          release(ctx, openedRef.current);
+        }
+        openedRef.current = info;
         setError('');
         setFile(info);
+        if (initialMode === 'edit' && !isEditableFile(info)) {
+          setEditing(false);
+        }
       })
       .catch((e) => {
         if (controller.signal.aborted) return;
@@ -74,14 +108,20 @@ function EntryView({
       });
     return () => {
       controller.abort();
-      if (opened) release(ctx, opened);
+      if (openedRef.current) {
+        release(ctx, openedRef.current);
+        openedRef.current = undefined;
+      }
     };
-  }, [ctx, target, parent, reload, labels]);
+  }, [ctx, target, parent, reload, labels, initialMode]);
+
   const media = useMemo(() => (file ? source(ctx, file) : null), [ctx, file]);
   const path = file?.path || target.path;
   const name = path.split('/').pop() || path;
   const isVisual = file?.kind === 'image' || file?.kind === 'video';
+  const editable = !!file && isEditableFile(file);
   const transferring = useRef(false);
+
   async function exportFile(action: 'save' | 'share' | 'system') {
     const signal = abort.current?.signal;
     if (!file || !visible || !signal || signal.aborted || transferring.current) return;
@@ -130,6 +170,7 @@ function EntryView({
       if (!signal.aborted) setBusy(false);
     }
   }
+
   const systemOpen = (
     <View style={styles.system}>
       <Text style={{ color: p.textMuted, textAlign: 'center' }}>{labels.systemHint}</Text>
@@ -148,23 +189,66 @@ function EntryView({
       </Pressable>
     </View>
   );
+
   const refresh = useCallback(() => {
     setError('');
     setFile(undefined);
     setBusy(false);
+    setDirty(false);
     setReload((n) => n + 1);
   }, []);
+
+  const handleBack = useCallback(() => {
+    if (saving) return;
+    if (editing) {
+      const leaveEdit = () => {
+        setDirty(false);
+        setEditing(false);
+      };
+      if (dirty) {
+        Alert.alert(labels.unsavedTitle, labels.unsavedBody, [
+          { text: labels.keepEditing, style: 'cancel' },
+          { text: labels.discard, style: 'destructive', onPress: leaveEdit },
+        ]);
+        return;
+      }
+      leaveEdit();
+      return;
+    }
+    onClose();
+  }, [dirty, editing, labels.discard, labels.keepEditing, labels.unsavedBody, labels.unsavedTitle, onClose, saving]);
+
+  useEffect(() => {
+    if (visible) {
+      backRef.current = handleBack;
+    }
+  }, [visible, handleBack, backRef]);
+
+  const handleSaved = useCallback(
+    (updated: FileInfo) => {
+      if (openedRef.current && openedRef.current.id !== updated.id) {
+        release(ctx, openedRef.current);
+      }
+      openedRef.current = updated;
+      setFile(updated);
+      setDirty(false);
+      setEditing(false);
+      onFileSaved?.(updated);
+    },
+    [ctx, onFileSaved],
+  );
+
   return (
     <View style={[StyleSheet.absoluteFill, { backgroundColor: p.bg, display: visible ? 'flex' : 'none' }]}>
       <View style={[styles.bar, { borderColor: p.border, backgroundColor: p.surface }]}>
-        <Icon name="chevron-back" label={labels.back} onPress={onClose} />
+        <Icon name="chevron-back" label={labels.back} onPress={handleBack} />
         <Pressable
           accessibilityLabel={labels.path}
           style={{ flex: 1 }}
           onPress={() =>
             Alert.alert(name, path, [
               { text: labels.path, onPress: () => void Clipboard.setStringAsync(path) },
-              ...(file && !busy
+              ...(file && !busy && !editing
                 ? [{ text: labels.systemOpen, onPress: () => void exportFile('system') }]
                 : []),
               { text: labels.close, style: 'cancel' },
@@ -178,21 +262,61 @@ function EntryView({
           >
             {name}
           </Text>
-          {file && (
-            <Text numberOfLines={1} style={{ color: p.textMuted, fontSize: 11 }}>
-              {file.size < 1024
-                ? file.size + ' B'
-                : file.size < 1048576
-                  ? (file.size / 1024).toFixed(1) + ' KiB'
-                  : (file.size / 1048576).toFixed(1) + ' MiB'}{' '}
-              · {new Date(file.modified).toLocaleString()}
+          {editing ? (
+            <Text numberOfLines={1} style={{ color: dirty ? p.accent : p.textMuted, fontSize: 11 }}>
+              {dirty ? `${labels.editing} · ${labels.modifiedTag}` : labels.editing}
             </Text>
+          ) : (
+            file && (
+              <Text numberOfLines={1} style={{ color: p.textMuted, fontSize: 11 }}>
+                {file.size < 1024
+                  ? file.size + ' B'
+                  : file.size < 1048576
+                    ? (file.size / 1024).toFixed(1) + ' KiB'
+                    : (file.size / 1048576).toFixed(1) + ' MiB'}{' '}
+                · {new Date(file.modified).toLocaleString()}
+              </Text>
+            )
           )}
         </Pressable>
-        {busy ? (
-          <ActivityIndicator />
+        {editing ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={labels.saveFile}
+            disabled={!dirty || saving}
+            onPress={() => saveRef.current?.()}
+            style={({ pressed }) => [
+              styles.saveBtn,
+              {
+                backgroundColor: dirty ? p.accent : p.surfaceElevated,
+                borderColor: dirty ? p.accent : p.border,
+                opacity: !dirty || saving ? 0.55 : pressed ? 0.8 : 1,
+              },
+            ]}
+          >
+            {saving ? (
+              <ActivityIndicator size="small" color={dirty ? '#0b1016' : p.accent} />
+            ) : (
+              <Ionicons name="checkmark" size={16} color={dirty ? '#0b1016' : p.textMuted} />
+            )}
+            <Text style={[styles.saveBtnText, { color: dirty ? '#0b1016' : p.textMuted }]}>
+              {saving ? labels.saving : labels.saveFile}
+            </Text>
+          </Pressable>
+        ) : busy ? (
+          <ActivityIndicator style={{ marginHorizontal: 12 }} color={p.accent} />
         ) : (
           <>
+            {editable && (
+              <Icon
+                name="create-outline"
+                label={labels.edit}
+                onPress={() => {
+                  setDirty(false);
+                  setEditing(true);
+                }}
+              />
+            )}
             <Icon name="refresh-outline" label={labels.refresh} onPress={refresh} />
             {isVisual && (
               <Icon name="download-outline" label={labels.save} onPress={() => void exportFile('save')} />
@@ -218,6 +342,18 @@ function EntryView({
         </View>
       ) : !file || !media ? (
         <ActivityIndicator style={{ flex: 1 }} color={p.accent} />
+      ) : editing && editable ? (
+        <TextFileEditor
+          key={`edit-${file.id}`}
+          ctx={ctx}
+          file={file}
+          labels={labels}
+          onSaved={handleSaved}
+          onReloadRequest={refresh}
+          onDirtyChange={setDirty}
+          onSavingChange={setSaving}
+          saveRef={saveRef}
+        />
       ) : file.kind === 'image' ? (
         <Picture media={media} labels={labels} systemOpen={systemOpen} />
       ) : file.kind === 'video' ? (
@@ -240,42 +376,81 @@ function EntryView({
   );
 }
 
-export function FilePreview({ ctx, target, onClose }: Props) {
+export function FilePreviewView({
+  ctx,
+  target,
+  initialMode = 'preview',
+  onFileSaved,
+  onClose,
+  externalBackRef,
+}: Props & { externalBackRef?: React.MutableRefObject<(() => void) | null> }) {
   const [stack, setStack] = useState<Entry[]>([{ target }]);
-  const back = () => (stack.length === 1 ? onClose() : setStack(stack.slice(0, -1)));
+  const backRef = useRef<(() => void) | null>(null);
+  const pop = useCallback(() => {
+    setStack((prev) => {
+      if (prev.length <= 1) {
+        onClose();
+        return prev;
+      }
+      return prev.slice(0, -1);
+    });
+  }, [onClose]);
+  const handleRequestClose = useCallback(() => {
+    if (backRef.current) backRef.current();
+    else pop();
+  }, [pop]);
+  useEffect(() => {
+    if (!externalBackRef) return;
+    externalBackRef.current = handleRequestClose;
+    return () => {
+      externalBackRef.current = null;
+    };
+  }, [externalBackRef, handleRequestClose]);
   const { resolvedLanguage } = useI18n();
   const labels = previewLabels(resolvedLanguage);
+  const p = useAppTheme();
+  return (
+    <View style={{ flex: 1, backgroundColor: p.bg }}>
+      {stack.map((item, i) => (
+        <EntryView
+          key={i}
+          ctx={ctx}
+          {...item}
+          initialMode={i === 0 ? initialMode : 'preview'}
+          onFileSaved={onFileSaved}
+          visible={i === stack.length - 1}
+          onClose={pop}
+          backRef={backRef}
+          onLink={(e) => {
+            if (stack.length >= 5) {
+              Alert.alert(labels.limit);
+              return;
+            }
+            if (i === stack.length - 1) setStack([...stack, e]);
+          }}
+        />
+      ))}
+    </View>
+  );
+}
+
+export function FilePreview(props: Props) {
+  const backRef = useRef<(() => void) | null>(null);
   const p = useAppTheme();
   return (
     <Modal
       visible
       animationType="slide"
-      onRequestClose={back}
+      onRequestClose={() => (backRef.current ? backRef.current() : props.onClose())}
       supportedOrientations={['portrait', 'landscape']}
     >
       <SafeAreaView style={{ flex: 1, backgroundColor: p.bg }}>
-        <View style={{ flex: 1 }}>
-          {stack.map((item, i) => (
-            <EntryView
-              key={i}
-              ctx={ctx}
-              {...item}
-              visible={i === stack.length - 1}
-              onClose={back}
-              onLink={(e) => {
-                if (stack.length >= 5) {
-                  Alert.alert(labels.limit);
-                  return;
-                }
-                if (i === stack.length - 1) setStack([...stack, e]);
-              }}
-            />
-          ))}
-        </View>
+        <FilePreviewView {...props} externalBackRef={backRef} />
       </SafeAreaView>
     </Modal>
   );
 }
+
 const styles = StyleSheet.create({
   system: { paddingHorizontal: 24, gap: 16, alignItems: 'center' },
   openButton: {
@@ -292,8 +467,23 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     paddingVertical: 6,
+    paddingRight: 8,
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
-  icon: { width: 43, height: 44, alignItems: 'center', justifyContent: 'center' },
+  icon: { width: 42, height: 44, alignItems: 'center', justifyContent: 'center' },
+  saveBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 12,
+    height: 34,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    marginLeft: 6,
+  },
+  saveBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
   notice: { padding: 28, flex: 1, justifyContent: 'center', alignItems: 'center', gap: 18 },
 });
