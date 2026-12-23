@@ -35,12 +35,24 @@ async function setItem(key: string, value: string): Promise<void> {
   await SecureStore.setItemAsync(key, value);
 }
 
-async function getItem(key: string): Promise<string | null> {
+async function readRawItem(key: string): Promise<string | null> {
   if (Platform.OS === 'web') {
-    return window.localStorage.getItem(key);
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(key);
+    }
+    return null;
   }
   if (collectionKeys.has(key)) return await collections.get(key);
   return SecureStore.getItemAsync(key);
+}
+
+async function getItem(key: string): Promise<string | null> {
+  try {
+    return await readRawItem(key);
+  } catch (error) {
+    console.warn('Could not read stored item', key, error);
+    return null;
+  }
 }
 
 async function deleteItem(key: string): Promise<void> {
@@ -66,8 +78,13 @@ export async function loadServerProfiles(): Promise<{
   profiles: ServerProfile[];
   activeId: string | null;
 }> {
+  let profilesReadFailed = false;
   const [rawProfiles, savedActiveId] = await Promise.all([
-    getItem(KEY_PROFILES),
+    readRawItem(KEY_PROFILES).catch((error) => {
+      profilesReadFailed = true;
+      console.warn('Could not read saved server profiles', error);
+      return null;
+    }),
     getItem(KEY_ACTIVE_PROFILE_ID),
   ]);
 
@@ -99,7 +116,13 @@ export async function loadServerProfiles(): Promise<{
       name: 'Default',
       ...normalizeServerConfig({ url: legacyUrl, token: legacyToken ?? '' }),
     };
-    await saveServerProfiles([migrated], migrated.id);
+    if (!profilesReadFailed) {
+      try {
+        await saveServerProfiles([migrated], migrated.id);
+      } catch (error) {
+        console.warn('Could not persist migrated server profile', error);
+      }
+    }
     return { profiles: [migrated], activeId: migrated.id };
   }
 

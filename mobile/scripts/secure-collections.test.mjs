@@ -52,3 +52,17 @@ test('interrupted writes preserve the current version and queued reads see compl
   const [, loaded] = await Promise.all([collections.set('profiles', next), collections.get('profiles')]);
   assert.equal(loaded, next);
 });
+
+test('missing chunk rejects with incomplete collection error and recovers on subsequent write', async () => {
+  const store = keychain();
+  const collections = secureCollections(store);
+  await collections.set('profiles', large);
+  const manifestValue = store.data.get('profiles');
+  assert.match(manifestValue, /^chunks:[ab]:\d+$/);
+  const slot = manifestValue.split(':')[1];
+  store.data.delete(`profiles.${slot}.1`);
+  await assert.rejects(collections.get('profiles'), /Incomplete saved collection/);
+
+  await collections.set('profiles', '[{"id":"recovered"}]');
+  assert.equal(await collections.get('profiles'), '[{"id":"recovered"}]');
+});

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -17,11 +18,28 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stonega/kitty-mobile/server/internal/service"
 )
 
 const updateRepository = "stonega/kitty-mobile"
 
-var updateHTTPClient = &http.Client{Timeout: 5 * time.Second}
+var (
+	updateHTTPClient = &http.Client{Timeout: 5 * time.Second}
+	// Release binary downloads can legitimately take longer than a quick version check.
+	// Limit connection/header stalls without imposing a short total transfer deadline.
+	updateDownloadClient = &http.Client{
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			TLSHandshakeTimeout:   15 * time.Second,
+			ResponseHeaderTimeout: 30 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		},
+	}
+	updateTargetFn        = updateTarget
+	restartUpdatedService = func() error { return service.RestartIfRunning(service.Config{}) }
+)
 
 type githubRelease struct {
 	TagName string `json:"tag_name"`
@@ -147,7 +165,7 @@ func confirmUpdate(in io.Reader, out io.Writer, candidate updateCandidate, zh bo
 }
 
 func maybeUpdate(ctx context.Context, current string, in io.Reader, out io.Writer, zh bool) (bool, error) {
-	if _, err := updateTarget(); err != nil {
+	if _, err := updateTargetFn(); err != nil {
 		return false, nil
 	}
 	candidate, available, err := checkForUpdate(ctx, current)
@@ -175,7 +193,7 @@ func maybeUpdate(ctx context.Context, current string, in io.Reader, out io.Write
 }
 
 func applyUpdate(ctx context.Context, candidate updateCandidate) error {
-	executable, err := updateTarget()
+	executable, err := updateTargetFn()
 	if err != nil {
 		return err
 	}
@@ -207,6 +225,9 @@ func applyUpdate(ctx context.Context, candidate updateCandidate) error {
 	if err := installCopy(assetPath, executable); err != nil {
 		return fmt.Errorf("replace current executable: %w", err)
 	}
+	if err := restartUpdatedService(); err != nil {
+		return fmt.Errorf("installed %q but could not restart the user service: %w", executable, err)
+	}
 	return nil
 }
 
@@ -235,7 +256,7 @@ func downloadUpdateFile(ctx context.Context, address, path string) error {
 	}
 	req.Header.Set("Accept", "application/octet-stream")
 	req.Header.Set("User-Agent", "kitty-bridge-update")
-	resp, err := updateHTTPClient.Do(req)
+	resp, err := updateDownloadClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -262,7 +283,7 @@ func downloadUpdateBytes(ctx context.Context, address string) ([]byte, error) {
 	}
 	req.Header.Set("Accept", "text/plain")
 	req.Header.Set("User-Agent", "kitty-bridge-update")
-	resp, err := updateHTTPClient.Do(req)
+	resp, err := updateDownloadClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

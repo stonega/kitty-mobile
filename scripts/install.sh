@@ -411,7 +411,10 @@ WantedBy=default.target
 EOF
     fi
 
-    sed "s|%h/.local/bin/kitty-bridge|${ESCAPED_SYSTEMD_BIN}|g" "$UNIT_TEMPLATE" > "$UNIT_PATH"
+    sed -e "s|\"%h/\\.local/bin/kitty-bridge\"|${ESCAPED_SYSTEMD_BIN}|g" \
+        -e "t" \
+        -e "s|%h/\\.local/bin/kitty-bridge|${ESCAPED_SYSTEMD_BIN}|g" \
+        "$UNIT_TEMPLATE" > "$UNIT_PATH"
     log "Installed systemd user unit: ${UNIT_PATH}"
 
     if command -v systemctl >/dev/null 2>&1; then

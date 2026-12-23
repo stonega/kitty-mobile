@@ -206,7 +206,17 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([
+    const readSettled = <T,>(
+      result: PromiseSettledResult<T>,
+      fallback: () => T,
+      label: string
+    ): T => {
+      if (result.status === 'fulfilled') return result.value;
+      console.warn(`Failed to load ${label}`, result.reason);
+      return fallback();
+    };
+
+    Promise.allSettled([
       loadServerProfiles(),
       loadHomeLayout(),
       loadSessionDisplayMode(),
@@ -222,20 +232,37 @@ export default function App() {
     ])
       .then(
         async ([
-          { profiles: savedProfiles, activeId },
-          savedLayout,
-          savedDisplay,
-          savedThemePreset,
-          savedLanguage,
-          savedTerminalTheme,
-          savedFontSize,
-          savedKeepAwake,
-          savedVoiceFirst,
-          savedNotifications,
-          savedShortcuts,
-          cachedColors,
+          profilesResult,
+          layoutResult,
+          displayResult,
+          themePresetResult,
+          languageResult,
+          terminalThemeResult,
+          fontSizeResult,
+          keepAwakeResult,
+          voiceFirstResult,
+          notificationsResult,
+          shortcutsResult,
+          cachedColorsResult,
         ]) => {
           if (cancelled) return;
+          const { profiles: savedProfiles, activeId } = readSettled(
+            profilesResult,
+            () => ({ profiles: [] as ServerProfile[], activeId: null as string | null }),
+            'server profiles'
+          );
+          const savedLayout = readSettled(layoutResult, () => 'tabs' as HomeLayoutMode, 'home layout');
+          const savedDisplay = readSettled(displayResult, () => 'list' as SessionDisplayMode, 'session display mode');
+          const savedThemePreset = readSettled(themePresetResult, () => 'rack-cyan' as AppThemePreset, 'app theme');
+          const savedLanguage = readSettled(languageResult, () => 'auto' as AppLanguage, 'app language');
+          const savedTerminalTheme = readSettled(terminalThemeResult, () => 'kitty-sync' as TerminalThemeId, 'terminal theme');
+          const savedFontSize = readSettled(fontSizeResult, () => DEFAULT_TERMINAL_FONT_SIZE, 'terminal font size');
+          const savedKeepAwake = readSettled(keepAwakeResult, () => false, 'keep awake');
+          const savedVoiceFirst = readSettled(voiceFirstResult, () => false, 'voice first');
+          const savedNotifications = readSettled(notificationsResult, () => true, 'notifications');
+          const savedShortcuts = readSettled(shortcutsResult, () => cloneDefaultShortcuts(), 'shortcuts');
+          const cachedColors = readSettled(cachedColorsResult, () => null as TerminalThemeColors | null, 'cached kitty colors');
+
           setProfiles(savedProfiles);
           setActiveProfileId(activeId);
           setHomeLayout(savedLayout);
@@ -261,6 +288,9 @@ export default function App() {
           await resolveForProfile(initialActive);
         }
       )
+      .catch((error) => {
+        console.warn('Failed to initialize app state', error);
+      })
       .finally(() => {
         if (!cancelled) setLoaded(true);
       });

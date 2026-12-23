@@ -197,4 +197,15 @@ if sh scripts/install.sh --no-verify --setup > "$work/log" 2>&1; then exit 1; fi
 expect 'lacks kitty-bridge setup'
 cmp "$work/before" "$INSTALL_DIR/kitty-bridge"
 test ! -e "$HOME/attempted-build"
+
+if [ "$(uname -s)" = Linux ]; then
+  printf '%s\n' '#!/bin/sh' 'exit 0' > "$work/tools/systemctl"
+  chmod +x "$work/tools/systemctl"
+  unit_path="$HOME/.config/systemd/user/kitty-bridge.service"
+  XDG_CONFIG_HOME="$HOME/.config" run_installer --service
+  grep -Fxq "ExecStart=\"$INSTALL_DIR/kitty-bridge\" -qr=false" "$unit_path" || { cat "$unit_path"; exit 1; }
+  XDG_CONFIG_HOME="$HOME/.config" run_installer --service --install-dir "$work/plainbin"
+  grep -Fxq "ExecStart=$work/plainbin/kitty-bridge -qr=false" "$unit_path" || { cat "$unit_path"; exit 1; }
+fi
+
 echo "Installer checks passed."
