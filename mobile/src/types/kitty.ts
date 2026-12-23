@@ -146,6 +146,9 @@ export interface TerminalGraphics {
 
 export interface ScreenFrameMessage {
   type: 'screen' | 'scrollback' | 'graphics' | 'error' | 'pong';
+  socket?: string;
+  window_id?: number;
+  can_switch?: boolean;
   image?: TerminalGraphics | null;
   ansi?: string;
   cols?: number;

@@ -1925,6 +1925,104 @@ func TestActiveWSClientsCounter(t *testing.T) {
 	waitForCount(0)
 }
 
+func TestWebSocketSwitchWindow(t *testing.T) {
+	dir := testTempDir(t)
+	fk := startTestKitty(t, dir, "kitty-switch")
+	fk.mu.Lock()
+	fk.windows = []kitty.Window{
+		{ID: 7, PID: 101, Title: "win-one", Cwd: "/tmp/one", Columns: 100, Lines: 30},
+		{ID: 8, PID: 102, Title: "win-two", Cwd: "/tmp/two", Columns: 120, Lines: 40},
+	}
+	fk.screenText = "initial-screen"
+	fk.mu.Unlock()
+
+	const tok = "switch-secret"
+	srv := NewServer(Config{
+		Token:        tok,
+		SocketGlob:   filepath.Join(dir, "kitty-*"),
+		PingInterval: 500 * time.Millisecond,
+		PongWait:     2 * time.Second,
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + fmt.Sprintf(
+		"/ws/window?socket=%s&id=7&token=%s",
+		url.QueryEscape(fk.socketPath),
+		url.QueryEscape(tok),
+	)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.Close()
+
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var first wsScreenMsg
+	if err := conn.ReadJSON(&first); err != nil {
+		t.Fatalf("read first frame: %v", err)
+	}
+	if !first.CanSwitch || first.Socket != fk.socketPath || first.WindowID != 7 || first.Title != "win-one" {
+		t.Fatalf("unexpected first frame: %+v", first)
+	}
+
+	// Switch to window 8 over the same WebSocket without reconnecting.
+	if err := conn.WriteJSON(map[string]any{
+		"type":   "switch_window",
+		"socket": fk.socketPath,
+		"id":     8,
+	}); err != nil {
+		t.Fatalf("write switch_window: %v", err)
+	}
+
+	var switched wsScreenMsg
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = conn.SetReadDeadline(deadline)
+		if err := conn.ReadJSON(&switched); err != nil {
+			t.Fatalf("read switched frame: %v", err)
+		}
+		if switched.WindowID == 8 {
+			break
+		}
+	}
+	if switched.WindowID != 8 || switched.Socket != fk.socketPath || switched.Title != "win-two" || switched.Cwd != "/tmp/two" {
+		t.Fatalf("unexpected switched frame: %+v", switched)
+	}
+
+	// Verify subsequent send_text routes to the newly switched window (id=8).
+	if err := conn.WriteJSON(map[string]any{
+		"type":   "send_text",
+		"text":   "pwd",
+		"submit": false,
+	}); err != nil {
+		t.Fatalf("write send_text: %v", err)
+	}
+	waitUntil := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitUntil) {
+		fk.mu.Lock()
+		n := len(fk.sentTexts)
+		fk.mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	fk.mu.Lock()
+	defer fk.mu.Unlock()
+	wantData := "base64:" + base64.StdEncoding.EncodeToString([]byte("pwd"))
+	var routedToWin8 bool
+	for _, req := range fk.requests {
+		if req.Cmd == "send-text" && req.Payload["match"] == "id:8" && req.Payload["data"] == wantData {
+			routedToWin8 = true
+			break
+		}
+	}
+	if !routedToWin8 {
+		t.Fatalf("expected send-text %q routed to id:8, requests=%+v", wantData, fk.requests)
+	}
+}
+
 func TestGetTheme(t *testing.T) {
 	const tok = "theme-secret"
 

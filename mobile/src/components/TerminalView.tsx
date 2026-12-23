@@ -29,6 +29,7 @@ const DEFAULT_DARK_THEME: TerminalThemeColors = {
 };
 
 interface TerminalViewProps {
+  sessionKey?: string;
   ansi: string;
   graphics?: TerminalGraphics | null;
   cols: number;
@@ -44,6 +45,7 @@ interface TerminalViewProps {
 }
 
 export function TerminalView({
+  sessionKey,
   ansi,
   graphics,
   cols,
@@ -94,17 +96,18 @@ export function TerminalView({
     if (!ready) return;
     sendPayload({
       type: 'render',
+      sessionKey,
       ansi,
       cols,
       rows,
       scrollToBottom,
     });
-  }, [ready, ansi, cols, rows, scrollToBottom]);
+  }, [ready, sessionKey, ansi, cols, rows, scrollToBottom]);
 
   // Keep large images off the frequent ANSI update path.
   useEffect(() => {
     if (ready) sendPayload({ type: 'graphics', image: graphics ?? null });
-  }, [ready, graphics]);
+  }, [ready, sessionKey, graphics]);
 
   const bgColor =
     (theme === 'kitty-sync' && customTheme?.background) ||

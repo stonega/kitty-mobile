@@ -29,6 +29,8 @@ import {
   type PromptDraft,
 } from '../lib/promptDrafts';
 import { watchPromptImages } from '../lib/captureImages';
+import type { Context as PreviewContext } from '../lib/preview/client';
+import { CommandAutocompleteBar } from './CommandAutocompleteBar';
 import { RackAlertBanner } from './RackAlertBanner';
 import { DictationScreen } from './DictationScreen';
 import { SlashCommandsPanel } from './SlashCommandsPanel';
@@ -112,6 +114,8 @@ interface PromptInputBarProps {
   ref?: React.Ref<PromptInputBarHandle>;
   sessionKey: string;
   voiceFirst: boolean;
+  cwd?: string;
+  getPreviewContext?: () => PreviewContext;
   onSend: DeliverPrompt;
   onSendRawText: (text: string) => void;
   onSendRawKey: (key: string) => void;
@@ -125,6 +129,8 @@ export function PromptInputBar({
   onSendRawKey,
   sessionKey,
   voiceFirst,
+  cwd,
+  getPreviewContext,
   disabled = false,
 }: PromptInputBarProps) {
   const palette = useAppTheme();
@@ -142,6 +148,8 @@ export function PromptInputBar({
   const [rawMode, setRawMode] = useState(false);
   const [dictating, setDictating] = useState<PromptDraft | null>(null);
   const [typing, setTyping] = useState(false);
+  const [inputFocused, setInputFocused] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
   // Restored drafts, slash commands and unconfirmed sends stay visible for review.
   const showVoiceButton = !!dictation && voiceFirst && !typing && !text;
   const [rawState, setRawState] = useState({ value: RAW_SENTINEL, rev: 0 });
@@ -375,7 +383,9 @@ export function PromptInputBar({
     setSlashOpen(false);
     setAttachOpen(false);
     setPickError(null);
-    void promptDrafts.send(sessionKey, draft, onSend, command);
+    void promptDrafts.send(sessionKey, draft, onSend, command).finally(() => {
+      if (mounted.current) setHistoryVersion((v) => v + 1);
+    });
   };
 
   const handleToggleSlash = () => {
@@ -387,10 +397,6 @@ export function PromptInputBar({
 
   const handleSelectSlashCommand = (cmd: string) => {
     if (disabled) return;
-    if (text.trim() === cmd) {
-      handleSend(cmd);
-      return;
-    }
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setText(cmd);
     setSlashOpen(false);
@@ -609,6 +615,25 @@ export function PromptInputBar({
         </View>
       )}
       {!rawMode && (
+        <CommandAutocompleteBar
+          visible={
+            inputFocused &&
+            !disabled &&
+            !slashOpen &&
+            !attachOpen &&
+            !sending &&
+            !dictating &&
+            !showVoiceButton &&
+            text.length > 0
+          }
+          text={text}
+          cwd={cwd}
+          getPreviewContext={getPreviewContext}
+          historyVersion={historyVersion}
+          onApply={setText}
+        />
+      )}
+      {!rawMode && (
         <SlashCommandsPanel
           visible={slashOpen}
           currentText={text}
@@ -767,10 +792,14 @@ export function PromptInputBar({
               onChangeText={setText}
               autoFocus={typing}
               onFocus={() => {
+                setInputFocused(true);
                 if (voiceFirst) setTyping(true);
                 void checkClipboardImage();
               }}
-              onBlur={() => setTyping(false)}
+              onBlur={() => {
+                setInputFocused(false);
+                setTyping(false);
+              }}
               accessibilityLabel={t('terminal.promptPlaceholder')}
               placeholder={disabled
                 ? t('terminal.offlineDraft')

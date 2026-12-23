@@ -57,6 +57,12 @@ export function canAttachCapture(draft: PromptDraft): boolean {
   return !draft.sending && !draft.failed && !draft.file && (!draft.image || draft.image.source === 'capture');
 }
 
+function matchesSlashDraft(draftText: string, slashCommand: string): boolean {
+  const trimmed = draftText.trim().toLowerCase();
+  if (!trimmed.startsWith('/') || trimmed.includes(' ')) return false;
+  return slashCommand.toLowerCase().startsWith(trimmed);
+}
+
 function readFailureReason(err: unknown): PromptFailureReason | undefined {
   if (!err || typeof err !== 'object' || !('reason' in err)) return undefined;
   const reason = (err as { reason?: unknown }).reason;
@@ -244,7 +250,7 @@ export class PromptDrafts {
       sending: null,
       failedReason: undefined,
       // Preserve edits made during the request and drafts unrelated to a quick command.
-      text: current.text === draft.text && (!slashCommand || draft.text.trim() === slashCommand)
+      text: current.text === draft.text && (!slashCommand || matchesSlashDraft(draft.text, slashCommand))
         ? '' : current.text,
       image: !isPendingFile(attachment) && current.image === attachment ? null : current.image,
       file: isPendingFile(attachment) && current.file === attachment ? null : current.file,

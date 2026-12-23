@@ -112,6 +112,12 @@ test('quick commands do not consume unrelated drafts or attach their images', as
   await drafts.send(a, drafts.get(a), deliver, '/help');
   assert.equal(drafts.get(a).text, '');
   assert.equal(drafts.get(a).image, image);
+  drafts.update(a, { text: '/co' });
+  await drafts.send(a, drafts.get(a), deliver, '/compact');
+  assert.equal(drafts.get(a).text, '');
+  drafts.update(a, { text: '/diff src/' });
+  await drafts.send(a, drafts.get(a), deliver, '/compact');
+  assert.equal(drafts.get(a).text, '/diff src/');
 });
 
 test('removal releases attachments and ignores late results, even for a reused key', async () => {

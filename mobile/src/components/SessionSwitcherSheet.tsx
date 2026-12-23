@@ -23,6 +23,8 @@ interface SessionSwitcherSheetProps {
   config: ServerConfig;
   currentSocket: string;
   currentWindowId: number;
+  initialWindows?: SelectedWindow[];
+  onWindowsLoaded?: (windows: SelectedWindow[]) => void;
   onClose: () => void;
   onSelectWindow: (next: SelectedWindow) => void;
 }
@@ -33,6 +35,8 @@ export function SessionSwitcherSheet({
   config,
   currentSocket,
   currentWindowId,
+  initialWindows,
+  onWindowsLoaded,
   onClose,
   onSelectWindow,
 }: SessionSwitcherSheetProps) {
@@ -40,15 +44,18 @@ export function SessionSwitcherSheet({
   const styles = React.useMemo(() => createStyles(palette), [palette]);
   const { t } = useI18n();
   const drafts = useSyncExternalStore(promptDrafts.subscribe, () => visible ? promptDrafts.snapshot() : null);
-  const [windows, setWindows] = useState<SelectedWindow[]>([]);
+  const [windows, setWindows] = useState<SelectedWindow[]>(initialWindows ?? []);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const loadWindows = useCallback(async () => {
+    if (initialWindows && initialWindows.length > 0) {
+      setWindows((prev) => (prev.length === 0 ? initialWindows : prev));
+    }
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchSessions(config);
+      const data = await fetchSessions(config, { preview: false });
       const flattened: SelectedWindow[] = [];
       for (const instance of data.instances || []) {
         for (const osWin of instance.os_windows || []) {
@@ -65,12 +72,13 @@ export function SessionSwitcherSheet({
         }
       }
       setWindows(flattened);
+      onWindowsLoaded?.(flattened);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load sessions');
     } finally {
       setLoading(false);
     }
-  }, [config]);
+  }, [config, initialWindows, onWindowsLoaded]);
 
   const handlePick = (item: SelectedWindow) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});

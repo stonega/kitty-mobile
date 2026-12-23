@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  analyzeCommandInput,
+  buildLocalSuggestions,
+  buildPathSuggestions,
+  escapeShellPath,
+  mergeSuggestions,
+} from '../src/lib/commandAutocomplete.ts';
+import { BUILTIN_SLASH_COMMANDS } from '../src/lib/slashCommands.ts';
+
+const SAMPLE_ENTRIES = [
+  { name: '.github', path: '/repo/.github', is_dir: true, size: 0, modified: 1 },
+  { name: 'docs', path: '/repo/docs', is_dir: true, size: 0, modified: 1 },
+  { name: 'mobile', path: '/repo/mobile', is_dir: true, size: 0, modified: 1 },
+  { name: 'My Folder', path: '/repo/My Folder', is_dir: true, size: 0, modified: 1 },
+  { name: 'server', path: '/repo/server', is_dir: true, size: 0, modified: 1 },
+  { name: 'Makefile', path: '/repo/Makefile', is_dir: false, kind: 'code', size: 1200, modified: 1 },
+  { name: 'README.md', path: '/repo/README.md', is_dir: false, kind: 'markdown', size: 2400, modified: 1 },
+];
+
+test('cd completes directories only, hides dotfiles until dot prefix, and escapes spaces', () => {
+  const analysis = analyzeCommandInput('cd ');
+  assert.equal(analysis.mode, 'path');
+  assert.equal(analysis.pathQuery?.dirsOnly, true);
+  assert.equal(analysis.pathQuery?.dirPath, '');
+  assert.equal(analysis.pathQuery?.prefix, '');
+
+  const suggestions = buildPathSuggestions('cd ', analysis.pathQuery, SAMPLE_ENTRIES);
+  assert.deepEqual(
+    suggestions.map((s) => s.label),
+    ['docs/', 'mobile/', 'My Folder/', 'server/'],
+  );
+  assert.equal(suggestions[1].nextText, 'cd mobile/');
+  assert.equal(suggestions[2].nextText, 'cd My\\ Folder/');
+
+  const dotAnalysis = analyzeCommandInput('cd .');
+  const dotSuggestions = buildPathSuggestions('cd .', dotAnalysis.pathQuery, SAMPLE_ENTRIES);
+  assert.deepEqual(
+    dotSuggestions.map((s) => s.label),
+    ['../', './', '.github/'],
+  );
+  assert.equal(dotSuggestions[2].nextText, 'cd .github/');
+});
+
+test('nested paths, parent paths, home paths, and escaped directory names resolve cleanly', () => {
+  const nested = analyzeCommandInput('cd mobile/sr');
+  assert.equal(nested.mode, 'path');
+  assert.equal(nested.pathQuery?.dirPath, 'mobile');
+  assert.equal(nested.pathQuery?.prefix, 'sr');
+  assert.equal(nested.pathQuery?.dirDisplayPrefix, 'mobile/');
+  const nestedItems = buildPathSuggestions('cd mobile/sr', nested.pathQuery, [
+    { name: 'src', path: '/repo/mobile/src', is_dir: true, size: 0, modified: 1 },
+    { name: 'scripts', path: '/repo/mobile/scripts', is_dir: true, size: 0, modified: 1 },
+  ]);
+  assert.deepEqual(nestedItems.map((i) => i.nextText), ['cd mobile/src/']);
+
+  const parent = analyzeCommandInput('cd ../ki');
+  assert.equal(parent.pathQuery?.dirPath, '..');
+  assert.equal(parent.pathQuery?.prefix, 'ki');
+  assert.equal(parent.pathQuery?.dirDisplayPrefix, '../');
+
+  const home = analyzeCommandInput('cd ~/De');
+  assert.equal(home.pathQuery?.dirPath, '~');
+  assert.equal(home.pathQuery?.prefix, 'De');
+  assert.equal(home.pathQuery?.dirDisplayPrefix, '~/');
+
+  const tilde = analyzeCommandInput('cd ~');
+  const tildeItems = buildPathSuggestions('cd ~', tilde.pathQuery, []);
+  assert.deepEqual(tildeItems.map((i) => i.nextText), ['cd ~/']);
+
+  const escaped = analyzeCommandInput('cd My\\ Folder/su');
+  assert.equal(escaped.pathQuery?.dirPath, 'My Folder');
+  assert.equal(escaped.pathQuery?.prefix, 'su');
+  assert.equal(escaped.pathQuery?.dirDisplayPrefix, 'My\\ Folder/');
+  const escapedItems = buildPathSuggestions('cd My\\ Folder/su', escaped.pathQuery, [
+    { name: 'sub dir', path: '/repo/My Folder/sub dir', is_dir: true, size: 0, modified: 1 },
+  ]);
+  assert.equal(escapedItems[0].nextText, 'cd My\\ Folder/sub\\ dir/');
+});
+
+test('file commands include files and dirs, skip flags, and handle compound shell chains', () => {
+  const lsAnalysis = analyzeCommandInput('ls -la m');
+  assert.equal(lsAnalysis.mode, 'path');
+  assert.equal(lsAnalysis.pathQuery?.dirsOnly, false);
+  const lsItems = buildPathSuggestions('ls -la m', lsAnalysis.pathQuery, SAMPLE_ENTRIES);
+  assert.deepEqual(lsItems.map((i) => i.label), ['mobile/', 'My Folder/', 'Makefile', 'README.md']);
+  assert.equal(lsItems[0].nextText, 'ls -la mobile/');
+  assert.equal(lsItems[2].nextText, 'ls -la Makefile');
+
+  const flagOnly = analyzeCommandInput('ls -l');
+  assert.equal(flagOnly.mode, 'none');
+
+  const chained = analyzeCommandInput('git status && cd mo');
+  assert.equal(chained.mode, 'path');
+  assert.equal(chained.pathQuery?.dirsOnly, true);
+  const chainedItems = buildPathSuggestions('git status && cd mo', chained.pathQuery, SAMPLE_ENTRIES);
+  assert.deepEqual(chainedItems.map((i) => i.nextText), ['git status && cd mobile/']);
+});
+
+test('command, subcommand, git path, slash, and history completions stay relevant and non-intrusive', () => {
+  const cmdAnalysis = analyzeCommandInput('cd');
+  assert.equal(cmdAnalysis.mode, 'command');
+  const cmdItems = buildLocalSuggestions('cd', cmdAnalysis, {
+    history: ['cd mobile && npm test', 'git status'],
+    slashCommands: BUILTIN_SLASH_COMMANDS,
+  });
+  assert.equal(cmdItems[0].kind, 'history');
+  assert.equal(cmdItems[0].nextText, 'cd mobile && npm test');
+  assert.equal(cmdItems[1].kind, 'command');
+  assert.equal(cmdItems[1].nextText, 'cd ');
+
+  const gitSub = analyzeCommandInput('git ch');
+  assert.equal(gitSub.mode, 'subcommand');
+  const gitSubItems = buildLocalSuggestions('git ch', gitSub, {
+    history: [],
+    slashCommands: BUILTIN_SLASH_COMMANDS,
+  });
+  assert.deepEqual(gitSubItems.map((i) => i.nextText), ['git checkout ', 'git cherry-pick ']);
+
+  const gitAdd = analyzeCommandInput('git add R');
+  assert.equal(gitAdd.mode, 'path');
+  assert.equal(gitAdd.pathQuery?.dirsOnly, false);
+
+  const slash = analyzeCommandInput('/co');
+  assert.equal(slash.mode, 'slash');
+  const slashItems = buildLocalSuggestions('/co', slash, {
+    history: [],
+    slashCommands: BUILTIN_SLASH_COMMANDS,
+  });
+  assert.ok(slashItems.some((i) => i.nextText === '/compact'));
+
+  // Ordinary prompts or multiline text should produce no noisy completions.
+  for (const prose of ['帮我重构一下这个模块', 'fix the login bug', 'cd mobile\nls']) {
+    const a = analyzeCommandInput(prose);
+    assert.equal(a.pathQuery, null);
+    assert.deepEqual(
+      buildLocalSuggestions(prose, a, { history: ['git status'], slashCommands: BUILTIN_SLASH_COMMANDS }),
+      [],
+    );
+  }
+
+  // mergeSuggestions prioritizes path entries over history and deduplicates.
+  const merged = mergeSuggestions(
+    [{ id: 'path:m', kind: 'dir', label: 'mobile/', nextText: 'cd mobile/' }],
+    [
+      { id: 'history:dup', kind: 'history', label: 'cd mobile/', nextText: 'cd mobile/' },
+      { id: 'history:full', kind: 'history', label: 'cd mobile && npm test', nextText: 'cd mobile && npm test' },
+    ],
+  );
+  assert.deepEqual(merged.map((i) => i.nextText), ['cd mobile/', 'cd mobile && npm test']);
+  assert.equal(escapeShellPath('a b', null), 'a\\ b');
+  assert.equal(escapeShellPath('a"b', '"'), 'a\\"b');
+});

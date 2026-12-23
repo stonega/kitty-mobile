@@ -7,6 +7,7 @@ import type {
 } from '../types/kitty';
 import { getServerUrls, isLanUrl, isTailnet } from './serverProfiles.ts';
 import { DeviceUnreachableError, resolveDevice, type VerifiedRoutes } from './deviceRoutes.ts';
+import { rememberVerifiedEndpoint } from './endpointCache.ts';
 export { isLanUrl } from './serverProfiles.ts';
 
 function normalizeBaseUrl(url: string): string {
@@ -67,20 +68,34 @@ export async function resolveForPairing(cfg: ServerConfig, isNew: boolean) {
 }
 
 export async function resolveBestEndpoint(cfg: ServerConfig): Promise<ResolvedEndpoint> {
-  if (cfg.deviceId) return resolveDevice(cfg);
+  if (cfg.deviceId) {
+    const resolved = await resolveDevice(cfg);
+    rememberVerifiedEndpoint(cfg, resolved);
+    return resolved;
+  }
   const { localUrls, remoteUrl } = getServerUrls(cfg);
   const preferred = cfg.preferredUrl?.trim().replace(/\/+$/, '') || '';
   const allUrls = [...localUrls, ...(remoteUrl ? [remoteUrl] : [])];
   if (preferred && allUrls.includes(preferred)) {
     const route: RouteType = isLanUrl(preferred) ? 'lan' : 'remote';
     const probed = await probeEndpoints([preferred], route === 'lan' ? LAN_PROBE_TIMEOUT_MS : REMOTE_PROBE_TIMEOUT_MS);
-    return probed ? { ...probed, route } : { url: preferred, route };
+    const resolved: ResolvedEndpoint = probed ? { ...probed, route } : { url: preferred, route };
+    if (probed) rememberVerifiedEndpoint(cfg, resolved);
+    return resolved;
   }
   const lan = await probeEndpoints(localUrls, LAN_PROBE_TIMEOUT_MS);
-  if (lan) return { ...lan, route: 'lan' };
+  if (lan) {
+    const resolved: ResolvedEndpoint = { ...lan, route: 'lan' };
+    rememberVerifiedEndpoint(cfg, resolved);
+    return resolved;
+  }
   if (remoteUrl) {
     const remote = await probeEndpoints([remoteUrl], REMOTE_PROBE_TIMEOUT_MS);
-    if (remote) return { ...remote, route: 'remote' };
+    if (remote) {
+      const resolved: ResolvedEndpoint = { ...remote, route: 'remote' };
+      rememberVerifiedEndpoint(cfg, resolved);
+      return resolved;
+    }
   }
   // Still allow a direct connection attempt when the health check timed out.
   if (remoteUrl) return { url: remoteUrl, route: 'remote' };

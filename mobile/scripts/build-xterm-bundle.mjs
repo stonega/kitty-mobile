@@ -270,6 +270,7 @@ html, body {
 
   const links = term.element && term.parser ? terminalLinks.install(term) : null;
 
+  let lastSessionKey = '';
   let lastAnsi = '';
   let lastCols = 0;
   let lastRows = 0;
@@ -294,14 +295,24 @@ html, body {
         // one cell. Keep subsequent text in its original column.
         const ansi = (msg.ansi || '').replace(/\\u{10eeee}\\p{M}*/gu, ' ');
         const scrollToBottom = !!msg.scrollToBottom;
+        const sessionKey = typeof msg.sessionKey === 'string' ? msg.sessionKey : '';
+        const sessionChanged = !!sessionKey && sessionKey !== lastSessionKey;
 
         if (
+          !sessionChanged &&
           ansi === lastAnsi &&
           cols === lastCols &&
           rows === lastRows &&
           scrollToBottom === lastScroll
         ) {
           return;
+        }
+        if (sessionChanged) {
+          lastSessionKey = sessionKey;
+          setGraphics(null);
+          if (!scrollToBottom) {
+            window.scrollTo(0, 0);
+          }
         }
         lastAnsi = ansi;
         lastCols = cols;

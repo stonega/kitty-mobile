@@ -34,6 +34,12 @@ import {
   sendWindowText,
 } from '../lib/api';
 import { sendWindowFile } from '../lib/fileUpload';
+import {
+  getCachedEndpoint,
+  invalidateCachedEndpoint,
+  rememberVerifiedEndpoint,
+} from '../lib/endpointCache';
+import { terminalFrameCache } from '../lib/terminalFrameCache';
 import { findLaunchedWindow } from '../lib/sessionLaunch';
 import { switchWhenLanOpens } from '../lib/terminalLan';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
@@ -167,6 +173,12 @@ export function TerminalScreen({
   const isLandscape = width > height;
 
   const wsRef = useRef<WebSocket | null>(null);
+  const wsCanSwitchRef = useRef(false);
+  const wsTargetRef = useRef({
+    socket: activeSelected.socket,
+    id: activeSelected.window.id,
+    sessionKey,
+  });
   const cancelLanSwitch = useRef<(() => void) | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectedRef = useRef(false);
@@ -177,19 +189,20 @@ export function TerminalScreen({
   const onKittyColorsUpdateRef = useLatest(onKittyColorsUpdate);
   const activeUrlRef = useLatest(config.url);
   const sessionKeyRef = useLatest(sessionKey);
+  const initialFrame = terminalFrameCache.get(sessionKey);
   const [connectedKey, setConnectedKey] = useState<string | null>(null);
   const connected = connectedKey === sessionKey;
   const [reconnecting, setReconnecting] = useState(false);
-  const [liveAnsi, setLiveAnsi] = useState('');
-  const [graphics, setGraphics] = useState<TerminalGraphics | null>(null);
-  const [cols, setCols] = useState(activeSelected.window.columns || 120);
-  const [rows, setRows] = useState(activeSelected.window.lines || 40);
-  const [title, setTitle] = useState(activeSelected.window.title || activeSelected.tabTitle);
-  const [cwd, setCwd] = useState(activeSelected.window.cwd || '');
+  const [liveAnsi, setLiveAnsi] = useState(initialFrame?.ansi ?? '');
+  const [graphics, setGraphics] = useState<TerminalGraphics | null>(initialFrame?.graphics ?? null);
+  const [cols, setCols] = useState(initialFrame?.cols ?? (activeSelected.window.columns || 120));
+  const [rows, setRows] = useState(initialFrame?.rows ?? (activeSelected.window.lines || 40));
+  const [title, setTitle] = useState(initialFrame?.title || activeSelected.window.title || activeSelected.tabTitle);
+  const [cwd, setCwd] = useState(initialFrame?.cwd || activeSelected.window.cwd || '');
   const cwdRef = useLatest(cwd);
   const mountedRef = useRef(true);
-  const [status, setStatus] = useState<'running' | 'idle'>('idle');
-  const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
+  const [status, setStatus] = useState<'running' | 'idle'>(initialFrame?.status ?? 'idle');
+  const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(initialFrame?.colors ?? null);
   const [zoomToastSize, setZoomToastSize] = useState<number | null>(null);
   const zoomToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notificationsEnabledRef = useLatest(notificationsEnabled);
@@ -306,23 +319,25 @@ export function TerminalScreen({
 
   useEffect(() => {
     const { window, tabTitle } = activeSelectedRef.current;
+    const cached = terminalFrameCache.get(sessionKey);
     setPreview(null);
     setFileBrowser(null);
     setLinkSheet(null);
-    setLiveAnsi('');
-    setGraphics(null);
+    setLiveAnsi(cached?.ansi ?? '');
+    setGraphics(cached?.graphics ?? null);
     if (uploadToastTimerRef.current) {
       clearTimeout(uploadToastTimerRef.current);
       uploadToastTimerRef.current = null;
     }
     setUploadToast(null);
-    setKittyColors(null);
-    setCols(window.columns || 120);
-    setRows(window.lines || 40);
-    setTitle(window.title || tabTitle);
-    setCwd(window.cwd || '');
-    setStatus('idle');
-    prevStatusRef.current = 'idle';
+    if (cached?.colors) setKittyColors(cached.colors);
+    setCols(cached?.cols ?? (window.columns || 120));
+    setRows(cached?.rows ?? (window.lines || 40));
+    setTitle(cached?.title || window.title || tabTitle);
+    setCwd(cached?.cwd || window.cwd || '');
+    const nextStatus = cached?.status ?? 'idle';
+    setStatus(nextStatus);
+    prevStatusRef.current = nextStatus;
     setScrollback(null);
     setAgentFinishedBanner(false);
     setDismissedApprovalKey(null);
@@ -402,47 +417,66 @@ export function TerminalScreen({
       }
       if (!preferredLan) {
         connectedRef.current = false;
+        wsCanSwitchRef.current = false;
         setConnectedKey(null);
-        setGraphics(null);
         const prev = wsRef.current;
         wsRef.current = null;
         prev?.close();
       }
 
+      if (reResolve && !preferredLan) {
+        invalidateCachedEndpoint(cfg);
+      }
+
       let targetUrl = preferredLan?.url ?? cfg.url;
       if (!preferredLan && (reResolve || cfg.deviceId || (cfg.remoteUrl && cfg.localUrls?.length))) {
-        const resolved = await resolveBestEndpoint(cfg).catch(() => null);
-        if (seq !== connectSeqRef.current) return;
-        if (!resolved) {
-          setErrorMsg(translate('terminal.wsError'));
-          reconnectTimer.current = setTimeout(() => { void connectWindow(true); }, 1800);
-          return;
+        const cached = !reResolve ? getCachedEndpoint(cfg) : null;
+        if (cached) {
+          targetUrl = cached.url;
+          activeUrlRef.current = cached.url;
+        } else {
+          const resolved = await resolveBestEndpoint(cfg).catch(() => null);
+          if (seq !== connectSeqRef.current) return;
+          if (!resolved) {
+            setErrorMsg(translate('terminal.wsError'));
+            reconnectTimer.current = setTimeout(() => { void connectWindow(true); }, 1800);
+            return;
+          }
+          targetUrl = resolved.url;
+          activeUrlRef.current = resolved.url;
+          onRouteResolvedRef.current?.(resolved.url, resolved.route, resolved.latencyMs);
         }
-        targetUrl = resolved.url;
-        activeUrlRef.current = resolved.url;
-        onRouteResolvedRef.current?.(resolved.url, resolved.route, resolved.latencyMs);
       } else if (!preferredLan) {
         activeUrlRef.current = targetUrl;
       }
 
       if (seq !== connectSeqRef.current) return;
 
+      const currentSelected = activeSelectedRef.current;
+      const currentSessionKey = sessionKeyRef.current;
+      wsTargetRef.current = {
+        socket: currentSelected.socket,
+        id: currentSelected.window.id,
+        sessionKey: currentSessionKey,
+      };
+
       const wsUrl = buildWindowWsUrl(
         { ...cfg, url: targetUrl },
-        activeSelected.socket,
-        activeSelected.window.id
+        currentSelected.socket,
+        currentSelected.window.id
       );
       const ws = new WebSocket(wsUrl);
       const onOpen = () => {
         if (wsRef.current !== ws) return;
         connectedRef.current = true;
-        setConnectedKey(sessionKey);
+        setConnectedKey(wsTargetRef.current.sessionKey);
         setReconnecting(false);
         setErrorMsg(null);
       };
       if (preferredLan) {
         cancelLanSwitch.current = switchWhenLanOpens(wsRef, ws, () => {
           activeUrlRef.current = targetUrl;
+          rememberVerifiedEndpoint(cfg, preferredLan);
           onRouteResolvedRef.current?.(targetUrl, 'lan', preferredLan.latencyMs);
           onOpen();
         });
@@ -455,7 +489,15 @@ export function TerminalScreen({
         if (wsRef.current !== ws) return;
         try {
           const msg: ScreenFrameMessage = JSON.parse(event.data);
+          const target = wsTargetRef.current;
+          const isStaleWindowFrame =
+            typeof msg.socket === 'string' &&
+            typeof msg.window_id === 'number' &&
+            (msg.socket !== target.socket || msg.window_id !== target.id);
+          if (isStaleWindowFrame) return;
+
           if (msg.type === 'screen') {
+            if (msg.can_switch) wsCanSwitchRef.current = true;
             if (typeof msg.ansi === 'string') setLiveAnsi(msg.ansi);
             if (msg.cols) setCols(msg.cols);
             if (msg.rows) setRows(msg.rows);
@@ -481,8 +523,19 @@ export function TerminalScreen({
               prevStatusRef.current = msg.status;
               setStatus(msg.status);
             }
+            terminalFrameCache.set(target.sessionKey, {
+              ...(typeof msg.ansi === 'string' ? { ansi: msg.ansi } : {}),
+              ...(msg.cols ? { cols: msg.cols } : {}),
+              ...(msg.rows ? { rows: msg.rows } : {}),
+              ...(msg.title ? { title: msg.title } : {}),
+              ...(msg.cwd ? { cwd: msg.cwd } : {}),
+              ...(msg.status ? { status: msg.status } : {}),
+              ...(msg.colors ? { colors: msg.colors } : {}),
+            });
           } else if (msg.type === 'graphics') {
-            setGraphics(msg.image ?? null);
+            const nextImg = msg.image ?? null;
+            setGraphics(nextImg);
+            terminalFrameCache.set(target.sessionKey, { graphics: nextImg });
           } else if (msg.type === 'scrollback') {
             const history = msg.ansi;
             if (typeof history === 'string') setScrollback(current => current === null ? null : history);
@@ -502,18 +555,20 @@ export function TerminalScreen({
       ws.onclose = () => {
         if (wsRef.current !== ws) return;
         connectedRef.current = false;
+        wsCanSwitchRef.current = false;
         prevStatusRef.current = 'idle';
         wsRef.current = null;
         setConnectedKey(null);
         setGraphics(null);
         setReconnecting(false);
+        invalidateCachedEndpoint(configRef.current);
         reconnectTimer.current = setTimeout(() => {
           void connectWindow(true);
         }, 1800);
       };
     },
-    [sessionKey, profileId, activeSelected.socket, activeSelected.window.id, configRef, activeUrlRef,
-      onRouteResolvedRef, onKittyColorsUpdateRef, notificationsEnabledRef, titleRef, activeSelectedRef]
+    [profileId, configRef, activeUrlRef, onRouteResolvedRef, onKittyColorsUpdateRef,
+      notificationsEnabledRef, titleRef, activeSelectedRef, sessionKeyRef]
   );
 
   const handleManualReconnect = useCallback(() => {
@@ -535,12 +590,46 @@ export function TerminalScreen({
       cancelLanSwitch.current = null;
       connectSeqRef.current += 1;
       connectedRef.current = false;
+      wsCanSwitchRef.current = false;
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       const ws = wsRef.current;
       wsRef.current = null;
       ws?.close();
     };
   }, [connect, config.deviceId, manualUrls, manualLocal, manualRemote, config.token, terminalLan]);
+
+  // Switch active window in-place over the existing WebSocket when the bridge supports it.
+  useEffect(() => {
+    if (
+      wsTargetRef.current.sessionKey === sessionKey &&
+      wsTargetRef.current.socket === activeSelected.socket &&
+      wsTargetRef.current.id === activeSelected.window.id
+    ) {
+      return;
+    }
+    wsTargetRef.current = {
+      socket: activeSelected.socket,
+      id: activeSelected.window.id,
+      sessionKey,
+    };
+    const ws = wsRef.current;
+    if (
+      ws &&
+      ws.readyState === WebSocket.OPEN &&
+      wsCanSwitchRef.current &&
+      !cancelLanSwitch.current
+    ) {
+      ws.send(JSON.stringify({
+        type: 'switch_window',
+        socket: activeSelected.socket,
+        id: activeSelected.window.id,
+      }));
+      setConnectedKey(sessionKey);
+      setErrorMsg(null);
+      return;
+    }
+    void connect(false);
+  }, [sessionKey, activeSelected.socket, activeSelected.window.id, connect]);
 
   const sendWS = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
@@ -679,6 +768,11 @@ export function TerminalScreen({
   }), [activeUrlRef, config.url, config.token, activeSelected.socket, activeSelected.window.id,
     activeSelected.window.pid, cwd]);
 
+  const switcherConfig = useMemo(
+    () => ({ ...config, url: activeUrlRef.current || config.url }),
+    [config, connected, activeUrlRef]
+  );
+
   const openTerminalFile = useCallback((target: PreviewTarget) => {
     if (sessionKeyRef.current !== sessionKey) return;
     setPreview({ session: sessionKey, target, ctx: buildPreviewCtx() });
@@ -810,43 +904,50 @@ export function TerminalScreen({
   );
 
   const siblingWindowsRef = useRef<SelectedWindow[]>([]);
+  const lastSiblingFetchRef = useRef(0);
   const activeKeyRef = useLatest({ socket: activeSelected.socket, id: activeSelected.window.id });
   const handleSelectWindowRef = useLatest(handleSelectWindow);
 
-  useEffect(() => {
-    let cancelled = false;
-    const loadSiblings = async () => {
-      try {
-        const res = await fetchSessions({
+  const refreshSiblingWindows = useCallback(async (force = false) => {
+    const now = Date.now();
+    if (!force && siblingWindowsRef.current.length > 0 && now - lastSiblingFetchRef.current < 15_000) {
+      return;
+    }
+    try {
+      const res = await fetchSessions(
+        {
           ...configRef.current,
-          url: activeUrlRef.current,
-        });
-        if (cancelled) return;
-        const flat: SelectedWindow[] = [];
-        for (const inst of res.instances || []) {
-          for (const osw of inst.os_windows) {
-            for (const tab of osw.tabs) {
-              for (const win of tab.windows) {
-                flat.push({
-                  socket: inst.socket,
-                  instanceName: inst.name,
-                  tabTitle: tab.title,
-                  window: win,
-                });
-              }
+          url: activeUrlRef.current || configRef.current.url,
+        },
+        { preview: false }
+      );
+      if (!mountedRef.current) return;
+      const flat: SelectedWindow[] = [];
+      for (const inst of res.instances || []) {
+        for (const osw of inst.os_windows) {
+          for (const tab of osw.tabs) {
+            for (const win of tab.windows) {
+              flat.push({
+                socket: inst.socket,
+                instanceName: inst.name,
+                tabTitle: tab.title,
+                window: win,
+              });
             }
           }
         }
-        siblingWindowsRef.current = flat;
-      } catch {
-        // ignore background sibling prefetch errors
       }
-    };
-    void loadSiblings();
-    return () => {
-      cancelled = true;
-    };
-  }, [config.url, config.token, activeSelected.socket, activeSelected.window.id, activeUrlRef, configRef]);
+      siblingWindowsRef.current = flat;
+      lastSiblingFetchRef.current = Date.now();
+    } catch {
+      // ignore background sibling prefetch errors
+    }
+  }, [activeUrlRef, configRef]);
+
+  useEffect(() => {
+    if (!connected) return;
+    void refreshSiblingWindows();
+  }, [connected, profileId, config.token, refreshSiblingWindows]);
 
   const [swipeTranslateX] = useState(() => new Animated.Value(0));
   const [swipePreview, setSwipePreview] = useState<{
@@ -1004,6 +1105,7 @@ export function TerminalScreen({
       const target = { ...configRef.current, url: activeUrlRef.current || configRef.current.url };
       await closeWindow(target, socket, window.id);
       promptDrafts.discard(targetKey);
+      terminalFrameCache.delete(targetKey);
       if (Platform.OS !== 'web') {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
@@ -1370,7 +1472,7 @@ export function TerminalScreen({
         ) : (
           <View style={{ flex: 1 }}>
             <TerminalView
-              key={sessionKey}
+              sessionKey={sessionKey}
               ansi={ansi}
               graphics={connected && !scrollbackMode ? graphics : null}
               cols={cols}
@@ -1662,6 +1764,8 @@ export function TerminalScreen({
           ref={promptRef}
           sessionKey={sessionKey}
           voiceFirst={voiceFirst}
+          cwd={cwd}
+          getPreviewContext={connected ? buildPreviewCtx : undefined}
           onSend={handleSendPrompt}
           onSendRawText={handleSendRawText}
           onSendRawKey={handleSendKey}
@@ -1700,9 +1804,14 @@ export function TerminalScreen({
       <SessionSwitcherSheet
         profileId={profileId}
         visible={switcherOpen}
-        config={config}
+        config={switcherConfig}
         currentSocket={activeSelected.socket}
         currentWindowId={activeSelected.window.id}
+        initialWindows={siblingWindowsRef.current}
+        onWindowsLoaded={(list) => {
+          siblingWindowsRef.current = list;
+          lastSiblingFetchRef.current = Date.now();
+        }}
         onClose={() => setSwitcherOpen(false)}
         onSelectWindow={handleSelectWindow}
       />

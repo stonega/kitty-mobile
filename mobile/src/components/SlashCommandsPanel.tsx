@@ -228,11 +228,8 @@ export function SlashCommandsPanel({
                   const isSelected = currentText.trim() === item.command;
                   const desc = describe(item);
                   return (
-                    <TouchableOpacity
+                    <View
                       key={item.command}
-                      activeOpacity={0.75}
-                      onPress={() => onSelect(item.command)}
-                      onLongPress={() => onSend(item.command)}
                       style={[
                         styles.gridCard,
                         {
@@ -244,11 +241,14 @@ export function SlashCommandsPanel({
                           borderColor: palette.accent,
                         },
                       ]}
-                      accessibilityLabel={
-                        isSelected ? `Send ${item.command} now` : `Insert ${item.command}`
-                      }
                     >
-                      <View style={styles.gridCardTop}>
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() => onSend(item.command)}
+                        onLongPress={() => onSelect(item.command)}
+                        style={styles.gridCardMain}
+                        accessibilityLabel={`Send ${item.command}`}
+                      >
                         <Text
                           style={[
                             styles.cmdName,
@@ -258,28 +258,33 @@ export function SlashCommandsPanel({
                         >
                           {item.command}
                         </Text>
-                        <TouchableOpacity
-                          activeOpacity={0.75}
-                          hitSlop={6}
-                          onPress={() => onSend(item.command)}
-                          accessibilityLabel={`Send ${item.command}`}
-                        >
-                          <Ionicons
-                            name="arrow-up-circle"
-                            size={16}
-                            color={isSelected ? palette.accent : palette.textMuted}
-                          />
-                        </TouchableOpacity>
-                      </View>
-                      {desc ? (
-                        <Text
-                          style={[styles.cmdDesc, { color: palette.textMuted }]}
-                          numberOfLines={1}
-                        >
-                          {desc}
+                        {desc ? (
+                          <Text
+                            style={[styles.cmdDesc, { color: palette.textMuted }]}
+                            numberOfLines={1}
+                          >
+                            {desc}
+                          </Text>
+                        ) : null}
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        hitSlop={4}
+                        onPress={() => onSelect(item.command)}
+                        style={[
+                          styles.gridInsertBtn,
+                          {
+                            backgroundColor: palette.bg,
+                            borderColor: palette.border,
+                          },
+                        ]}
+                        accessibilityLabel={`Insert ${item.command}`}
+                      >
+                        <Text style={[styles.gridInsertText, { color: palette.textMuted }]}>
+                          Aa
                         </Text>
-                      ) : null}
-                    </TouchableOpacity>
+                      </TouchableOpacity>
+                    </View>
                   );
                 })}
               </View>
@@ -577,20 +582,35 @@ const styles = StyleSheet.create({
   },
   gridCard: {
     width: '48.8%',
-    paddingHorizontal: 9,
-    paddingVertical: 7,
-    borderRadius: 5,
-    borderWidth: 1,
-    gap: 3,
-  },
-  gridCardTop: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    paddingRight: 6,
+    borderRadius: 5,
+    borderWidth: 1,
     gap: 4,
   },
-  cmdName: {
+  gridCardMain: {
     flex: 1,
+    minWidth: 0,
+    paddingLeft: 9,
+    paddingRight: 2,
+    paddingVertical: 7,
+    gap: 2,
+  },
+  gridInsertBtn: {
+    paddingHorizontal: 5,
+    paddingVertical: 3,
+    borderRadius: 4,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  gridInsertText: {
+    fontFamily: MONO_FONT,
+    fontSize: 9,
+    fontWeight: '700',
+  },
+  cmdName: {
     fontFamily: MONO_FONT,
     fontSize: 12,
     fontWeight: '700',

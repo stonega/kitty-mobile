@@ -1346,6 +1346,8 @@ func sendTextWithOptionalSubmit(ctx context.Context, socketPath string, windowID
 
 type wsClientMsg struct {
 	Type           string   `json:"type"`
+	Socket         string   `json:"socket,omitempty"`
+	ID             int      `json:"id,omitempty"`
 	Text           string   `json:"text,omitempty"`
 	Submit         bool     `json:"submit,omitempty"`
 	BracketedPaste string   `json:"bracketed_paste,omitempty"`
@@ -1354,6 +1356,9 @@ type wsClientMsg struct {
 
 type wsScreenMsg struct {
 	Type          string                `json:"type"`
+	Socket        string                `json:"socket,omitempty"`
+	WindowID      int                   `json:"window_id,omitempty"`
+	CanSwitch     bool                  `json:"can_switch,omitempty"`
 	ANSI          string                `json:"ansi"`
 	Cols          int                   `json:"cols"`
 	Rows          int                   `json:"rows"`
@@ -1497,11 +1502,30 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 	defer graphics.Wait()
 	defer cancel()
 
-	// Channel to immediately wake the poller after user input.
+	var (
+		targetMu   sync.RWMutex
+		curSocket  = socketPath
+		curID      = id
+		targetGen  uint64
+	)
+	getTarget := func() (string, int, uint64) {
+		targetMu.RLock()
+		defer targetMu.RUnlock()
+		return curSocket, curID, targetGen
+	}
+
+	// Channels to immediately wake the poller after user input or a window switch.
 	wakeCh := make(chan struct{}, 1)
 	wake := func() {
 		select {
 		case wakeCh <- struct{}{}:
+		default:
+		}
+	}
+	switchCh := make(chan struct{}, 1)
+	notifySwitch := func() {
+		select {
+		case switchCh <- struct{}{}:
 		default:
 		}
 	}
@@ -1516,34 +1540,52 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 			}
 			cmdCtx, cmdCancel := context.WithTimeout(ctx, 4*time.Second)
 			switch msg.Type {
+			case "switch_window":
+				if err := s.validateSocketAndID(msg.Socket, msg.ID); err != nil {
+					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
+				} else {
+					targetMu.Lock()
+					if curSocket != msg.Socket || curID != msg.ID {
+						curSocket = msg.Socket
+						curID = msg.ID
+						targetGen++
+					}
+					targetMu.Unlock()
+					notifySwitch()
+				}
 			case "send_text":
-				if err := sendTextWithOptionalSubmit(cmdCtx, socketPath, id, msg.Text, msg.BracketedPaste, msg.Submit); err != nil {
+				sock, winID, _ := getTarget()
+				if err := sendTextWithOptionalSubmit(cmdCtx, sock, winID, msg.Text, msg.BracketedPaste, msg.Submit); err != nil {
 					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
 				} else {
 					wake()
 				}
 			case "send_key":
-				if err := kitty.SendKey(cmdCtx, socketPath, id, msg.Keys); err != nil {
+				sock, winID, _ := getTarget()
+				if err := kitty.SendKey(cmdCtx, sock, winID, msg.Keys); err != nil {
 					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
 				} else {
 					wake()
 				}
 			case "get_scrollback":
-				text, err := kitty.GetText(cmdCtx, socketPath, id, "all", true, false)
+				sock, winID, _ := getTarget()
+				text, err := kitty.GetText(cmdCtx, sock, winID, "all", true, false)
 				if err != nil {
 					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
 				} else {
-					meta, _ := kitty.GetWindowMeta(cmdCtx, socketPath, id)
+					meta, _ := kitty.GetWindowMeta(cmdCtx, sock, winID)
 					cols, rows := 0, 0
 					if meta != nil {
 						cols, rows = meta.Columns, meta.Lines
 					}
 					_ = writeWS(map[string]any{
-						"type": "scrollback",
-						"ansi": text,
-						"cols": cols,
-						"rows": rows,
-						"ts":   time.Now().UnixMilli(),
+						"type":      "scrollback",
+						"socket":    sock,
+						"window_id": winID,
+						"ansi":      text,
+						"cols":      cols,
+						"rows":      rows,
+						"ts":        time.Now().UnixMilli(),
 					})
 				}
 			case "ping":
@@ -1564,38 +1606,122 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		cachedColors    *kitty.ThemeColors
 		lastColorsJSON  string
 		lastStatus      string
+		polledGen       uint64
+		graphicsCancel  context.CancelFunc
 	)
+	graphicsEnabled := r.URL.Query().Get("graphics") == "1"
+	startGraphics := func(sock string, winID int, gen uint64) {
+		if graphicsCancel != nil {
+			graphicsCancel()
+			graphicsCancel = nil
+		}
+		if !graphicsEnabled {
+			return
+		}
+		gCtx, gCancel := context.WithCancel(ctx)
+		graphicsCancel = gCancel
+		graphics.Go(func() {
+			kitty.WatchGraphics(gCtx, sock, winID, func(image *kitty.Graphics) error {
+				_, _, currentGen := getTarget()
+				if gCtx.Err() != nil || currentGen != gen {
+					return gCtx.Err()
+				}
+				err := writeWS(map[string]any{
+					"type":      "graphics",
+					"socket":    sock,
+					"window_id": winID,
+					"image":     image,
+				})
+				if err != nil {
+					cancel()
+				}
+				return err
+			})
+		})
+	}
+	defer func() {
+		if graphicsCancel != nil {
+			graphicsCancel()
+		}
+	}()
+
+	resetForTarget := func(sock string, winID int, gen uint64) {
+		polledGen = gen
+		lastHash = [32]byte{}
+		hasSentOnce = false
+		lastChangeAt = time.Now()
+		lastMetaFetch = time.Time{}
+		lastColorsFetch = time.Time{}
+		cachedMeta = nil
+		cachedColors = nil
+		lastColorsJSON = ""
+		lastStatus = ""
+		startGraphics(sock, winID, gen)
+	}
 
 	pollOnce := func() bool {
+		sock, winID, gen := getTarget()
+		if gen != polledGen {
+			resetForTarget(sock, winID, gen)
+		}
+
 		pollCtx, pollCancel := context.WithTimeout(ctx, 2*time.Second)
 		defer pollCancel()
 
-		// Refresh window metadata every ~1.2s (or on first frame)
-		sizeChanged := false
-		if cachedMeta == nil || time.Since(lastMetaFetch) >= 1200*time.Millisecond {
-			if meta, err := kitty.GetWindowMeta(pollCtx, socketPath, id); err == nil {
-				sizeChanged = cachedMeta == nil || meta.Columns != cachedMeta.Columns || meta.Lines != cachedMeta.Lines
-				cachedMeta = meta
-				lastMetaFetch = time.Now()
-			}
+		needMeta := cachedMeta == nil || time.Since(lastMetaFetch) >= 1200*time.Millisecond
+		needColors := lastColorsFetch.IsZero() || time.Since(lastColorsFetch) >= 8*time.Second
+
+		var (
+			wg            sync.WaitGroup
+			fetchedMeta   *kitty.Window
+			metaErr       error
+			fetchedColors *kitty.ThemeColors
+			colorsErr     error
+		)
+		if needMeta {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				fetchedMeta, metaErr = kitty.GetWindowMeta(pollCtx, sock, winID)
+			}()
+		}
+		if needColors {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				fetchedColors, colorsErr = kitty.GetColors(pollCtx, sock, winID)
+			}()
 		}
 
-		// Refresh live Kitty color theme on first frame and every ~8s
+		ansi, err := kitty.GetText(pollCtx, sock, winID, "screen", true, true)
+		wg.Wait()
+
+		// Discard stale results if the client switched windows while polling.
+		if _, _, latestGen := getTarget(); latestGen != gen {
+			return false
+		}
+
+		sizeChanged := false
+		if needMeta && metaErr == nil && fetchedMeta != nil {
+			sizeChanged = cachedMeta == nil || fetchedMeta.Columns != cachedMeta.Columns || fetchedMeta.Lines != cachedMeta.Lines
+			cachedMeta = fetchedMeta
+			lastMetaFetch = time.Now()
+		}
+
 		colorsChanged := false
-		if lastColorsFetch.IsZero() || time.Since(lastColorsFetch) >= 8*time.Second {
+		if needColors {
 			lastColorsFetch = time.Now()
-			if colors, err := kitty.GetColors(pollCtx, socketPath, id); err == nil && colors != nil {
-				if rawColors, err := json.Marshal(colors); err == nil {
+			if colorsErr == nil && fetchedColors != nil {
+				if rawColors, err := json.Marshal(fetchedColors); err == nil {
 					if string(rawColors) != lastColorsJSON {
 						lastColorsJSON = string(rawColors)
-						cachedColors = colors
+						cachedColors = fetchedColors
 						colorsChanged = true
 					}
 				}
 			}
 		}
 
-		ansi, err := kitty.GetText(pollCtx, socketPath, id, "screen", true, true)
 		if err != nil {
 			_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
 			return false
@@ -1616,10 +1742,13 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 			hasSentOnce = true
 
 			msg := wsScreenMsg{
-				Type:   "screen",
-				ANSI:   ansi,
-				Status: status,
-				TS:     now.UnixMilli(),
+				Type:      "screen",
+				Socket:    sock,
+				WindowID:  winID,
+				CanSwitch: true,
+				ANSI:      ansi,
+				Status:    status,
+				TS:        now.UnixMilli(),
 			}
 			if colorsChanged && cachedColors != nil {
 				msg.Colors = cachedColors
@@ -1639,20 +1768,10 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		return changed
 	}
 
-	// Send initial frame immediately
+	// Send initial frame immediately and attach graphics watcher.
+	initSock, initID, initGen := getTarget()
+	startGraphics(initSock, initID, initGen)
 	pollOnce()
-
-	if r.URL.Query().Get("graphics") == "1" {
-		graphics.Go(func() {
-			kitty.WatchGraphics(ctx, socketPath, id, func(image *kitty.Graphics) error {
-				err := writeWS(map[string]any{"type": "graphics", "image": image})
-				if err != nil {
-					cancel()
-				}
-				return err
-			})
-		})
-	}
 
 	pingTicker := time.NewTicker(s.cfg.PingInterval)
 	defer pingTicker.Stop()
@@ -1677,11 +1796,22 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 				cancel()
 				return
 			}
+		case <-switchCh:
+			timer.Stop()
+			pollOnce()
 		case <-wakeCh:
 			timer.Stop()
 			lastChangeAt = time.Now()
 			// Small delay so Kitty renders the keystroke before snapshot
-			time.Sleep(45 * time.Millisecond)
+			delay := time.NewTimer(45 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				delay.Stop()
+				return
+			case <-switchCh:
+				delay.Stop()
+			case <-delay.C:
+			}
 			pollOnce()
 		case <-timer.C:
 			pollOnce()
