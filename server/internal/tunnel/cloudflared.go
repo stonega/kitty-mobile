@@ -21,7 +21,8 @@ import (
 
 var (
 	tryCloudflareURLRe        = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
-	quickTunnelStartupTimeout = 25 * time.Second
+	quickTunnelStartupTimeout = 45 * time.Second
+	errQuickTunnelTimeout     = errors.New("timed out waiting for cloudflared quick tunnel URL")
 	proxyEnvVars              = []string{
 		"HTTP_PROXY", "HTTPS_PROXY",
 		"http_proxy", "https_proxy",
@@ -231,11 +232,15 @@ func isRateLimitError(err error) bool {
 	return err != nil && strings.Contains(err.Error(), "429")
 }
 
+func isTimeoutError(err error) bool {
+	return errors.Is(err, errQuickTunnelTimeout)
+}
+
 // StartQuickTunnel launches an ephemeral Cloudflare Quick Tunnel pointing to
-// http://127.0.0.1:<localPort> and waits up to 25 seconds for the live
+// http://127.0.0.1:<localPort> and waits up to 45 seconds for the live
 // trycloudflare.com URL to appear in cloudflared output. If cloudflared fails
-// with HTTP 429 while proxy environment variables are set, it retries once
-// with proxy environment variables stripped.
+// with HTTP 429 or times out while proxy environment variables are set, it
+// retries once with proxy environment variables stripped.
 func StartQuickTunnel(ctx context.Context, localPort string) (*Tunnel, error) {
 	localPort = strings.TrimSpace(localPort)
 	if localPort == "" {
@@ -248,9 +253,15 @@ func StartQuickTunnel(ctx context.Context, localPort string) (*Tunnel, error) {
 	}
 
 	tun, err := startQuickTunnelOnce(ctx, bin, localPort, nil)
-	if err != nil && ctx.Err() == nil && isRateLimitError(err) && hasProxyEnv(os.Environ()) {
-		log.Printf("cloudflared quick tunnel failed with 429 while proxy env is set; retrying once without proxy env vars")
-		return startQuickTunnelOnce(ctx, bin, localPort, stripProxyEnv(os.Environ()))
+	if err != nil && ctx.Err() == nil && hasProxyEnv(os.Environ()) {
+		if isRateLimitError(err) {
+			log.Printf("cloudflared quick tunnel failed with 429 while proxy env is set; retrying once without proxy env vars")
+			return startQuickTunnelOnce(ctx, bin, localPort, stripProxyEnv(os.Environ()))
+		}
+		if isTimeoutError(err) {
+			log.Printf("cloudflared quick tunnel timed out while proxy env is set; retrying once without proxy env vars")
+			return startQuickTunnelOnce(ctx, bin, localPort, stripProxyEnv(os.Environ()))
+		}
 	}
 	return tun, err
 }
@@ -259,7 +270,8 @@ func startQuickTunnelOnce(ctx context.Context, bin, localPort string, env []stri
 	runCtx, cancel := context.WithCancel(ctx)
 	targetURL := fmt.Sprintf("http://127.0.0.1:%s", localPort)
 	// A Quick Tunnel must never reuse a named tunnel's ingress or credentials.
-	cmd := exec.CommandContext(runCtx, bin, "tunnel", "--config", os.DevNull, "--url", targetURL, "--no-autoupdate")
+	// Prefer HTTP/2 over QUIC so slow or UDP-unfriendly networks do not stall on UDP fallback.
+	cmd := exec.CommandContext(runCtx, bin, "tunnel", "--config", os.DevNull, "--protocol", "http2", "--url", targetURL, "--no-autoupdate")
 	if env == nil {
 		env = os.Environ()
 	}
@@ -366,7 +378,11 @@ func startQuickTunnelOnce(ctx context.Context, bin, localPort string, env []stri
 	case <-timer.C:
 		cancel()
 		<-done
-		return nil, fmt.Errorf("timed out after %s waiting for cloudflared quick tunnel URL", quickTunnelStartupTimeout)
+		detail := getRecentLogs()
+		if detail != "" {
+			return nil, fmt.Errorf("%w after %s: %s", errQuickTunnelTimeout, quickTunnelStartupTimeout, detail)
+		}
+		return nil, fmt.Errorf("%w after %s", errQuickTunnelTimeout, quickTunnelStartupTimeout)
 	case <-ctx.Done():
 		cancel()
 		<-done

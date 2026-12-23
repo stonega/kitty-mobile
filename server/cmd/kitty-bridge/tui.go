@@ -101,6 +101,7 @@ type uiModel struct {
 	loopbackRunning          bool
 	routes                   []liveRoute
 	saved                    []setupChoice
+	statuses                 map[connection]connectionStatus
 	svcState                 service.State
 	sockets                  int
 	info                     bridgeInfo
@@ -150,6 +151,7 @@ func (m *uiModel) check() {
 func (m *uiModel) refresh() {
 	token := existingToken(m.base.Token)
 	m.routes = routesForToken(token)
+	m.statuses = statusesForToken(token)
 	if saved, err := savedConnections(token); err == nil {
 		m.saved = mergeConnections(nil, saved).ordered(false)
 	} else {
@@ -182,6 +184,54 @@ func (m *uiModel) refresh() {
 
 func (m *uiModel) isRunning() bool {
 	return len(m.routes) > 0 && m.routes[0].url != ""
+}
+
+func (m *uiModel) svcRunning() bool {
+	return m.svcState == service.Running || m.svcState == service.Loaded
+}
+
+func (m *uiModel) pendingStatuses() []connectionStatus {
+	live := make(map[connection]bool, len(m.routes))
+	for _, r := range m.routes {
+		if r.url == "" {
+			continue
+		}
+		mode := r.mode
+		if mode == remoteURL {
+			mode = namedTunnel
+		}
+		live[mode] = true
+	}
+	pendingMap := make(map[connection]connectionStatus)
+	for mode, st := range m.statuses {
+		if !live[mode] && st.State != "" && st.State != statusReady {
+			pendingMap[mode] = st
+		}
+	}
+	if m.svcRunning() {
+		for _, c := range m.saved {
+			if !live[c.Mode] {
+				if _, exists := pendingMap[c.Mode]; !exists {
+					pendingMap[c.Mode] = connectionStatus{Mode: c.Mode, State: statusStarting}
+				}
+			}
+		}
+	}
+	if len(pendingMap) == 0 {
+		return nil
+	}
+	result := make([]connectionStatus, 0, len(pendingMap))
+	for _, st := range pendingMap {
+		result = append(result, st)
+	}
+	slices.SortStableFunc(result, func(a, b connectionStatus) int {
+		return phonePriority(a.Mode) - phonePriority(b.Mode)
+	})
+	return result
+}
+
+func (m *uiModel) isStarting() bool {
+	return !m.isRunning() && len(m.pendingStatuses()) > 0
 }
 
 func (m *uiModel) autostartEnabled() bool {
@@ -313,14 +363,14 @@ func (m *uiModel) update(message tea.Msg) (tea.Model, tea.Cmd) {
 					}
 				}
 			case "s":
-				if m.isRunning() {
+				if m.isRunning() || m.isStarting() {
 					m.page = confirmStop
 				} else if len(m.saved) > 0 {
 					m.nextAction = actionStartBridge
 					return m.quit()
 				}
 			case "enter":
-				if !m.isRunning() {
+				if !m.isRunning() && !m.isStarting() {
 					if len(m.saved) > 0 {
 						m.nextAction = actionStartBridge
 					} else {

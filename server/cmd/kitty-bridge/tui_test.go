@@ -207,3 +207,88 @@ func TestAutostartStatusInUI(t *testing.T) {
 		t.Fatal("manage menu should offer Disable login autostart when enabled")
 	}
 }
+
+func TestHomeShowsPendingQuickTunnelWhileRunning(t *testing.T) {
+	m := testModel(t)
+	d, err := openDevice(m.base.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const wifi = "http://192.168.1.20:8788"
+	release, err := d.publish(pairingPayload{URL: wifi, LocalURL: wifi}, "192.168.1.20:8788")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	tracker := openStatusTracker(m.base.Token, quickTunnel)
+	defer tracker.close()
+	tracker.update(connectionStatus{
+		Mode:    quickTunnel,
+		State:   statusRetrying,
+		Reason:  statusReasonTimeout,
+		RetryAt: time.Now().Add(12 * time.Second).Unix(),
+	})
+
+	m.refresh()
+	view := m.View().Content
+	for _, want := range []string{"Running", wifi, "CF Quick", "slow network", "1–2"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("running view with pending quick tunnel missing %q:\n%s", want, view)
+		}
+	}
+
+	press(m, 'l')
+	zhView := m.View().Content
+	for _, want := range []string{"CF 临时隧道", "网络较慢超时"} {
+		if !strings.Contains(zhView, want) {
+			t.Errorf("Chinese view with pending quick tunnel missing %q:\n%s", want, zhView)
+		}
+	}
+	press(m, 'l')
+
+	// Pressing 2 jumps straight into editing the pending CF Quick connection.
+	if cmd := press(m, '2'); cmd == nil || m.nextAction != actionUpdateConnections || !m.hasEditMode || m.editMode != quickTunnel {
+		t.Fatalf("2 should edit pending quickTunnel, got action=%v hasEditMode=%v mode=%v", m.nextAction, m.hasEditMode, m.editMode)
+	}
+
+	// Clearing status removes the pending row on refresh.
+	tracker.close()
+	m.refresh()
+	if len(m.pendingStatuses()) != 0 {
+		t.Fatalf("expected no pending statuses after tracker close, got %+v", m.pendingStatuses())
+	}
+}
+
+func TestHomeShowsStartingStateWhenOnlyPending(t *testing.T) {
+	m := testModel(t)
+	if err := saveConnections(m.base.Token, []setupChoice{{Mode: quickTunnel, Port: "8787"}}); err != nil {
+		t.Fatal(err)
+	}
+	tracker := openStatusTracker(m.base.Token, quickTunnel)
+	defer tracker.close()
+
+	m.refresh()
+	if m.isRunning() || !m.isStarting() {
+		t.Fatalf("expected starting state, got running=%v starting=%v", m.isRunning(), m.isStarting())
+	}
+	view := m.View().Content
+	for _, want := range []string{"Starting…", "Starting bridge…", "CF Quick", "starting…", "Stop"} {
+		if !strings.Contains(view, want) {
+			t.Errorf("starting view missing %q:\n%s", want, view)
+		}
+	}
+	if strings.Contains(view, "Bridge is stopped") {
+		t.Fatalf("starting view must not say Bridge is stopped:\n%s", view)
+	}
+
+	// Enter should not re-trigger start while already starting.
+	if cmd := press(m, tea.KeyEnter); cmd != nil || m.nextAction != actionNone {
+		t.Fatalf("Enter while starting should be a no-op, got action=%v", m.nextAction)
+	}
+	// S while starting should ask for stop confirmation.
+	press(m, 's')
+	if m.page != confirmStop {
+		t.Fatalf("S while starting should open confirmStop, got page=%v", m.page)
+	}
+}

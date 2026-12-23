@@ -30,7 +30,7 @@ type device struct {
 
 // Listing routes doesn't need access to the signing key.
 type routeRegistry struct {
-	dir, prefix, choicesPath string
+	dir, prefix, statusPrefix, choicesPath string
 }
 
 func registryFor(token string) (routeRegistry, error) {
@@ -41,9 +41,10 @@ func registryFor(token string) (routeRegistry, error) {
 	scope := sha256.Sum256([]byte(token))
 	dir := filepath.Dir(path)
 	return routeRegistry{
-		dir:         dir,
-		prefix:      fmt.Sprintf(".routes-%x-", scope[:16]),
-		choicesPath: filepath.Join(dir, fmt.Sprintf("setup-%x.json", scope[:16])),
+		dir:          dir,
+		prefix:       fmt.Sprintf(".routes-%x-", scope[:16]),
+		statusPrefix: fmt.Sprintf(".status-%x-", scope[:16]),
+		choicesPath:  filepath.Join(dir, fmt.Sprintf("setup-%x.json", scope[:16])),
 	}, nil
 }
 
@@ -263,6 +264,140 @@ func routesForToken(token string) []liveRoute {
 	}
 	registry, _ := registryFor(token)
 	return registry.liveRoutes()
+}
+
+const (
+	statusStarting = "starting"
+	statusRetrying = "retrying"
+	statusReady    = "ready"
+
+	statusReasonTimeout   = "timeout"
+	statusReasonRateLimit = "429"
+	statusReasonMissing   = "missing"
+	statusReasonError     = "error"
+)
+
+type connectionStatus struct {
+	Mode    connection `json:"mode"`
+	State   string     `json:"state"`
+	Reason  string     `json:"reason,omitempty"`
+	RetryAt int64      `json:"retry_at,omitempty"`
+}
+
+// statusTracker publishes lock-backed startup/retry state for a supervised
+// connection. File locks vanish on exit or crash, matching .routes-* files.
+type statusTracker struct {
+	f    *os.File
+	path string
+}
+
+func openStatusTracker(token string, mode connection) *statusTracker {
+	if token == "" {
+		return nil
+	}
+	reg, err := registryFor(token)
+	if err != nil {
+		return nil
+	}
+	if err := os.MkdirAll(reg.dir, 0700); err != nil {
+		return nil
+	}
+	f, err := os.CreateTemp(reg.dir, reg.statusPrefix)
+	if err != nil {
+		return nil
+	}
+	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		os.Remove(f.Name())
+		f.Close()
+		return nil
+	}
+	t := &statusTracker{f: f, path: f.Name()}
+	t.update(connectionStatus{Mode: mode, State: statusStarting})
+	return t
+}
+
+func (s *statusTracker) update(st connectionStatus) {
+	if s == nil || s.f == nil {
+		return
+	}
+	data, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	if err := s.f.Truncate(0); err != nil {
+		return
+	}
+	_, _ = s.f.WriteAt(data, 0)
+}
+
+func (s *statusTracker) close() {
+	if s == nil {
+		return
+	}
+	if s.path != "" {
+		_ = os.Remove(s.path)
+	}
+	if s.f != nil {
+		_ = s.f.Close()
+		s.f = nil
+	}
+}
+
+func classifyStatusError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "429"):
+		return statusReasonRateLimit
+	case strings.Contains(msg, "timed out") || strings.Contains(msg, "timeout"):
+		return statusReasonTimeout
+	case strings.Contains(msg, "not found"):
+		return statusReasonMissing
+	default:
+		return statusReasonError
+	}
+}
+
+func (d routeRegistry) liveStatuses() map[connection]connectionStatus {
+	if d.dir == "" || d.statusPrefix == "" {
+		return nil
+	}
+	files, _ := os.ReadDir(d.dir)
+	var result map[connection]connectionStatus
+	for _, file := range files {
+		if !strings.HasPrefix(file.Name(), d.statusPrefix) || !file.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(d.dir, file.Name())
+		if !sessionLockHeld(path) {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		var st connectionStatus
+		if err != nil || json.Unmarshal(data, &st) != nil {
+			continue
+		}
+		if st.State == "" || st.State == statusReady {
+			continue
+		}
+		if result == nil {
+			result = make(map[connection]connectionStatus)
+		}
+		if prev, ok := result[st.Mode]; !ok || (prev.State == statusStarting && st.State == statusRetrying) {
+			result[st.Mode] = st
+		}
+	}
+	return result
+}
+
+func statusesForToken(token string) map[connection]connectionStatus {
+	if token == "" {
+		return nil
+	}
+	registry, _ := registryFor(token)
+	return registry.liveStatuses()
 }
 
 func routeSnapshot(routes []liveRoute) (urls, named []string, local string) {

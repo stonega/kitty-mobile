@@ -140,7 +140,7 @@ while true; do sleep 1; done
 		t.Fatalf("read args file: %v", err)
 	}
 	gotArgs := strings.TrimSpace(string(gotArgsBytes))
-	wantArgs := "tunnel --config /dev/null --url http://127.0.0.1:8787 --no-autoupdate"
+	wantArgs := "tunnel --config /dev/null --protocol http2 --url http://127.0.0.1:8787 --no-autoupdate"
 	if gotArgs != wantArgs {
 		t.Fatalf("cloudflared args = %q, want %q", gotArgs, wantArgs)
 	}
@@ -161,7 +161,7 @@ echo "failed to connect to edge" >&2
 exit 1
 `
 	writeFakeCloudflared(t, binDir, script)
-	t.Setenv("PATH", binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 
 	_, err := StartQuickTunnel(context.Background(), "8787")
@@ -174,13 +174,15 @@ exit 1
 }
 
 func TestStartQuickTunnelTimeout(t *testing.T) {
+	clearAllProxyEnvs(t)
 	binDir := t.TempDir()
 	script := `#!/bin/sh
+echo "2026-04-01T00:00:00Z INF Requesting new quick Tunnel on trycloudflare.com..." >&2
 trap 'exit 0' TERM INT
 while true; do sleep 1; done
 `
 	writeFakeCloudflared(t, binDir, script)
-	t.Setenv("PATH", binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 
 	prev := quickTunnelStartupTimeout
@@ -188,8 +190,51 @@ while true; do sleep 1; done
 	t.Cleanup(func() { quickTunnelStartupTimeout = prev })
 
 	_, err := StartQuickTunnel(context.Background(), "8787")
-	if err == nil || !strings.Contains(err.Error(), "timed out") {
-		t.Fatalf("StartQuickTunnel() err = %v, want timeout error", err)
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(err.Error(), "Requesting new quick Tunnel") {
+		t.Fatalf("StartQuickTunnel() err = %v, want timeout error with recent logs", err)
+	}
+}
+
+func TestStartQuickTunnelTimeoutProxyBypassRetry(t *testing.T) {
+	clearAllProxyEnvs(t)
+	binDir := t.TempDir()
+	attemptsFile := filepath.Join(binDir, "attempts.txt")
+
+	script := `#!/bin/sh
+echo "attempt" >> "` + attemptsFile + `"
+if [ -n "$HTTPS_PROXY" ] || [ -n "$https_proxy" ] || [ -n "$HTTP_PROXY" ] || [ -n "$http_proxy" ] || [ -n "$ALL_PROXY" ] || [ -n "$all_proxy" ]; then
+  trap 'exit 0' TERM INT
+  while true; do sleep 1; done
+fi
+echo "2026-04-01T00:00:00Z INF |  https://timeout-direct-42.trycloudflare.com  |" >&2
+trap 'exit 0' TERM INT
+while true; do sleep 1; done
+`
+	writeFakeCloudflared(t, binDir, script)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
+
+	prev := quickTunnelStartupTimeout
+	quickTunnelStartupTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { quickTunnelStartupTimeout = prev })
+
+	tun, err := StartQuickTunnel(context.Background(), "8787")
+	if err != nil {
+		t.Fatalf("StartQuickTunnel() error = %v, want direct retry success", err)
+	}
+	defer tun.Stop()
+
+	if tun.URL != "https://timeout-direct-42.trycloudflare.com" {
+		t.Fatalf("tun.URL = %q, want %q", tun.URL, "https://timeout-direct-42.trycloudflare.com")
+	}
+	b, err := os.ReadFile(attemptsFile)
+	if err != nil {
+		t.Fatalf("read attempts: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 attempts (initial timeout + proxy-bypass retry), got %d", len(lines))
 	}
 }
 
@@ -202,7 +247,7 @@ trap 'exit 0' TERM INT
 while true; do sleep 1; done
 `
 	writeFakeCloudflared(t, binDir, script)
-	t.Setenv("PATH", binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 
 	tun, err := StartNamedTunnel(context.Background(), "kitty-home")
@@ -375,7 +420,7 @@ trap 'exit 0' TERM INT
 while true; do sleep 1; done
 `
 	writeFakeCloudflared(t, binDir, script)
-	t.Setenv("PATH", binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:7890")
 	t.Setenv("http_proxy", "http://127.0.0.1:7890")
@@ -411,7 +456,7 @@ echo "429 Too Many Requests" >&2
 exit 1
 `
 	writeFakeCloudflared(t, binDir, script)
-	t.Setenv("PATH", binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 
 	_, err := StartQuickTunnel(context.Background(), "8787")
@@ -439,7 +484,7 @@ echo "500 Internal Server Error" >&2
 exit 1
 `
 	writeFakeCloudflared(t, binDir, script)
-	t.Setenv("PATH", binDir)
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:1080")
 

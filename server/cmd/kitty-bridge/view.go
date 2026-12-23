@@ -5,6 +5,7 @@ import (
 	"image"
 	"slices"
 	"strings"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	lg "charm.land/lipgloss/v2"
@@ -93,9 +94,12 @@ func (m *uiModel) header(w int) string {
 		brand += dim.Render(m.version)
 	}
 	var state string
-	if m.isRunning() {
+	switch {
+	case m.isRunning():
 		state = accent.Render(m.t("● Running", "● 运行中"))
-	} else {
+	case m.isStarting():
+		state = warn.Render(m.t("● Starting…", "● 启动中…"))
+	default:
 		state = dim.Render(m.t("○ Stopped", "○ 已停止"))
 	}
 	right := state + "   " + dim.Render(m.t("L 中文", "L English"))
@@ -120,13 +124,35 @@ func (m *uiModel) sortedRoutes() []liveRoute {
 	return routes
 }
 
+type displayedRow struct {
+	mode    connection
+	url     string
+	pending *connectionStatus
+}
+
+func (m *uiModel) displayRows() []displayedRow {
+	var rows []displayedRow
+	for _, r := range m.sortedRoutes() {
+		if r.url == "" {
+			continue
+		}
+		rows = append(rows, displayedRow{mode: r.mode, url: r.url})
+	}
+	for _, st := range m.pendingStatuses() {
+		s := st
+		rows = append(rows, displayedRow{mode: s.Mode, pending: &s})
+	}
+	slices.SortStableFunc(rows, func(a, b displayedRow) int {
+		return phonePriority(a.mode) - phonePriority(b.mode)
+	})
+	return rows
+}
+
 func (m *uiModel) displayedModes() []connection {
-	if m.isRunning() {
-		var modes []connection
-		for _, r := range m.sortedRoutes() {
-			if r.url == "" {
-				continue
-			}
+	if m.isRunning() || m.isStarting() {
+		rows := m.displayRows()
+		modes := make([]connection, 0, len(rows))
+		for _, r := range rows {
 			mode := r.mode
 			if mode == remoteURL {
 				mode = namedTunnel
@@ -166,34 +192,73 @@ func (m *uiModel) statusSummaryLines() []string {
 	return lines
 }
 
+func (m *uiModel) statusDetail(st connectionStatus) string {
+	t := m.t
+	if st.State == statusRetrying {
+		rem := 0
+		if st.RetryAt > 0 {
+			rem = int(time.Until(time.Unix(st.RetryAt, 0)).Round(time.Second) / time.Second)
+		}
+		switch st.Reason {
+		case statusReasonRateLimit:
+			if rem > 0 {
+				return fmt.Sprintf(t("rate limited (429), retrying in %ds…", "触发限流 (429)，%d 秒后重试…"), rem)
+			}
+			return t("rate limited (429), retrying…", "触发限流 (429)，重试中…")
+		case statusReasonTimeout:
+			if rem > 0 {
+				return fmt.Sprintf(t("slow network, retrying in %ds…", "网络较慢超时，%d 秒后重试…"), rem)
+			}
+			return t("slow network, retrying…", "网络较慢超时，重试中…")
+		case statusReasonMissing:
+			return t("missing tool, retrying…", "缺少依赖工具，重试中…")
+		default:
+			if rem > 0 {
+				return fmt.Sprintf(t("retrying in %ds…", "连接重试中（%d 秒后）…"), rem)
+			}
+			return t("retrying…", "重试中…")
+		}
+	}
+	switch st.Reason {
+	case statusReasonRateLimit:
+		return t("retrying after 429…", "限流后重试中…")
+	case statusReasonTimeout:
+		return t("retrying (slow network)…", "网络较慢，重试中…")
+	default:
+		return t("starting…", "启动中…")
+	}
+}
+
 func (m *uiModel) routeLines(w int) []string {
 	t := m.t
-	routes := m.sortedRoutes()
+	rows := m.displayRows()
 	heading := strong.Render(t("Connections", "当前连接")) + " " + dim.Render(t("(phone order)", "（手机连接顺序）"))
 	if name := m.clean(strings.ReplaceAll(m.info.pair.Name, "\n", " ")); name != "" {
 		heading = strong.Render(name) + dim.Render(" · ") + dim.Render(t("phone order", "手机优先顺序"))
 	}
 	lines := []string{heading}
 	labelWidth := 0
-	for _, r := range routes {
-		if r.url != "" {
-			label, _ := m.shortLabel(r.mode)
-			labelWidth = max(labelWidth, lg.Width(label))
-		}
+	for _, r := range rows {
+		label, _ := m.shortLabel(r.mode)
+		labelWidth = max(labelWidth, lg.Width(label))
 	}
-	idx := 0
-	for _, r := range routes {
-		if r.url == "" {
-			continue
-		}
-		idx++
+	for i, r := range rows {
 		label, tint := m.shortLabel(r.mode)
-		addr := m.clean(r.url)
-		prefix := fmt.Sprintf("%d  ", idx)
+		prefix := fmt.Sprintf("%d  ", i+1)
 		pad := strings.Repeat(" ", max(1, labelWidth-lg.Width(label)+2))
-		row := tint.Render(prefix+label) + pad + addr
+		var detail string
+		if r.pending != nil {
+			detail = dim.Render(m.statusDetail(*r.pending))
+		} else {
+			detail = m.clean(r.url)
+		}
+		row := tint.Render(prefix+label) + pad + detail
 		if lg.Width(row) > w {
-			lines = append(lines, tint.Render(prefix+label), "   "+dim.Render(addr))
+			if r.pending != nil {
+				lines = append(lines, tint.Render(prefix+label), "   "+detail)
+			} else {
+				lines = append(lines, tint.Render(prefix+label), "   "+dim.Render(detail))
+			}
 		} else {
 			lines = append(lines, row)
 		}
@@ -231,6 +296,13 @@ func (m *uiModel) homeFooter(w int) string {
 			parts = append(parts, keyHint("P", t("Hide QR", "隐藏码")))
 		}
 		parts = append(parts,
+			keyHint("S", t("Stop", "停止")),
+			keyHint("M", t("Manage", "管理")),
+			keyHint("Q", t("Quit", "退出")),
+		)
+	} else if m.isStarting() {
+		parts = append(parts,
+			keyHint("C", t("Connections", "所有连接")),
 			keyHint("S", t("Stop", "停止")),
 			keyHint("M", t("Manage", "管理")),
 			keyHint("Q", t("Quit", "退出")),
@@ -284,6 +356,16 @@ func (m *uiModel) stoppedBody(w int) string {
 		lines = append(lines, m.statusSummaryLines()...)
 		lines = append(lines, "", accent.Render(t("Press Enter or C to configure connections.", "按 Enter 或 C 开始配置连接。")))
 	}
+	return lg.Wrap(strings.Join(lines, "\n"), w, "")
+}
+
+func (m *uiModel) startingBody(w int) string {
+	t := m.t
+	lines := []string{strong.Render(t("Starting bridge…", "正在启动桥接…")), ""}
+	lines = append(lines, m.routeLines(w)...)
+	lines = append(lines, "", rule(w))
+	lines = append(lines, m.statusSummaryLines()...)
+	lines = append(lines, "", dim.Render(t("The pairing QR will appear once a connection is ready.", "任意连接就绪后将自动显示配对二维码。")))
 	return lg.Wrap(strings.Join(lines, "\n"), w, "")
 }
 
@@ -400,9 +482,12 @@ func (m *uiModel) View() tea.View {
 		head := m.header(w) + "\n" + rule(w) + "\n"
 		foot := rule(w) + "\n" + m.homeFooter(w)
 		var body string
-		if m.isRunning() {
+		switch {
+		case m.isRunning():
 			body = m.hiddenBody(w)
-		} else {
+		case m.isStarting():
+			body = m.startingBody(w)
+		default:
 			body = m.stoppedBody(w)
 		}
 		content := head + body + "\n\n" + foot

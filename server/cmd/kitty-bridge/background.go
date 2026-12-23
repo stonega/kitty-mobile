@@ -273,7 +273,10 @@ func runSavedBridges(ctx context.Context, base api.Config, progress io.Writer) e
 
 func superviseChoice(ctx context.Context, base api.Config, choice setupChoice, progress io.Writer) {
 	model := uiModel{base: base, port: choice.Port, mode: choice.Mode, named: choice.Named}
+	tracker := openStatusTracker(base.Token, choice.Mode)
+	defer tracker.close()
 	delay := 3 * time.Second
+	lastReason := ""
 	for {
 		if ctx.Err() != nil {
 			return
@@ -288,12 +291,15 @@ func superviseChoice(ctx context.Context, base api.Config, choice setupChoice, p
 			log.Printf("skipping %s: connection settings changed, run kitty-bridge to update", model.title(choice.Mode))
 			return
 		}
+		tracker.update(connectionStatus{Mode: choice.Mode, State: statusStarting, Reason: lastReason})
 		cfg := model.options()
 		cfg.background = true
 		wasReady := false
 		err := runBridge(ctx, cfg, progress, func(info bridgeInfo) {
 			wasReady = true
 			delay = 3 * time.Second
+			lastReason = ""
+			tracker.update(connectionStatus{Mode: choice.Mode, State: statusReady})
 			if info.pair.URL != "" {
 				log.Printf("%s ready: %s", model.title(choice.Mode), info.pair.URL)
 			}
@@ -301,21 +307,40 @@ func superviseChoice(ctx context.Context, base api.Config, choice setupChoice, p
 		if ctx.Err() != nil {
 			return
 		}
+		retryDelay := delay
 		if err != nil {
-			log.Printf("%s error: %v (retrying in %s)", model.title(choice.Mode), err, delay)
+			reason := classifyStatusError(err)
+			lastReason = reason
+			if reason == statusReasonRateLimit && retryDelay < 30*time.Second {
+				retryDelay = 30 * time.Second
+			}
+			tracker.update(connectionStatus{
+				Mode:    choice.Mode,
+				State:   statusRetrying,
+				Reason:  reason,
+				RetryAt: time.Now().Add(retryDelay).Unix(),
+			})
+			log.Printf("%s error: %v (retrying in %s)", model.title(choice.Mode), err, retryDelay)
 		} else if wasReady {
 			// Route registration was removed externally (e.g. stopped).
 			return
 		}
-		timer := time.NewTimer(delay)
+		timer := time.NewTimer(retryDelay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
 			return
 		case <-timer.C:
 		}
-		if delay < 30*time.Second {
-			delay = min(30*time.Second, delay*2)
+		maxDelay := 30 * time.Second
+		if lastReason == statusReasonRateLimit {
+			maxDelay = 2 * time.Minute
+			if delay < 30*time.Second {
+				delay = 30 * time.Second
+			}
+		}
+		if delay < maxDelay {
+			delay = min(maxDelay, delay*2)
 		}
 	}
 }
