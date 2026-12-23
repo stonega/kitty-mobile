@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-23
+
+### Added
+
+- Added a terminal file browser and text file editor in Kitty Mobile.
+- Added command autocomplete and a terminal switch frame cache in Kitty Mobile.
+- Show starting and retrying connections (including rate-limit `429` and slow-network timeout reasons) directly in the `kitty-bridge` TUI dashboard instead of hiding pending routes or reporting a starting service as stopped.
+
+### Changed
+
+- Redesigned the Android status bar notification icon in Kitty Mobile.
+- Cloudflare Quick Tunnel now uses `--protocol http2` with a 45s startup timeout, includes recent `cloudflared` logs on timeout, retries once without proxy environment variables on timeout as well as HTTP `429`, and uses longer `429` retry backoff.
+
+### Fixed
+
+- Fixed installer `ExecStart` quoting, self-updater downloads, and startup storage errors.
+
+## [0.20.0] - 2026-12-21
+
+### Added
+
+- Added `kitty-bridge` interactive auto-update checks and in-place binary upgrades (with `-no-update-check` opt-out).
+
 ## [0.19.0] - 2026-12-19
 
 ### Added
