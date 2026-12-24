@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-24
+
+### Added
+
+- Separated `kitty-bridge` into two distinct UIs with **↑/↓ + Enter** navigation: a read-only **View UI** (`kitty-bridge` with a grouped Menu and Maintenance submenu) and a dedicated 4-step **Setup UI** (`kitty-bridge setup`: `1 Kitty → 2 Connections → 3 Review → 4 Done`).
+- Added guided Cloudflare Named Tunnel onboarding inside Setup (in-flow `cloudflared tunnel login`, auto-create or ↑/↓ select local tunnels without manual UUID copy-paste, inline hostname entry, and automatic DNS routing with `--overwrite-dns` conflict confirmation).
+- Added on-demand `cloudflared` download inside Setup when enabling Cloudflare Quick or Named Tunnel, removing the upfront download from `install.sh --setup`.
+- Added guided Tailscale and self-hosted **Headscale** support: automatic Linux Tailscale installation (`curl -fsSL https://tailscale.com/install.sh | sh`), `--login-server` onboarding, automatic free Serve port suggestions, and direct `100.64.0.0/10` WireGuard IP listening and mobile route recognition.
+
+### Changed
+
+- View UI now shows live Kitty window and tab counts instead of raw socket counts and prompts to restart Kitty when none are detected; Setup no longer auto-spawns a new Kitty window after updating `kitty.conf`.
+- Step 4 of `kitty-bridge setup` now stays open on the live pairing QR until dismissed and clears the QR code and inline image from the terminal on exit.
+
+### Fixed
+
+- Fixed token rotation to stop/restart the user service and preserve saved connections, along with remaining P2/P3 mobile and Kitty graphics audit fixes (PR #14).
+
 ## [0.21.0] - 2026-12-23
 
 ### Added
