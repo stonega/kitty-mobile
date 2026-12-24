@@ -21,6 +21,13 @@ import {
   saveFile,
 } from '../../lib/preview/client';
 import { errorLabel, type Labels } from '../../lib/preview/labels';
+import {
+  applyEditorChange,
+  createEditorHistory,
+  insertEditorToken,
+  redoEditorChange,
+  undoEditorChange,
+} from '../../lib/preview/textEditorState';
 
 type Props = {
   ctx: Context;
@@ -64,12 +71,11 @@ export function TextFileEditor({
 }: Props) {
   const p = useAppTheme();
   const [original, setOriginal] = useState<string | null>(null);
-  const [draft, setDraft] = useState('');
+  const [history, setHistory] = useState(() => createEditorHistory(''));
+  const { draft, undoStack, redoStack } = history;
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const [fontSize, setFontSize] = useState(13);
-  const [undoStack, setUndoStack] = useState<string[]>([]);
-  const [redoStack, setRedoStack] = useState<string[]>([]);
   const selectionRef = useRef({ start: 0, end: 0 });
   const inputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const savingRef = useRef(false);
@@ -83,13 +89,12 @@ export function TextFileEditor({
     abortRef.current = controller;
     setOriginal(null);
     setError('');
-    setUndoStack([]);
-    setRedoStack([]);
+    setHistory(createEditorHistory(''));
     void readTextForEdit(ctx, file, controller.signal)
       .then((text) => {
         if (controller.signal.aborted) return;
         setOriginal(text);
-        setDraft(text);
+        setHistory(createEditorHistory(text));
       })
       .catch((e) => {
         if (controller.signal.aborted) return;
@@ -109,45 +114,31 @@ export function TextFileEditor({
   }, [saving, onSavingChange]);
 
   const applyChange = useCallback((nextText: string, recordHistory = true) => {
-    setDraft((prev) => {
-      if (prev === nextText) return prev;
-      if (recordHistory) {
-        setUndoStack((stack) => (stack.length >= 50 ? [...stack.slice(1), prev] : [...stack, prev]));
-        setRedoStack([]);
-      }
-      return nextText;
-    });
+    setHistory((prev) => applyEditorChange(prev, nextText, recordHistory));
   }, []);
 
   const handleUndo = useCallback(() => {
-    setUndoStack((stack) => {
-      if (!stack.length) return stack;
-      const previous = stack[stack.length - 1];
-      setRedoStack((redo) => [...redo.slice(-49), draftRef.current]);
-      setDraft(previous);
-      return stack.slice(0, -1);
-    });
+    setHistory(undoEditorChange);
   }, []);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((stack) => {
-      if (!stack.length) return stack;
-      const next = stack[stack.length - 1];
-      setUndoStack((undo) => [...undo.slice(-49), draftRef.current]);
-      setDraft(next);
-      return stack.slice(0, -1);
-    });
+    setHistory(redoEditorChange);
   }, []);
 
   const insertToken = useCallback(
-    (insert: string) => {
-      const { start, end } = selectionRef.current;
-      const current = draftRef.current;
-      const safeStart = Math.max(0, Math.min(start, current.length));
-      const safeEnd = Math.max(safeStart, Math.min(end, current.length));
-      const next = current.slice(0, safeStart) + insert + current.slice(safeEnd);
+    (insert: string, offset?: number) => {
+      const { text: next, cursor } = insertEditorToken(
+        draftRef.current,
+        selectionRef.current,
+        insert,
+        offset,
+      );
+      selectionRef.current = { start: cursor, end: cursor };
       applyChange(next, true);
       inputRef.current?.focus();
+      requestAnimationFrame(() => {
+        inputRef.current?.setSelection(cursor, cursor);
+      });
     },
     [applyChange],
   );
@@ -343,7 +334,7 @@ export function TextFileEditor({
               key={tok.label}
               accessibilityRole="button"
               disabled={saving}
-              onPress={() => insertToken(tok.insert)}
+              onPress={() => insertToken(tok.insert, 'offset' in tok ? tok.offset : undefined)}
               style={({ pressed }) => [
                 styles.keyChip,
                 {

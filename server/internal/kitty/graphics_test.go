@@ -145,3 +145,81 @@ func TestGraphicsDropStaleCapture(t *testing.T) {
 		t.Fatalf("expected a discarded frame, got %v, %v", got, err)
 	}
 }
+
+func TestWatchGraphicsRetriesTransientLayoutTimeout(t *testing.T) {
+	origTimeout := graphicsLayoutTimeout
+	origInterval := graphicsPollInterval
+	graphicsLayoutTimeout = 40 * time.Millisecond
+	graphicsPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() {
+		graphicsLayoutTimeout = origTimeout
+		graphicsPollInterval = origInterval
+	})
+
+	raw := screenshotData(t, 16, 8)
+	var probes atomic.Int32
+	fake := startFakeKitty(t, shortTempDir(t), "socket", func(req recordedReq) (bool, any, string) {
+		switch req.Cmd {
+		case "kitten":
+			n := probes.Add(1)
+			if n == 1 || n == 4 {
+				// Stall past graphicsLayoutTimeout to simulate a transient timeout both before and after a frame.
+				time.Sleep(80 * time.Millisecond)
+				return true, fullLayout, ""
+			}
+			if n <= 5 {
+				return true, fullLayout, ""
+			}
+			return true, "", ""
+		case "screenshot":
+			return true, raw, ""
+		}
+		return false, nil, "unexpected command"
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var updates []*Graphics
+	WatchGraphics(ctx, fake.socketPath, 17, func(g *Graphics) error {
+		updates = append(updates, g)
+		if len(updates) == 2 {
+			cancel()
+		}
+		return nil
+	})
+	if len(updates) != 2 || updates[0] == nil || updates[1] != nil {
+		t.Fatalf("expected recovery after transient layout timeouts then clear, got %d updates (%v)", len(updates), updates)
+	}
+}
+
+func TestWatchGraphicsStopsOnPolicyError(t *testing.T) {
+	origInterval := graphicsPollInterval
+	graphicsPollInterval = 15 * time.Millisecond
+	t.Cleanup(func() { graphicsPollInterval = origInterval })
+
+	raw := screenshotData(t, 16, 8)
+	var probes atomic.Int32
+	fake := startFakeKitty(t, shortTempDir(t), "socket", func(req recordedReq) (bool, any, string) {
+		switch req.Cmd {
+		case "kitten":
+			if probes.Add(1) <= 2 {
+				return true, fullLayout, ""
+			}
+			return false, nil, "Custom kittens are forbidden by remote control policy"
+		case "screenshot":
+			return true, raw, ""
+		}
+		return false, nil, "unexpected command"
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var updates []*Graphics
+	WatchGraphics(ctx, fake.socketPath, 17, func(g *Graphics) error {
+		updates = append(updates, g)
+		return nil
+	})
+	if len(updates) != 2 || updates[0] == nil || updates[1] != nil {
+		t.Fatalf("expected frame then clear on policy error, got %d updates", len(updates))
+	}
+}

@@ -2,18 +2,23 @@ import type { KittyInstance, KittyOSWindow, SelectedWindow } from '../types/kitt
 import type { LaunchWindowOptions } from './api';
 
 export type LaunchMode = 'tab' | 'window' | 'hsplit' | 'vsplit';
+export type LaunchNoticeKey =
+  | 'sessions.noticeTab'
+  | 'sessions.noticeWindow'
+  | 'sessions.noticeHsplit'
+  | 'sessions.noticeVsplit';
 
 export const LAUNCH_MODES: {
   id: LaunchMode;
   label: string;
   type: NonNullable<LaunchWindowOptions['type']>;
   location?: LaunchWindowOptions['location'];
-  notice: string;
+  noticeKey: LaunchNoticeKey;
 }[] = [
-  { id: 'tab', label: 'Tab', type: 'tab', notice: '已新建标签页' },
-  { id: 'window', label: 'Window', type: 'os-window', notice: '已新建窗口' },
-  { id: 'hsplit', label: 'Split H', type: 'window', location: 'hsplit', notice: '已新建水平分屏' },
-  { id: 'vsplit', label: 'Split V', type: 'window', location: 'vsplit', notice: '已新建垂直分屏' },
+  { id: 'tab', label: 'Tab', type: 'tab', noticeKey: 'sessions.noticeTab' },
+  { id: 'window', label: 'Window', type: 'os-window', noticeKey: 'sessions.noticeWindow' },
+  { id: 'hsplit', label: 'Split H', type: 'window', location: 'hsplit', noticeKey: 'sessions.noticeHsplit' },
+  { id: 'vsplit', label: 'Split V', type: 'window', location: 'vsplit', noticeKey: 'sessions.noticeVsplit' },
 ];
 
 function activeItem<T extends { is_focused: boolean; is_active: boolean }>(items: T[]): T | undefined {

@@ -13,6 +13,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { ButtonLoader } from './ButtonLoader';
 import { KittyLoader } from './KittyLoader';
 import { fetchSessions, formatCwd, getPrimaryProcessName } from '../lib/api';
+import { isWindowRunning } from '../lib/completionMonitor';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
 import type { SelectedWindow, ServerConfig } from '../types/kitty';
@@ -148,7 +149,7 @@ export function SessionSwitcherSheet({
               item.window.foreground_processes,
               item.window.cmdline
             );
-            const isRunning = !item.window.at_prompt;
+            const isRunning = isWindowRunning(item.window);
             const pending = hasDraft(drafts?.get(draftKey(profileId, item.socket, item.window)));
 
             return (

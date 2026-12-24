@@ -85,14 +85,23 @@ export function SlashCommandsPanel({
     return trimmed;
   }, [currentText, allCommands]);
 
+  const activeCategory: CategoryFilter =
+    category === 'custom' && customCommands.length === 0 ? 'all' : category;
+
+  useEffect(() => {
+    if (category === 'custom' && customCommands.length === 0) {
+      setCategory('all');
+    }
+  }, [category, customCommands.length]);
+
   const inlineItems = useMemo(
-    () => filterSlashCommands(allCommands, { category, query: inlineQuery, describe }),
-    [allCommands, category, inlineQuery, describe]
+    () => filterSlashCommands(allCommands, { category: activeCategory, query: inlineQuery, describe }),
+    [allCommands, activeCategory, inlineQuery, describe]
   );
 
   const sheetItems = useMemo(
-    () => filterSlashCommands(allCommands, { category, query: searchQuery, describe }),
-    [allCommands, category, searchQuery, describe]
+    () => filterSlashCommands(allCommands, { category: activeCategory, query: searchQuery, describe }),
+    [allCommands, activeCategory, searchQuery, describe]
   );
 
   const categories = useMemo<{ id: CategoryFilter; label: string }[]>(() => {
@@ -136,6 +145,9 @@ export function SlashCommandsPanel({
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     const next = customCommands.filter((item) => item.command !== command);
     setCustomCommands(next);
+    if (next.length === 0 && category === 'custom') {
+      setCategory('all');
+    }
     await saveCustomSlashCommands(next);
   };
 
@@ -165,7 +177,7 @@ export function SlashCommandsPanel({
               contentContainerStyle={styles.catScrollContent}
             >
               {categories.map((cat) => {
-                const active = category === cat.id;
+                const active = activeCategory === cat.id;
                 return (
                   <TouchableOpacity
                     key={cat.id}
@@ -415,7 +427,7 @@ export function SlashCommandsPanel({
                 contentContainerStyle={styles.sheetCatRow}
               >
                 {categories.map((cat) => {
-                  const active = category === cat.id;
+                  const active = activeCategory === cat.id;
                   return (
                     <TouchableOpacity
                       key={cat.id}

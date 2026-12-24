@@ -2,8 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net"
+	"os"
+	"reflect"
 	"testing"
+
+	"github.com/stonega/kitty-mobile/server/internal/service"
 )
 
 func TestResolveListenAddr(t *testing.T) {
@@ -256,4 +261,136 @@ func TestTailscalePort(t *testing.T) {
 			t.Errorf("accepted conflicting Tailscale settings: %+v", tc)
 		}
 	}
+}
+
+func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
+	for _, state := range []service.State{service.Running, service.Loaded} {
+		t.Run("restarts active service after rotating and migrates saved setup", func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			oldTokenPath, err := tokenFilePath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := saveToken(oldTokenPath, "old-token-value"); err != nil {
+				t.Fatal(err)
+			}
+			saved := []setupChoice{{Mode: lan, Port: "8787"}}
+			if err := saveConnections("old-token-value", saved); err != nil {
+				t.Fatal(err)
+			}
+			oldReg, err := registryFor("old-token-value")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			origInspect := inspectServiceFn
+			origControl := controlServiceFn
+			origStopBridges := stopSetupBridgesFn
+			origRotate := rotateTokenFn
+			t.Cleanup(func() {
+				inspectServiceFn = origInspect
+				controlServiceFn = origControl
+				stopSetupBridgesFn = origStopBridges
+				rotateTokenFn = origRotate
+			})
+
+			var events []string
+			inspectServiceFn = func() service.State { return state }
+			controlServiceFn = func(action string) error {
+				events = append(events, "service:"+action)
+				if action == startCommand {
+					// Token and saved setup must already be updated before the service restarts.
+					if got := existingToken(""); got == "old-token-value" || got == "" {
+						t.Fatalf("service started before token was rotated: got %q", got)
+					}
+					migrated, err := savedConnections(existingToken(""))
+					if err != nil || !reflect.DeepEqual(migrated, saved) {
+						t.Fatalf("saved connections not migrated before service start: %+v (err=%v)", migrated, err)
+					}
+				}
+				return nil
+			}
+			stopSetupBridgesFn = func(tok string) error {
+				events = append(events, "stop-bridges:"+tok)
+				return nil
+			}
+			rotateTokenFn = func() (string, error) {
+				events = append(events, "rotate")
+				return rotateToken()
+			}
+
+			newTok, err := rotateAuthToken()
+			if err != nil {
+				t.Fatalf("rotateAuthToken() error = %v", err)
+			}
+			if newTok == "" || newTok == "old-token-value" {
+				t.Fatalf("unexpected rotated token %q", newTok)
+			}
+			wantEvents := []string{"service:stop", "stop-bridges:old-token-value", "rotate", "service:start"}
+			if !reflect.DeepEqual(events, wantEvents) {
+				t.Fatalf("events = %v, want %v", events, wantEvents)
+			}
+			if _, err := os.Stat(oldReg.choicesPath); !os.IsNotExist(err) {
+				t.Fatalf("old saved connections file was not removed: err=%v", err)
+			}
+		})
+	}
+
+	t.Run("does not start stopped or uninstalled service", func(t *testing.T) {
+		for _, state := range []service.State{service.Stopped, service.NotInstalled} {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			origInspect := inspectServiceFn
+			origControl := controlServiceFn
+			origStopBridges := stopSetupBridgesFn
+			origRotate := rotateTokenFn
+			t.Cleanup(func() {
+				inspectServiceFn = origInspect
+				controlServiceFn = origControl
+				stopSetupBridgesFn = origStopBridges
+				rotateTokenFn = origRotate
+			})
+
+			inspectServiceFn = func() service.State { return state }
+			controlServiceFn = func(action string) error {
+				t.Fatalf("unexpected service.Control(%q) for state %v", action, state)
+				return nil
+			}
+			stopSetupBridgesFn = func(string) error { return nil }
+			rotateTokenFn = rotateToken
+
+			if tok, err := rotateAuthToken(); err != nil || tok == "" {
+				t.Fatalf("rotateAuthToken() = (%q, %v)", tok, err)
+			}
+		}
+	})
+
+	t.Run("aborts rotation if stopping active service fails", func(t *testing.T) {
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		origInspect := inspectServiceFn
+		origControl := controlServiceFn
+		origStopBridges := stopSetupBridgesFn
+		origRotate := rotateTokenFn
+		t.Cleanup(func() {
+			inspectServiceFn = origInspect
+			controlServiceFn = origControl
+			stopSetupBridgesFn = origStopBridges
+			rotateTokenFn = origRotate
+		})
+
+		stopErr := errors.New("launchctl bootout failed")
+		inspectServiceFn = func() service.State { return service.Loaded }
+		controlServiceFn = func(string) error { return stopErr }
+		stopSetupBridgesFn = func(string) error {
+			t.Fatal("stopSetupBridges should not run when service stop fails")
+			return nil
+		}
+		rotateTokenFn = func() (string, error) {
+			t.Fatal("rotateToken should not run when service stop fails")
+			return "", nil
+		}
+
+		if _, err := rotateAuthToken(); !errors.Is(err, stopErr) {
+			t.Fatalf("rotateAuthToken() error = %v, want %v", err, stopErr)
+		}
+	})
 }

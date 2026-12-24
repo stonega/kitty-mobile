@@ -246,9 +246,17 @@ export async function saveFile(
   return file;
 }
 
+export function safeDecodePath(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 export async function inlineImage(ctx: Context, parent: FileInfo, raw: string, signal: AbortSignal) {
   if (!raw || raw.length > 2048 || /^(?:[a-z][\w+.-]*:|[~/])/i.test(raw)) return;
-  const path = decodeURIComponent(raw);
+  const path = safeDecodePath(raw);
   if (/^(?:[~/])|:\/\//.test(path)) return;
   const ext = path.split('.').pop()?.toLowerCase();
   if (!ext || !['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(ext)) return;

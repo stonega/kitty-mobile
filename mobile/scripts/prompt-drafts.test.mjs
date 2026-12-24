@@ -3,6 +3,7 @@ import test from 'node:test';
 import { draftKey, hasDraft, PromptDrafts } from '../src/lib/promptDrafts.ts';
 import {
   buildWindowFileUploadRequest,
+  fetchPlainText,
   formatByteSize,
   parseWindowFileUploadResult,
   PromptDeliveryError,
@@ -297,4 +298,50 @@ test('window file upload request builder, response parser, and byte formatter ha
   assert.equal(formatByteSize(1536), '1.5 KB');
   assert.equal(formatByteSize(15 * 1024), '15 KB');
   assert.equal(formatByteSize(2.5 * 1024 * 1024), '2.5 MB');
+});
+
+test('dismissing a floating image after a failed send removes it in a single dismissal', async () => {
+  const drafts = new PromptDrafts();
+  drafts.attach(a, image, true);
+  assert.equal(drafts.getAttachment(a), image);
+
+  await drafts.send(a, drafts.get(a), async () => {
+    throw new Error('network error');
+  });
+  assert.equal(drafts.get(a).failed, true);
+  assert.equal(drafts.get(a).image, image);
+
+  drafts.dismissAttachment(a);
+  assert.equal(drafts.get(a).failed, false);
+  assert.equal(drafts.get(a).image, null);
+  assert.equal(drafts.getFloatingImage(), null);
+  assert.equal(drafts.getAttachment(a), null);
+  assert.equal(drafts.getAttachment(b), null);
+
+  // Dismissing a distinct gallery image still keeps an unrelated floating image intact.
+  const newer = { ...image, fingerprint: 'img-new' };
+  const gallery = { ...image, source: 'gallery', fingerprint: 'gal-1' };
+  drafts.attach(a, newer, true);
+  drafts.attach(a, gallery);
+  drafts.dismissAttachment(a);
+  assert.equal(drafts.getAttachment(a), newer);
+});
+
+test('fetchPlainText returns lines as a string array matching /api/window/plain', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, 'http://localhost:8787/api/window/plain?socket=%2Ftmp%2Fkitty-a&id=7&extent=screen');
+    assert.equal(init.headers.Authorization, 'Bearer test-only');
+    return Response.json({
+      text: 'line 1\nline 2\n',
+      lines: ['line 1', 'line 2'],
+      cols: 80,
+      rows: 24,
+      title: 'shell',
+      cwd: '/tmp',
+    });
+  });
+
+  const res = await fetchPlainText(cfg, '/tmp/kitty-a', 7, 'screen');
+  assert.equal(res.text, 'line 1\nline 2\n');
+  assert.deepEqual(res.lines, ['line 1', 'line 2']);
 });

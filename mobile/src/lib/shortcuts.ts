@@ -117,10 +117,8 @@ export function normalizeShortcuts(raw: unknown): ShortcutItem[] {
 }
 
 export function formatKeySpecLabel(spec: string): string {
-  const parts = spec
-    .split('+')
-    .map((p) => p.trim())
-    .filter(Boolean);
+  const { modifiers, baseKey } = splitKeySpec(spec);
+  const parts = [...modifiers, ...(baseKey ? [baseKey] : [])];
   if (parts.length === 0) return '';
   const pretty: Record<string, string> = {
     ctrl: 'Ctrl',
@@ -152,14 +150,25 @@ export function formatKeySpecLabel(spec: string): string {
 }
 
 export function composeKeySpec(modifiers: KeyModifier[], baseKey: string): string {
-  const cleanKey = baseKey.trim().toLowerCase();
-  if (!cleanKey) return '';
-  const ordered = KEY_MODIFIERS.filter((m) => modifiers.includes(m));
-  return [...ordered, cleanKey].join('+');
+  const parsed = splitKeySpec(baseKey);
+  if (!parsed.baseKey) return '';
+  const combined = new Set<KeyModifier>([...modifiers, ...parsed.modifiers]);
+  const ordered = KEY_MODIFIERS.filter((m) => combined.has(m));
+  return [...ordered, parsed.baseKey].join('+');
 }
 
 export function splitKeySpec(spec: string): { modifiers: KeyModifier[]; baseKey: string } {
-  const parts = spec
+  const trimmed = spec.trim();
+  if (!trimmed) {
+    return { modifiers: [], baseKey: '' };
+  }
+  if (trimmed === '+') {
+    return { modifiers: [], baseKey: '+' };
+  }
+  // Preserve a literal '+' key at the end (e.g. "ctrl++", "ctrl + +", "++").
+  const hasTrailingPlus = /\+\s*\+$/.test(trimmed);
+  const body = hasTrailingPlus ? trimmed.replace(/\s*\+\s*\+$/, '') : trimmed;
+  const parts = body
     .split('+')
     .map((p) => p.trim().toLowerCase())
     .filter(Boolean);
@@ -172,6 +181,9 @@ export function splitKeySpec(spec: string): { modifiers: KeyModifier[]; baseKey:
     } else {
       rest.push(part);
     }
+  }
+  if (hasTrailingPlus) {
+    rest.push('+');
   }
   return { modifiers, baseKey: rest.join('+') };
 }

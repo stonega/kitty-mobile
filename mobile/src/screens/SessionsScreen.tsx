@@ -99,9 +99,12 @@ function getWindowKey(socket: string, windowId: number): string {
 
 function getWindowBadge(win: KittyWindow): { label: string; isRunning: boolean; isAI: boolean } {
   const proc = getPrimaryProcessName(win.foreground_processes, win.cmdline);
-  const ps = win.program_status?.[0];
+  const ps = win.program_status?.find((entry) => entry?.app) ?? win.program_status?.[0];
   const app = ps?.app || proc;
-  const isAI = AI_APPS.has(app.toLowerCase()) || AI_APPS.has(proc.toLowerCase());
+  const isAI =
+    AI_APPS.has(app.toLowerCase()) ||
+    AI_APPS.has(proc.toLowerCase()) ||
+    Boolean(win.program_status?.some((entry) => entry?.app && AI_APPS.has(entry.app.toLowerCase())));
   const isRunning = isWindowRunning(win);
   return { label: app, isRunning, isAI };
 }
@@ -872,7 +875,7 @@ export function SessionsScreen({
         void sendWindowText(config, launchTarget.socket, id, initialCmd, true).catch(() => {});
       }
       // The launch succeeded even if the bridge couldn't identify the new pane.
-      showNotice(modeConfig.notice);
+      showNotice(t(modeConfig.noticeKey));
       void load(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : t('sessions.errLaunch'));

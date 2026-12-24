@@ -18,8 +18,17 @@ import {
   pageSize,
   inlineImage,
   release,
+  safeDecodePath,
   saveFile,
 } from '../src/lib/preview/client.ts';
+import {
+  applyEditorChange,
+  createEditorHistory,
+  insertEditorToken,
+  MAX_EDITOR_HISTORY,
+  redoEditorChange,
+  undoEditorChange,
+} from '../src/lib/preview/textEditorState.ts';
 import { previewPage } from '../src/lib/preview/page.ts';
 
 test('terminal paths preserve exact ranges and parse line/column suffixes', () => {
@@ -357,4 +366,69 @@ test('editable file detection, full text read, and optimistic save handle limits
   await assert.rejects(saveFile(ctx, file.path, 'hello world', signal, 'v1'), /changed/);
 
   await assert.rejects(saveFile(ctx, file.path, 'a'.repeat(maxEditSize + 1), signal, 'v1'), /limit/);
+});
+
+test('safeDecodePath and inlineImage handle literal percent signs without throwing URIError', async (t) => {
+  assert.equal(safeDecodePath('100%_coverage.png'), '100%_coverage.png');
+  assert.equal(safeDecodePath('sub/my%20chart.png'), 'sub/my chart.png');
+  assert.equal(safeDecodePath('discount_50%.md'), 'discount_50%.md');
+
+  const openedPaths = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (url.endsWith('/api/preview/open')) {
+      const body = JSON.parse(options.body);
+      openedPaths.push(body.path);
+      return Response.json({ ...file, path: '/tmp/work/' + body.path, kind: 'image', size: 3 });
+    }
+    if (options?.method === 'DELETE') {
+      return new Response(null, { status: 204 });
+    }
+    return new Response(new Uint8Array([1, 2, 3]));
+  });
+
+  const dataUri = await inlineImage(ctx, file, '100%_coverage.png', signal);
+  assert.equal(dataUri, 'data:image/png;base64,AQID');
+  assert.deepEqual(openedPaths, ['100%_coverage.png']);
+});
+
+test('text editor history updates are pure, bounded, and insertEditorToken honors bracket offset', () => {
+  let state = createEditorHistory('hello');
+  // Pure reducers return identical results when invoked twice (StrictMode safety).
+  const once = applyEditorChange(state, 'hello world');
+  const twice = applyEditorChange(state, 'hello world');
+  assert.deepEqual(once, twice);
+  assert.equal(once.undoStack.length, 1);
+
+  state = applyEditorChange(once, 'hello world!');
+  state = undoEditorChange(state);
+  assert.equal(state.draft, 'hello world');
+  assert.deepEqual(state.undoStack, ['hello']);
+  assert.deepEqual(state.redoStack, ['hello world!']);
+
+  state = redoEditorChange(state);
+  assert.equal(state.draft, 'hello world!');
+  assert.deepEqual(state.undoStack, ['hello', 'hello world']);
+  assert.deepEqual(state.redoStack, []);
+
+  // Bound undo history to MAX_EDITOR_HISTORY entries.
+  let bounded = createEditorHistory('v0');
+  for (let i = 1; i <= MAX_EDITOR_HISTORY + 10; i++) {
+    bounded = applyEditorChange(bounded, `v${i}`);
+  }
+  assert.equal(bounded.undoStack.length, MAX_EDITOR_HISTORY);
+  assert.equal(bounded.undoStack[0], 'v10');
+
+  // Quick-token insertion honors bracket cursor offset and replaces selected text.
+  assert.deepEqual(insertEditorToken('fn', { start: 2, end: 2 }, '()', 1), {
+    text: 'fn()',
+    cursor: 3,
+  });
+  assert.deepEqual(insertEditorToken('let x = old;', { start: 8, end: 11 }, '{}', 1), {
+    text: 'let x = {};',
+    cursor: 9,
+  });
+  assert.deepEqual(insertEditorToken('abc', { start: 1, end: 1 }, '  '), {
+    text: 'a  bc',
+    cursor: 3,
+  });
 });
