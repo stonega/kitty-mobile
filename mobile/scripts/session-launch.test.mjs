@@ -38,6 +38,10 @@ test('launch dialog sends distinct desktop window, tab, and split requests', asy
     { type: 'window', location: 'hsplit' },
     { type: 'window', location: 'vsplit' },
   ]);
+  assert.deepEqual(
+    LAUNCH_MODES.map((m) => m.noticeKey),
+    ['sessions.noticeTab', 'sessions.noticeWindow', 'sessions.noticeHsplit', 'sessions.noticeVsplit']
+  );
 });
 
 test('new tab inherits the active pane of the selected OS window across desktop focus changes', async (t) => {

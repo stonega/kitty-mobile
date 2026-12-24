@@ -241,6 +241,8 @@ export function TerminalScreen({
     };
   }, []);
 
+  const hasLiveOutput = liveAnsi.trim().length > 0;
+
   useEffect(() => {
     if (!initialCommand || !connected) return;
     const runToken = `${sessionKey}::${initialCommand}`;
@@ -265,7 +267,7 @@ export function TerminalScreen({
     };
 
     // Wait for the shell to render its initial prompt, with a short fallback for blank screens.
-    const delayMs = liveAnsi.trim().length > 0 ? 80 : 450;
+    const delayMs = hasLiveOutput ? 80 : 450;
     const timer = setTimeout(execute, delayMs);
     return () => {
       cancelled = true;
@@ -274,7 +276,7 @@ export function TerminalScreen({
   }, [
     initialCommand,
     connected,
-    liveAnsi,
+    hasLiveOutput,
     sessionKey,
     onConsumeInitialCommandRef,
     configRef,
@@ -1077,7 +1079,7 @@ export function TerminalScreen({
         }),
       });
       if (!res.ok) {
-        let message = `Failed to rename (HTTP ${res.status})`;
+        let message = `${t('sessions.errRename')} (HTTP ${res.status})`;
         try {
           const data = (await res.json()) as { error?: string };
           if (data?.error) message = data.error;
@@ -1090,7 +1092,7 @@ export function TerminalScreen({
       setRenameOpen(false);
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     } catch (err) {
-      setRenameError(err instanceof Error ? err.message : 'Rename failed');
+      setRenameError(err instanceof Error ? err.message : t('sessions.errRename'));
     } finally {
       setRenaming(false);
     }
@@ -1230,7 +1232,7 @@ export function TerminalScreen({
         <View style={styles.headerTopRow}>
           <TouchableOpacity
             onPress={onBack}
-            accessibilityLabel="Back to sessions"
+            accessibilityLabel={t('common.back')}
             style={[styles.backBtn, isLandscape && styles.backBtnLandscape]}
           >
             <Ionicons name="chevron-back" size={22} color={palette.text} />
@@ -1240,7 +1242,7 @@ export function TerminalScreen({
             activeOpacity={0.7}
             onPress={openRenameModal}
             style={styles.titleBlock}
-            accessibilityLabel="Rename window"
+            accessibilityLabel={t('sessions.renameTitle')}
           >
             <View style={styles.titleRow}>
               <View

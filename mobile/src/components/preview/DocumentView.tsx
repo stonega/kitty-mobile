@@ -9,6 +9,7 @@ import {
   pageSize,
   readDocument,
   release,
+  safeDecodePath,
   type FileInfo,
   type Context,
   type Document,
@@ -92,7 +93,7 @@ function Page({
         void Clipboard.setStringAsync(msg.text);
       else if (typeof msg.path === 'string' && msg.path.length <= 4096) {
         if (msg.type === 'link') {
-          const link = parseTarget(/^file:/i.test(msg.path) ? msg.path : decodeURIComponent(msg.path));
+          const link = parseTarget(/^file:/i.test(msg.path) ? msg.path : safeDecodePath(msg.path));
           if (link) onLink(link);
         } else if (msg.type === 'image' && Number.isInteger(msg.index) && msg.index >= 0 && msg.index < 8) {
           const signal = controller.current?.signal;

@@ -1224,7 +1224,10 @@ export function SettingsScreen({
                 <Text style={[styles.label, { color: palette.text }]}>{t('settings.remoteUrlLabel')}</Text>
                 <TextInput
                   value={remoteUrl}
-                  onChangeText={(remoteUrl) => setDraft({ ...draft, remoteUrl })}
+                  onChangeText={(remoteUrl) => {
+                    setDraft({ ...draft, remoteUrl });
+                    if (statusMsg?.synced) setStatusMsg(null);
+                  }}
                   placeholder="https://kitty.example.com"
                   placeholderTextColor={palette.textMuted}
                   autoCapitalize="none"
@@ -1247,6 +1250,7 @@ export function SettingsScreen({
                         const updated = [...localFields];
                         updated[index] = value;
                         setDraft({ ...draft, localUrls: updated });
+                        if (statusMsg?.synced) setStatusMsg(null);
                       }}
                       accessibilityLabel={`${t('settings.lanUrlLabel')} ${index + 1}`}
                       placeholder="http://192.168.1.10:8787"
@@ -1263,10 +1267,13 @@ export function SettingsScreen({
                       <TouchableOpacity
                         accessibilityRole="button"
                         accessibilityLabel={t('settings.removeLanUrl', { index: index + 1 })}
-                        onPress={() => setDraft({
-                          ...draft,
-                          localUrls: localFields.filter((_, i) => i !== index),
-                        })}
+                        onPress={() => {
+                          setDraft({
+                            ...draft,
+                            localUrls: localFields.filter((_, i) => i !== index),
+                          });
+                          if (statusMsg?.synced) setStatusMsg(null);
+                        }}
                         style={styles.profileActionBtn}
                       >
                         <Ionicons name="remove-circle-outline" size={20} color={palette.danger} />
@@ -1276,7 +1283,10 @@ export function SettingsScreen({
                 ))}
                 <TouchableOpacity
                   accessibilityRole="button"
-                  onPress={() => setDraft({ ...draft, localUrls: [...localFields, ''] })}
+                  onPress={() => {
+                    setDraft({ ...draft, localUrls: [...localFields, ''] });
+                    if (statusMsg?.synced) setStatusMsg(null);
+                  }}
                   style={[styles.lanRow, { alignSelf: 'flex-start', paddingVertical: 6 }]}
                 >
                   <Ionicons name="add-circle-outline" size={18} color={palette.accent} />
@@ -1293,7 +1303,11 @@ export function SettingsScreen({
                 <Text style={[styles.label, { color: palette.text }]}>Auth Token</Text>
                 <TextInput
                   value={token}
-                  onChangeText={(token) => setDraft({ ...draft, token })}
+                  editable={!testing}
+                  onChangeText={(token) => {
+                    setDraft({ ...draft, token });
+                    if (statusMsg?.synced) setStatusMsg(null);
+                  }}
                   placeholder={t('settings.tokenPlaceholder')}
                   placeholderTextColor={palette.textMuted}
                   autoCapitalize="none"

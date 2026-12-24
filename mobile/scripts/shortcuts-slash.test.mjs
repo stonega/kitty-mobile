@@ -106,6 +106,22 @@ test('key spec helpers compose, split, format, and create custom shortcuts clean
   assert.equal(createCustomShortcut({ label: 'Empty', type: 'text', text: '', group: 'primary' }), null);
 });
 
+test('key spec helpers preserve literal + key and avoid duplicate modifiers', () => {
+  assert.deepEqual(splitKeySpec('+'), { modifiers: [], baseKey: '+' });
+  assert.deepEqual(splitKeySpec('ctrl++'), { modifiers: ['ctrl'], baseKey: '+' });
+  assert.deepEqual(splitKeySpec('Ctrl + Shift + +'), { modifiers: ['ctrl', 'shift'], baseKey: '+' });
+  assert.equal(composeKeySpec(['ctrl'], '+'), 'ctrl++');
+  assert.equal(composeKeySpec([], '+'), '+');
+  assert.equal(formatKeySpecLabel('ctrl++'), 'Ctrl++');
+  assert.equal(formatKeySpecLabel('+'), '+');
+  assert.equal(formatKeySpecLabel('ctrl'), 'Ctrl');
+
+  assert.equal(composeKeySpec(['ctrl'], 'ctrl+k'), 'ctrl+k');
+  assert.equal(composeKeySpec(['alt'], 'ctrl+alt+shift+k'), 'ctrl+alt+shift+k');
+  assert.equal(composeKeySpec(['ctrl', 'shift'], 'shift+ctrl++'), 'ctrl+shift++');
+  assert.equal(composeKeySpec(['ctrl'], 'ctrl'), '');
+});
+
 test('slash commands cover full categories, deduplicate custom overrides, and filter accurately', () => {
   assert.ok(BUILTIN_SLASH_COMMANDS.length >= 30);
   const uniqueNames = new Set(BUILTIN_SLASH_COMMANDS.map((c) => c.command.toLowerCase()));

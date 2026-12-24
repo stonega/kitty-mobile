@@ -158,12 +158,9 @@ func main() {
 	}
 
 	if *doRotateToken {
-		if err := stopSetupBridges(existingToken("")); err != nil {
-			log.Fatal(err)
-		}
-		newToken, err := rotateToken()
+		newToken, err := rotateAuthToken()
 		if err != nil {
-			log.Fatalf("failed to rotate auth token: %v", err)
+			log.Fatal(err)
 		}
 		fmt.Println(newToken)
 		return
@@ -455,6 +452,57 @@ func saveToken(tokenPath, t string) error {
 		return err
 	}
 	return os.WriteFile(tokenPath, []byte(t+"\n"), 0o600)
+}
+
+var (
+	inspectServiceFn   = func() service.State { return service.Inspect(service.Config{}) }
+	controlServiceFn   = func(action string) error { return service.Control(service.Config{}, action) }
+	stopSetupBridgesFn = stopSetupBridges
+	rotateTokenFn      = rotateToken
+)
+
+func rotateAuthToken() (string, error) {
+	oldToken := existingToken("")
+	svcState := inspectServiceFn()
+	svcRunning := svcState == service.Running || svcState == service.Loaded
+	if svcRunning {
+		// Stop the user service before rotating so launchd KeepAlive cannot respawn
+		// a daemon with the old token and systemd is cleanly restarted afterward.
+		if err := controlServiceFn(stopCommand); err != nil {
+			return "", fmt.Errorf("stop user service before rotating auth token: %w", err)
+		}
+	}
+	if err := stopSetupBridgesFn(oldToken); err != nil {
+		return "", err
+	}
+	var saved []setupChoice
+	var oldChoicesPath string
+	if oldToken != "" {
+		if choices, err := savedConnections(oldToken); err == nil && len(choices) > 0 {
+			saved = choices
+			if reg, err := registryFor(oldToken); err == nil {
+				oldChoicesPath = reg.choicesPath
+			}
+		}
+	}
+	newToken, err := rotateTokenFn()
+	if err != nil {
+		return "", fmt.Errorf("failed to rotate auth token: %w", err)
+	}
+	if len(saved) > 0 {
+		if err := saveConnections(newToken, saved); err != nil {
+			return "", fmt.Errorf("rotated auth token but could not migrate saved connections: %w", err)
+		}
+		if oldChoicesPath != "" {
+			_ = os.Remove(oldChoicesPath)
+		}
+	}
+	if svcRunning {
+		if err := controlServiceFn(startCommand); err != nil {
+			return "", fmt.Errorf("rotated auth token but could not restart user service: %w", err)
+		}
+	}
+	return newToken, nil
 }
 
 func rotateToken() (string, error) {

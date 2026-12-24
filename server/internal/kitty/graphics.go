@@ -10,6 +10,7 @@ import (
 	"image"
 	"image/png"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"time"
@@ -20,7 +21,22 @@ import (
 //go:embed graphics.py
 var graphicsKitten []byte
 
-var errLayoutChanged = errors.New("kitty graphics layout changed during capture")
+var (
+	errLayoutChanged      = errors.New("kitty graphics layout changed during capture")
+	graphicsLayoutTimeout = 3 * time.Second
+	graphicsPollInterval  = 400 * time.Millisecond
+)
+
+func isTransientGraphicsError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
 
 // Graphics is a transparent overlay positioned in fractional terminal cells.
 type Graphics struct {
@@ -90,10 +106,23 @@ func WatchGraphics(ctx context.Context, socket string, id int, emit func(*Graphi
 	var lastCapture time.Time
 	var last *Graphics
 	for ctx.Err() == nil {
-		layout, err := source.layout(ctx)
+		layoutCtx, layoutCancel := context.WithTimeout(ctx, graphicsLayoutTimeout)
+		layout, err := source.layout(layoutCtx)
+		layoutCancel()
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if isTransientGraphicsError(err) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(graphicsPollInterval):
+				}
+				continue
+			}
 			// The remote control policy may forbid custom kittens.
-			if last != nil && ctx.Err() == nil {
+			if last != nil {
 				_ = emit(nil)
 			}
 			return
@@ -118,7 +147,7 @@ func WatchGraphics(ctx context.Context, socket string, id int, emit func(*Graphi
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(400 * time.Millisecond):
+		case <-time.After(graphicsPollInterval):
 		}
 	}
 }

@@ -107,5 +107,16 @@ test('recognizes running states from both status and program_status', () => {
   assert.equal(isWindowRunning({ id: 1, program_status: [{ state: 'busy' }] }), true);
   assert.equal(isWindowRunning({ id: 1, program_status: [{ state: 'Working' }] }), true);
   assert.equal(isWindowRunning({ id: 1, program_status: [{ state: 'thinking' }] }), true);
-  assert.equal(isWindowRunning({ id: 1, status: 'idle', program_status: [{ state: 'idle' }] }), false);
+  assert.equal(
+    isWindowRunning({
+      id: 1,
+      status: 'idle',
+      program_status: [{ app: 'shell', state: 'idle' }, { app: 'codex', state: 'thinking' }],
+    }),
+    true
+  );
+  assert.equal(
+    isWindowRunning({ id: 1, status: 'idle', at_prompt: false, program_status: [{ state: 'idle' }] }),
+    false
+  );
 });

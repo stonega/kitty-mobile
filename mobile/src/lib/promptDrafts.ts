@@ -174,6 +174,9 @@ export class PromptDrafts {
       return;
     }
     if (current.image) {
+      if (this.floatingImage === current.image) {
+        this.floatingImage = null;
+      }
       this.update(key, { image: null, failed: false, failedReason: undefined });
       return;
     }

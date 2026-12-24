@@ -541,7 +541,7 @@ export async function sendWindowImage(
 
 export interface PlainTextResponse {
   text: string;
-  lines: number;
+  lines: string[];
   cols?: number;
   rows?: number;
   title?: string;

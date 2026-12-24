@@ -10,14 +10,12 @@ export function getWindowTrackingKey(socket: string, windowId: number): string {
   return `${socket}::${windowId}`;
 }
 
+const ACTIVE_PROGRAM_STATES = new Set(['running', 'busy', 'working', 'thinking']);
+
 export function isWindowRunning(win: KittyWindow): boolean {
-  const state = (win.program_status?.[0]?.state || '').toLowerCase();
-  return (
-    win.status === 'running' ||
-    state === 'running' ||
-    state === 'busy' ||
-    state === 'working' ||
-    state === 'thinking'
+  if (win.status === 'running') return true;
+  return Boolean(
+    win.program_status?.some((ps) => ACTIVE_PROGRAM_STATES.has((ps?.state || '').toLowerCase()))
   );
 }
 
