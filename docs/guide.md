@@ -22,18 +22,18 @@ Use your regular account on the computer running Kitty. **No sign-up or domain i
 curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
 ```
 
-The [installer](../scripts/install.sh) installs `kitty-bridge` and `cloudflared`, then runs `kitty-bridge setup` in your current terminal. Use **↑/↓** or a shortcut to select an option and press **Enter** to confirm. Each step stays in the terminal history.
+The [installer](../scripts/install.sh) installs `kitty-bridge` and runs `kitty-bridge setup` in your current terminal (`cloudflared` is downloaded on demand only if you enable Cloudflare). Use **↑/↓** to select an option and press **Enter** to confirm.
 
-1. Review the proposed changes to `kitty.conf`. Choose **Y · Allow** to proceed or **Q · Quit** to exit without changes. If settings may conflict, a second prompt defaults to **Quit**. Choose **Y · Confirm** to override the listed settings. Setup backs up an existing file before appending the changes, then tries to open a new Kitty window. Continue setup in the original window.
-2. In **Configure connections**, use **↑↓** to move, **Space** to toggle a connection and **Enter** to edit its settings. The fourth row is **LAN · Same Wi-Fi**, enabled by default for trusted networks. You can change its port or disable it. For LAN only, leave all remote connections off and choose **C · Continue**. Setup guides you through missing provider settings. Review shows which connections are running and which are pending. If a bridge is running, you can scan its current QR here.
-3. Start all enabled connections together or save the settings for later. If the bridge is running, **Restart now** applies the changes. **Keep running** shows the current QR without saving changes.
-4. Scan the [pairing QR](#pair-your-phone) when it appears. Setup prints scanning instructions and returns to the shell. The pixel cat blinks in Kitty. Other terminals show a text QR. Keep the QR and terminal history private.
+1. **Step 1 · Kitty:** Review any proposed changes to `kitty.conf`. Choose **Allow and continue** to proceed or **Cancel setup** to exit without changes. If settings may conflict, a second prompt defaults to **Cancel setup**; choose **Confirm override** to override the listed settings. Setup backs up an existing file before appending the changes. Restart Kitty afterward so the new socket settings take effect.
+2. **Step 2 · Connections:** Use **↑/↓** to move, **Space** to toggle a connection, and **Enter** to edit its port or provider settings. **LAN · Same Wi-Fi** is listed first and enabled by default for trusted networks. For LAN only, leave remote connections off and choose **Continue to review →**. Setup guides you through any missing Tailscale or Cloudflare settings.
+3. **Step 3 · Review & Apply:** Check your enabled connections in phone priority order, then choose **Save and start bridge** (or **Save and restart bridge** if already running), **Save only**, or **Back to connections** to adjust.
+4. **Step 4 · Done:** Scan the [pairing QR](#pair-your-phone) when it appears. Setup prints scanning instructions and returns to the shell. The pixel cat blinks in Kitty. Other terminals show a text QR. Keep the QR and terminal history private.
 
 The installer finishes by showing the installation folder (default `~/.local/bin`). If the folder is missing from `PATH`, run the printed `export` command now. Add the same line to `~/.zshrc` for zsh or `~/.bashrc` for bash so new terminals can find `kitty-bridge`.
 
 You can close the setup terminal. The background bridge runs until you run `kitty-bridge stop` (and enables login autostart when systemd or launchd is available). If you saved the settings for later, run `kitty-bridge start` and then `kitty-bridge` to pair. For service details, see [Background service](reference.md#background-service).
 
-Already installed? Run `~/.local/bin/kitty-bridge` to show the pairing QR directly and press **C** to update connections, **S** to start/stop, or **M** to manage autostart and installation. Run `~/.local/bin/kitty-bridge setup --dry-run` to check settings or `~/.local/bin/kitty-bridge setup` to repeat setup.
+Already installed? Run `~/.local/bin/kitty-bridge` for the **View UI** (status & pairing QR) and press **Enter** to open the **↑/↓** menu (start/stop/restart, run setup, autostart, language, maintenance) or **Space** to hide/show the QR. Run `~/.local/bin/kitty-bridge setup --dry-run` to check settings or `~/.local/bin/kitty-bridge setup` for the step-by-step **Setup UI**.
 
 | Connection | `setup` | Regular picker | When to use it |
 | --- | --- | --- | --- |
@@ -236,11 +236,11 @@ Only pair trusted computers. ADB grants shell, app installation and screenshot a
 | `kitty-bridge start` | Start the saved background connections. Older setup profiles also gain LAN by default unless explicitly disabled. Run `kitty-bridge setup` first on a new computer. |
 | `kitty-bridge restart` | Restart the background connections, or start them if stopped. A Quick Tunnel gets a new address. |
 | `kitty-bridge stop` | Stop the background connections and keep their settings. |
-| `kitty-bridge` | Show the pairing QR directly with live connections in phone priority order. Press **C** to update connections, **P** to hide/show QR, **S** to start/stop, **M** to manage autostart and installation, or **Q** to quit while leaving the bridge running. |
+| `kitty-bridge` | Open the View UI showing live status, pairing QR, and active connections in phone priority order. Press **Enter** to open the **↑/↓** menu (start/stop/restart, run setup, autostart, language, maintenance), **Space** to hide/show the QR, or **Q** to quit while leaving the bridge running. |
 
 These commands manage the background connections for the current token together. With no setup connections, the start, restart and stop commands control the [installed user service](reference.md#background-service) if present.
 
-Run `kitty-bridge` and press **A → M** for **Manage installation**, or run one command below. Stop any foreground bridges first. Add `--dry-run` to review an action without changing anything.
+Run `kitty-bridge`, press **Enter** and choose **Maintenance…**, or run one command below. Stop any foreground bridges first. Add `--dry-run` to review an action without changing anything.
 
 | Command | Effect |
 | --- | --- |

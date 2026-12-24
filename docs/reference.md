@@ -11,7 +11,7 @@ Starting with v0.16.0, each release includes standalone `kitty-bridge_<os>_<arch
 | Flag | Environment Variable | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `--install-dir DIR` | `INSTALL_DIR` | `$HOME/.local/bin` | Binary installation directory |
-| `--setup` |  | off | Install cloudflared if missing and run `kitty-bridge setup`. Without a terminal, print the command and leave Kitty settings unchanged. |
+| `--setup` |  | off | Run `kitty-bridge setup` (`cloudflared` is downloaded on demand only when enabling Cloudflare). Without a terminal, print the command and leave Kitty settings unchanged. |
 | `--lan` |  | off | Configure Kitty and start foreground pairing on a trusted LAN |
 | `--tailscale` |  | off | Configure Kitty and pair over private HTTPS through an installed Tailscale client. Connect both devices to one tailnet first. |
 | `--tunnel` |  | off | Add cloudflared and start foreground pairing over LAN and a public Quick Tunnel. Review existing Cloudflare configs manually. |
@@ -98,7 +98,7 @@ Setup checks `KITTY_CONF` first, then `KITTY_CONFIG_DIRECTORY/kitty.conf`, then 
 
 If the proposed lines could override existing or included settings, setup asks for confirmation with **Quit** selected. Choose **Y · Confirm** and press **Enter** to proceed. Setup backs up an existing `kitty.conf` and appends the reviewed lines, leaving included files untouched. If only **Quit** is available, check the reported issue and run setup again.
 
-Kitty creates its remote control socket at startup. After writing `kitty.conf`, interactive setup and the installer try to open a separate Kitty process with the updated file. Existing sessions stay open. Continue setup in the original terminal and use the new window for shared sessions. SSH sessions and noninteractive installs skip the automatic launch. If no window appears, [start a new Kitty process](guide.md#pair-your-phone) on the desktop.
+Kitty creates its remote control socket at startup. After `kitty-bridge setup` updates `kitty.conf`, restart Kitty so the new remote control settings take effect.
 
 **Configure connections** lists **1** Tailscale, **2** Cloudflare Named Tunnel, **3** Cloudflare Quick Tunnel and **4** LAN. These numbers are setup shortcuts. Review and the QR details show LAN first to match the phone. Use **↑↓** to move, **Space** to toggle the highlighted connection and **Enter** to edit it. Toggling preserves the port and hostname and leaves running connections alone until you confirm changes. In the editor, use **P** to change the port where available. Use **L** to switch languages and **Q** to quit. Select **C · Continue** to review the whole list.
 
@@ -130,7 +130,7 @@ The older `-tunnel` mode retains its LAN listener and named tunnel detection.
 
 ### Pairing and bridge commands
 
-Run `kitty-bridge` in a private terminal to open the pairing QR UI directly. Alongside the code, it shows the computer name, each live connection type and URL in phone priority order, Kitty socket count, and autostart status. Saved connections that are still pending are omitted. Press **C** to update connections, **P** to hide/show the QR, **S** to start/stop, **M** to manage autostart or installation, or **Q** to quit while leaving the bridge running.
+Run `kitty-bridge` in a private terminal to open the **View UI** directly. Alongside the pairing QR, it shows the computer name, each live or pending connection in phone priority order, Kitty socket count, and autostart status. Press **Enter** to open the **↑/↓** menu (Start/Stop/Restart, Run setup, Autostart, Language, Maintenance…), **Space** to hide/show the QR, or **Q** to quit while leaving the bridge running. Run `kitty-bridge setup` for the dedicated 4-step **Setup UI** (`1 Kitty → 2 Connections → 3 Review → 4 Done`).
 
 | Command | Action |
 | --- | --- |

@@ -53,32 +53,38 @@ func TestMaintenanceFlags(t *testing.T) {
 
 func TestMaintenanceMenu(t *testing.T) {
 	key := func(r rune) tea.KeyPressMsg { return tea.KeyPressMsg{Code: r} }
-	m := &uiModel{page: home, zh: true, port: "8787", height: 24, width: 80}
-	m.Update(key('m'))
-	if m.page != manageBridge || !strings.Contains(m.View().Content, "永久删除配置") || !strings.Contains(m.View().Content, "开机自启") {
-		t.Fatal("missing maintenance menu")
-	}
+	m := &uiModel{page: home, zh: true, port: "8787", height: 28, width: 80}
 	m.Update(key(tea.KeyEnter))
-	if m.maintenance.action != "" || m.nextAction != actionNone {
-		t.Fatal("Enter must not choose a default action")
+	if m.page != menuPage || !strings.Contains(m.View().Content, "安装与维护…") {
+		t.Fatalf("Enter from home should open menu with Maintenance, got page=%v:\n%s", m.page, m.View().Content)
+	}
+	selectMenuItem(t, m, "maintenance")
+	if m.page != maintenancePage || !strings.Contains(m.View().Content, "卸载并删除配置") || !strings.Contains(m.View().Content, "重装当前版本") {
+		t.Fatalf("missing maintenance submenu:\n%s", m.View().Content)
+	}
+	// Esc goes back to menuPage, second Esc goes back to home.
+	m.Update(key(tea.KeyEsc))
+	if m.page != menuPage {
+		t.Fatal("Esc from maintenancePage should return to menuPage")
 	}
 	m.Update(key(tea.KeyEsc))
 	if m.page != home {
-		t.Fatal("Esc should return to home")
+		t.Fatal("Esc from menuPage should return to home")
 	}
-	m1 := &uiModel{page: manageBridge}
-	if _, cmd := m1.Update(key('1')); cmd == nil || m1.nextAction != actionToggleAutostart {
-		t.Fatalf("choice 1 should toggle autostart, got %+v", m1.nextAction)
+
+	// Selecting Back item returns to menuPage without triggering any action.
+	m.page = maintenancePage
+	m.cursor = 0
+	selectMenuItem(t, m, "back")
+	if m.page != menuPage || m.maintenance.action != "" {
+		t.Fatal("Back should return to menuPage without selecting a maintenance action")
 	}
-	m2 := &uiModel{page: manageBridge}
-	if _, cmd := m2.Update(key('2')); cmd == nil || m2.nextAction != actionRestartBridge {
-		t.Fatalf("choice 2 should restart bridge, got %+v", m2.nextAction)
-	}
-	for i, want := range []string{reinstall, resetConfig, uninstall, purge} {
-		m := &uiModel{page: manageBridge}
-		_, cmd := m.Update(key(rune('3' + i)))
-		if cmd == nil || m.maintenance.action != want || m.maintenance.yes {
-			t.Fatalf("choice %d must still require confirmation, got %+v", i+3, m.maintenance)
+
+	for _, want := range []string{reinstall, resetConfig, uninstall, purge} {
+		sub := &uiModel{page: maintenancePage, port: "8787", height: 28, width: 80}
+		cmd := selectMenuItem(t, sub, want)
+		if cmd == nil || sub.maintenance.action != want || sub.maintenance.yes {
+			t.Fatalf("selecting %q must still require confirmation, got %+v", want, sub.maintenance)
 		}
 	}
 }

@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 	"golang.org/x/sys/unix"
 )
 
@@ -118,9 +119,13 @@ type advertisedRoutes struct {
 	Listener        string
 	Background      bool
 	CloudflareNamed bool `json:",omitempty"`
+	Tailscale       bool `json:",omitempty"`
 }
 
 func (a advertisedRoutes) addresses() []string {
+	if a.Tailscale {
+		return []string{a.Remote, ""}
+	}
 	if a.Listener != "" {
 		a.Local = deriveLANURL(a.Listener, getOutboundIP)
 	}
@@ -135,12 +140,16 @@ func (d *device) publish(pair pairingPayload, addr string) (func(), error) {
 }
 
 func (d *device) register(pair pairingPayload, addr string, background bool) (string, func(), error) {
+	return d.registerRoute(pair, addr, background, false)
+}
+
+func (d *device) registerRoute(pair pairingPayload, addr string, background, isTailscale bool) (string, func(), error) {
 	f, err := os.CreateTemp(d.dir, d.prefix)
 	if err != nil {
 		return "", nil, err
 	}
 	release := func() { os.Remove(f.Name()); f.Close() }
-	routes := advertisedRoutes{Remote: pair.URL, Local: pair.LocalURL, Listener: addr, Background: background}
+	routes := advertisedRoutes{Remote: pair.URL, Local: pair.LocalURL, Listener: addr, Background: background, Tailscale: isTailscale}
 	routes.CloudflareNamed = slices.Contains(pair.CloudflareNamed, pair.URL)
 	if pair.LocalURL == pair.URL {
 		routes.Remote = ""
@@ -237,7 +246,7 @@ func (d routeRegistry) liveRoutes() (routes []liveRoute) {
 				mode = lan
 			case strings.HasSuffix(host, ".trycloudflare.com"):
 				mode = quickTunnel
-			case strings.HasSuffix(host, ".ts.net"):
+			case record.Tailscale || strings.HasSuffix(host, ".ts.net") || tunnel.IsTailscaleIP(host):
 				mode = tailnet
 			case record.CloudflareNamed:
 				mode = namedTunnel

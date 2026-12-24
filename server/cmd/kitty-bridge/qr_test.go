@@ -82,7 +82,7 @@ func TestKittyImagePairing(t *testing.T) {
 	m.info.pair = pair
 	m.Update(tea.ImageSupportMsg{Protocol: tea.ImageProtocolKitty, CellWidth: 10, CellHeight: 20})
 	view := m.View()
-	if view.AltScreen || len(view.Images) != 1 || !strings.Contains(view.Content, "Connections") ||
+	if view.AltScreen || len(view.Images) != 1 || !strings.Contains(view.Content, "Scan in Kitty Mobile") ||
 		strings.Contains(view.Content, "████") || strings.Contains(view.Content, m.info.pair.Token) {
 		t.Fatal("expected one inline image and pairing instructions")
 	}
@@ -100,11 +100,11 @@ func TestKittyImagePairing(t *testing.T) {
 		}
 	}
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
-	press(m, 'p')
+	press(m, ' ')
 	if m.qrImage != nil || len(m.View().Images) != 0 || !strings.Contains(m.View().Content, "Show QR") {
 		t.Fatal("hidden pairing image still present")
 	}
-	press(m, 'p')
+	press(m, ' ')
 	imageBefore, textBefore := m.qrImage, m.qr
 	press(m, 'v')
 	if len(m.View().Images) != 1 || m.qrImage != imageBefore || m.qr != textBefore {
@@ -232,12 +232,12 @@ func TestLoaderBlink(t *testing.T) {
 		}
 	}
 	old := blinkFrame{m.blink.generation, 1}
-	press(m, 'p')
+	press(m, ' ')
 	_, cmd = m.Update(old)
 	if cmd != nil || m.blinking || len(m.View().Images) > 0 {
 		t.Fatal("hidden QR must not keep animating")
 	}
-	press(m, 'p')
+	press(m, ' ')
 	m.Update(old)
 	if len(m.View().Images) != 1 {
 		t.Fatal("stale frame affected a new QR")

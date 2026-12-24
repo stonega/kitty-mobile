@@ -40,15 +40,15 @@ You need [Kitty](https://sw.kovidgoyal.net/kitty/) on Linux or macOS (x86-64 or 
 
 ### Start the desktop bridge
 
-Run the [installer](scripts/install.sh) in Kitty as your regular user, or follow the [coding agent setup](docs/guide.md#agent-setup). It downloads the [prebuilt bridge](https://github.com/stonega/kitty-mobile/releases/latest) for your computer, verifies its SHA-256 checksum, installs `cloudflared` if needed and starts setup. No Go toolchain is required.
+Run the [installer](scripts/install.sh) in Kitty as your regular user, or follow the [coding agent setup](docs/guide.md#agent-setup). It downloads the [prebuilt bridge](https://github.com/stonega/kitty-mobile/releases/latest) for your computer, verifies its SHA-256 checksum, and starts setup (downloading `cloudflared` on demand only if you enable Cloudflare). No Go toolchain is required.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup
 ```
 
-1. If setup proposes changes to `kitty.conf`, review them, select **Allow** with **↑/↓** and press **Enter**. If settings conflict, select **Confirm** to override them. Setup backs up an existing file first, then tries to open a new Kitty window for shared sessions. Continue setup in the original window.
-2. In **Configure connections**, use **↑/↓** to move and **Space** to toggle connections. **LAN · Same Wi-Fi** is on by default, works over Ethernet and requires no account. Disable LAN on untrusted networks. For remote access, enable Tailscale or Cloudflare Tunnel.
-3. Select **C · Continue** and press **Enter**. Choose **Start now** and press **Enter** to display the pairing QR code.
+1. **Step 1 (Kitty):** If setup proposes changes to `kitty.conf`, review them, select **Allow and continue** with **↑/↓** and press **Enter**. If settings conflict, select **Confirm override**. Setup backs up an existing file first; restart Kitty afterward so the updated settings take effect.
+2. **Step 2 (Connections):** Use **↑/↓** to move, **Space** to toggle a connection on/off, or **Enter** to edit its port and settings. **LAN · Same Wi-Fi** is on by default, works over Ethernet and requires no account. Disable LAN on untrusted networks. For remote access, enable Tailscale or Cloudflare Tunnel.
+3. **Step 3 (Review & Apply):** Select **Continue to review →**, check your enabled connections, then select **Save and start bridge** and press **Enter** to finish and display the pairing QR code.
 
 The installer shows the installation folder at the end (default `~/.local/bin`). If it's missing from `PATH`, run the printed `export` command and add it to `~/.zshrc` for zsh or `~/.bashrc` for bash.
 
@@ -58,7 +58,7 @@ The installer shows the installation folder at the end (default `~/.local/bin`).
 2. In Kitty Mobile, tap **Configure Connection** for your first computer or **Settings → Add** for another. Tap **Scan kitty-bridge Pairing QR**, scan the code and tap **Test & Add**.
 3. Open an idle shell on your phone and run `pwd`. Check that the output also appears in the same Kitty session on your computer.
 
-**Keep the QR code private.** It contains the access token that lets a device run commands on your computer. Run `~/.local/bin/kitty-bridge` to show the QR code and update connections, or `~/.local/bin/kitty-bridge stop` to stop the background bridge.
+**Keep the QR code private.** It contains the access token that lets a device run commands on your computer. Run `~/.local/bin/kitty-bridge` to open the status & QR view (press **Enter** for the menu), `~/.local/bin/kitty-bridge setup` for step-by-step setup, or `~/.local/bin/kitty-bridge stop` to stop the background bridge.
 
 **Update the app and bridge together.** Starting with v0.16.0, paired devices can [preview files](docs/guide.md#preview-files-in-terminal-output) outside the current project without desktop approval. Use `-preview-root` to limit previews to specific directories. Paired devices can still run terminal commands.
 

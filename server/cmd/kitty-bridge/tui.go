@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	tea "charm.land/bubbletea/v2"
+	lg "charm.land/lipgloss/v2"
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
 	"github.com/stonega/kitty-mobile/server/internal/service"
@@ -21,8 +22,9 @@ type screen int
 
 const (
 	home screen = iota
+	menuPage
 	confirmStop
-	manageBridge
+	maintenancePage
 	exiting
 )
 
@@ -30,7 +32,7 @@ type uiAction int
 
 const (
 	actionNone uiAction = iota
-	actionUpdateConnections
+	actionRunSetup
 	actionStartBridge
 	actionStopBridge
 	actionRestartBridge
@@ -48,6 +50,14 @@ const (
 	remoteURL
 	phoneModes = tailnet + 1
 )
+
+type viewMenuItem struct {
+	section string
+	id      string
+	label   string
+	detail  string
+	style   lg.Style
+}
 
 func (m *uiModel) options() bridgeOptions {
 	cfg := bridgeOptions{api: m.base, addr: "127.0.0.1:" + m.port}
@@ -82,6 +92,34 @@ func (b blinkFrame) next() tea.Cmd {
 type pulse time.Time
 type exitRequest struct{}
 
+type kittyStatus struct {
+	sockets int
+	tabs    int
+	windows int
+}
+
+func inspectKittyStatus(parent context.Context, glob string) kittyStatus {
+	if parent == nil {
+		parent = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
+	defer cancel()
+	instances, err := kitty.ListInstances(ctx, glob)
+	if err != nil {
+		return kittyStatus{}
+	}
+	st := kittyStatus{sockets: len(instances)}
+	for _, inst := range instances {
+		for _, osw := range inst.OSWindows {
+			st.tabs += len(osw.Tabs)
+			for _, tab := range osw.Tabs {
+				st.windows += len(tab.Windows)
+			}
+		}
+	}
+	return st
+}
+
 type uiModel struct {
 	ctx                      context.Context
 	base                     api.Config
@@ -90,20 +128,20 @@ type uiModel struct {
 	zh                       bool
 	width, height            int
 	page                     screen
+	cursor                   int
 	nextAction               uiAction
-	editMode                 connection
-	hasEditMode              bool
 	maintenance              maintenanceOptions
 	mode                     connection
 	hasCF, hasTS             bool
 	named                    tunnel.NamedRoute
+	tsStatus                 tunnel.TailscaleStatus
 	lanRunning, namedRunning bool
 	loopbackRunning          bool
 	routes                   []liveRoute
 	saved                    []setupChoice
 	statuses                 map[connection]connectionStatus
 	svcState                 service.State
-	sockets                  int
+	kitty                    kittyStatus
 	info                     bridgeInfo
 	qr                       string
 	qrImage                  *image.RGBA
@@ -142,10 +180,10 @@ func (m *uiModel) check() {
 	_, namedLock := m.activeRoute(namedTunnel, token)
 	m.lanRunning, m.namedRunning = lanLock != "", namedLock != ""
 	m.loopbackRunning = sessionLockHeld(listenerLockPath("127.0.0.1", m.port, token))
-	_, err = tunnel.FindTailscale()
-	m.hasTS = err == nil
-	sockets, _ := kitty.DiscoverSockets(m.base.SocketGlob)
-	m.sockets = len(sockets)
+	tsPort := m.port
+	m.tsStatus = tunnel.InspectTailscale(tsPort)
+	m.hasTS = m.tsStatus.Installed
+	m.kitty = inspectKittyStatus(m.ctx, m.base.SocketGlob)
 }
 
 func (m *uiModel) refresh() {
@@ -158,8 +196,7 @@ func (m *uiModel) refresh() {
 		m.saved = nil
 	}
 	m.svcState = service.Inspect(service.Config{})
-	sockets, _ := kitty.DiscoverSockets(m.base.SocketGlob)
-	m.sockets = len(sockets)
+	m.kitty = inspectKittyStatus(m.ctx, m.base.SocketGlob)
 
 	if len(m.routes) == 0 || m.routes[0].url == "" {
 		m.info = bridgeInfo{}
@@ -271,6 +308,112 @@ func (m *uiModel) activeRoute(mode connection, token string) (url, lock string) 
 	return "", ""
 }
 
+func (m *uiModel) menuItems() []viewMenuItem {
+	t := m.t
+	var items []viewMenuItem
+	bridgeSection := t("Bridge", "桥接服务")
+	switch {
+	case m.isRunning():
+		qrLabel := t("Hide QR", "隐藏配对码")
+		qrDetail := t("Hide pairing QR on screen", "在主界面隐藏二维码")
+		if m.hidden {
+			qrLabel = t("Show QR", "显示配对码")
+			qrDetail = t("Show pairing QR on screen", "在主界面显示二维码")
+		}
+		items = append(items,
+			viewMenuItem{section: bridgeSection, id: "stop", label: t("Stop bridge", "停止桥接"), detail: t("Disconnect phones, keep Kitty running", "断开手机连接，保留 Kitty 窗口"), style: warn},
+			viewMenuItem{id: "restart", label: t("Restart bridge", "重启桥接"), detail: t("Apply saved settings or refresh tunnels", "应用已保存配置或刷新隧道"), style: strong},
+			viewMenuItem{id: "toggle-qr", label: qrLabel, detail: qrDetail, style: strong},
+		)
+	case m.isStarting():
+		items = append(items,
+			viewMenuItem{section: bridgeSection, id: "stop", label: t("Stop bridge", "停止桥接"), detail: t("Stop starting connections", "停止正在启动的连接"), style: warn},
+			viewMenuItem{id: "restart", label: t("Restart bridge", "重启桥接"), detail: t("Retry background connections", "重新启动后台连接"), style: strong},
+		)
+	case len(m.saved) > 0:
+		items = append(items,
+			viewMenuItem{section: bridgeSection, id: "start", label: t("Start bridge", "启动桥接"), detail: t("Start saved connections in background", "在后台启动已保存的连接"), style: accent},
+		)
+	}
+
+	settingsSection := t("Settings", "设置")
+	items = append(items, viewMenuItem{
+		section: settingsSection,
+		id:      "setup",
+		label:   t("Run setup", "运行配置向导"),
+		detail:  t("Step-by-step Kitty & connection setup", "分步配置 Kitty 与连接方式"),
+		style:   accent,
+	})
+	if len(m.saved) > 0 || m.isRunning() || m.isStarting() || m.autostartEnabled() {
+		autoLabel := t("Enable autostart", "开启开机自启")
+		autoDetail := t("Currently off (systemd/launchd)", "当前未开启 (systemd/launchd)")
+		if m.autostartEnabled() {
+			autoLabel = t("Disable autostart", "关闭开机自启")
+			autoDetail = t("Currently enabled (systemd/launchd)", "当前已开启 (systemd/launchd)")
+		}
+		items = append(items, viewMenuItem{id: "autostart", label: autoLabel, detail: autoDetail, style: blue})
+	}
+	items = append(items, viewMenuItem{
+		id:     "lang",
+		label:  t("Language", "语言"),
+		detail: t("Switch to 中文", "切换为 English"),
+		style:  strong,
+	})
+	items = append(items, viewMenuItem{
+		section: t("System", "系统"),
+		id:      "maintenance",
+		label:   t("Maintenance…", "安装与维护…"),
+		detail:  t("Reinstall, reset config, or uninstall", "重装、重置配置或卸载"),
+		style:   dim,
+	})
+	return items
+}
+
+func (m *uiModel) confirmStopItems() []viewMenuItem {
+	t := m.t
+	return []viewMenuItem{
+		{id: "cancel", label: t("Cancel", "取消"), detail: t("Keep the background bridge running", "保持后台桥接继续运行"), style: strong},
+		{id: "confirm-stop", label: t("Stop bridge", "停止桥接"), detail: t("Disconnect phones; Kitty windows keep running", "断开手机连接，Kitty 窗口继续运行"), style: warn},
+	}
+}
+
+func (m *uiModel) maintenanceItems() []viewMenuItem {
+	t := m.t
+	items := make([]viewMenuItem, 0, len(maintenanceChoices)+1)
+	for _, item := range maintenanceChoices {
+		st := strong
+		if item.action == purge {
+			st = warn
+		}
+		items = append(items, viewMenuItem{
+			id:     item.action,
+			label:  t(item.en, item.zh),
+			detail: t(item.detailEn, item.detailZh),
+			style:  st,
+		})
+	}
+	items = append(items, viewMenuItem{
+		id:     "back",
+		label:  t("Back", "返回"),
+		detail: t("Return to menu", "返回菜单"),
+		style:  dim,
+	})
+	return items
+}
+
+func (m *uiModel) activeItems() []viewMenuItem {
+	switch m.page {
+	case menuPage:
+		return m.menuItems()
+	case confirmStop:
+		return m.confirmStopItems()
+	case maintenancePage:
+		return m.maintenanceItems()
+	default:
+		return nil
+	}
+}
+
 func tick() tea.Cmd {
 	return tea.Tick(time.Second, func(t time.Time) tea.Msg { return pulse(t) })
 }
@@ -334,26 +477,14 @@ func (m *uiModel) update(message tea.Msg) (tea.Model, tea.Cmd) {
 		switch key {
 		case "q", "ctrl+c":
 			return m.quit()
-		case "l":
-			m.zh = !m.zh
-			return m, nil
 		}
 		switch m.page {
 		case home:
 			switch key {
-			case "1", "2", "3", "4":
-				idx := int(key[0] - '1')
-				if mode, ok := m.displayedModeAt(idx); ok {
-					m.editMode = mode
-					m.hasEditMode = true
-					m.nextAction = actionUpdateConnections
-					return m.quit()
-				}
-			case "c":
-				m.hasEditMode = false
-				m.nextAction = actionUpdateConnections
-				return m.quit()
-			case "p", "space", " ":
+			case "enter":
+				m.page = menuPage
+				m.cursor = 0
+			case "space", " ":
 				if m.isRunning() {
 					m.hidden = !m.hidden
 					if m.hidden {
@@ -362,52 +493,88 @@ func (m *uiModel) update(message tea.Msg) (tea.Model, tea.Cmd) {
 						m.renderQR(m.info.pair)
 					}
 				}
-			case "s":
-				if m.isRunning() || m.isStarting() {
-					m.page = confirmStop
-				} else if len(m.saved) > 0 {
-					m.nextAction = actionStartBridge
-					return m.quit()
-				}
-			case "enter":
-				if !m.isRunning() && !m.isStarting() {
-					if len(m.saved) > 0 {
-						m.nextAction = actionStartBridge
-					} else {
-						m.nextAction = actionUpdateConnections
-					}
-					return m.quit()
-				}
-			case "r":
-				m.refresh()
-			case "m":
-				m.page = manageBridge
 			case "esc":
 				return m.quit()
 			}
-		case confirmStop:
-			switch key {
-			case "y", "enter":
-				m.nextAction = actionStopBridge
-				return m.quit()
-			case "esc", "n":
+		case menuPage, confirmStop, maintenancePage:
+			items := m.activeItems()
+			if len(items) == 0 {
 				m.page = home
+				return m, nil
 			}
-		case manageBridge:
+			if m.cursor >= len(items) {
+				m.cursor = len(items) - 1
+			}
 			switch key {
-			case "esc", "m":
-				m.page = home
-			case "1":
-				m.nextAction = actionToggleAutostart
-				return m.quit()
-			case "2":
-				m.nextAction = actionRestartBridge
-				return m.quit()
-			case "3", "4", "5", "6":
-				m.maintenance.action = maintenanceChoices[key[0]-'3'].action
-				return m.quit()
+			case "up", "k":
+				m.cursor = (m.cursor + len(items) - 1) % len(items)
+			case "down", "j":
+				m.cursor = (m.cursor + 1) % len(items)
+			case "esc":
+				if m.page == menuPage {
+					m.page = home
+				} else {
+					m.page = menuPage
+					m.cursor = 0
+				}
+			case "enter":
+				return m.activateItem(items[m.cursor])
 			}
 		}
+	}
+	return m, nil
+}
+
+func (m *uiModel) activateItem(item viewMenuItem) (tea.Model, tea.Cmd) {
+	switch m.page {
+	case menuPage:
+		switch item.id {
+		case "start":
+			m.nextAction = actionStartBridge
+			return m.quit()
+		case "stop":
+			m.page = confirmStop
+			m.cursor = 0
+		case "restart":
+			m.nextAction = actionRestartBridge
+			return m.quit()
+		case "toggle-qr":
+			if m.isRunning() {
+				m.hidden = !m.hidden
+				if m.hidden {
+					m.qrImage = nil
+				} else {
+					m.renderQR(m.info.pair)
+				}
+			}
+			m.page = home
+		case "setup":
+			m.nextAction = actionRunSetup
+			return m.quit()
+		case "autostart":
+			m.nextAction = actionToggleAutostart
+			return m.quit()
+		case "lang":
+			m.zh = !m.zh
+		case "maintenance":
+			m.page = maintenancePage
+			m.cursor = 0
+		}
+	case confirmStop:
+		if item.id == "confirm-stop" {
+			m.nextAction = actionStopBridge
+			return m.quit()
+		}
+		m.page = menuPage
+		m.cursor = 0
+	case maintenancePage:
+		if item.id == "back" {
+			m.page = menuPage
+			m.cursor = 0
+			return m, nil
+		}
+		m.maintenance.action = item.id
+		return m.quit()
 	}
 	return m, nil
 }

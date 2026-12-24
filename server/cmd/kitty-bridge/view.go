@@ -90,7 +90,7 @@ func keyHint(k, label string) string {
 
 func (m *uiModel) header(w int) string {
 	brand := badge.Render(" =^.^= ") + strong.Render("  kitty-bridge ")
-	if m.version != "" && w >= 52 {
+	if m.version != "" && w >= 48 {
 		brand += dim.Render(m.version)
 	}
 	var state string
@@ -102,18 +102,14 @@ func (m *uiModel) header(w int) string {
 	default:
 		state = dim.Render(m.t("○ Stopped", "○ 已停止"))
 	}
-	right := state + "   " + dim.Render(m.t("L 中文", "L English"))
-	if lg.Width(brand)+lg.Width(right)+2 > w {
-		right = state
-	}
-	return spread(brand, right, w)
+	return spread(brand, state, w)
 }
 
-var maintenanceChoices = [...]struct{ action, en, zh string }{
-	{reinstall, "Reinstall this build, keep settings", "重装当前版本，保留配置"},
-	{resetConfig, "Back up and reset settings, keep the program", "备份并重置配置，保留程序"},
-	{uninstall, "Uninstall, keep settings and pairing", "卸载，保留配置和配对"},
-	{purge, "Uninstall and permanently delete settings", "卸载并永久删除配置"},
+var maintenanceChoices = [...]struct{ action, en, zh, detailEn, detailZh string }{
+	{reinstall, "Reinstall this build", "重装当前版本", "Keep settings and pairing", "保留配置与配对"},
+	{resetConfig, "Reset settings", "重置配置", "Back up settings, keep program", "备份并重置配置，保留程序"},
+	{uninstall, "Uninstall", "卸载", "Keep settings and pairing", "保留配置和配对"},
+	{purge, "Uninstall & delete settings", "卸载并删除配置", "Permanently delete settings", "永久删除配置与配对"},
 }
 
 func (m *uiModel) sortedRoutes() []liveRoute {
@@ -148,46 +144,30 @@ func (m *uiModel) displayRows() []displayedRow {
 	return rows
 }
 
-func (m *uiModel) displayedModes() []connection {
-	if m.isRunning() || m.isStarting() {
-		rows := m.displayRows()
-		modes := make([]connection, 0, len(rows))
-		for _, r := range rows {
-			mode := r.mode
-			if mode == remoteURL {
-				mode = namedTunnel
-			}
-			modes = append(modes, mode)
-		}
-		return modes
+func (m *uiModel) kittySummary() (string, lg.Style) {
+	t := m.t
+	switch {
+	case m.kitty.windows > 0 && m.kitty.tabs > 1 && m.kitty.tabs != m.kitty.windows:
+		return fmt.Sprintf(t("%d windows · %d tabs ready", "%d 个窗口 · %d 个标签页已就绪"), m.kitty.windows, m.kitty.tabs), accent
+	case m.kitty.windows == 1:
+		return t("1 window ready", "1 个窗口已就绪"), accent
+	case m.kitty.windows > 1:
+		return fmt.Sprintf(t("%d windows ready", "%d 个窗口已就绪"), m.kitty.windows), accent
+	default:
+		return t("No windows detected — restart Kitty", "未检测到窗口 — 请重启 Kitty"), warn
 	}
-	modes := make([]connection, 0, len(m.saved))
-	for _, c := range m.saved {
-		modes = append(modes, c.Mode)
-	}
-	return modes
-}
-
-func (m *uiModel) displayedModeAt(idx int) (connection, bool) {
-	modes := m.displayedModes()
-	if idx < 0 || idx >= len(modes) {
-		return 0, false
-	}
-	return modes[idx], true
 }
 
 func (m *uiModel) statusSummaryLines() []string {
 	t := m.t
-	var lines []string
-	if m.sockets > 0 {
-		lines = append(lines, dim.Render(t("Kitty      ", "Kitty      "))+accent.Render(fmt.Sprintf(t("%d socket(s) ready", "%d 个套接字已就绪"), m.sockets)))
-	} else {
-		lines = append(lines, dim.Render(t("Kitty      ", "Kitty      "))+warn.Render(t("No sockets — open a new Kitty window", "未检测到套接字 — 请新开一个 Kitty 窗口")))
+	kittyText, kittyStyle := m.kittySummary()
+	lines := []string{
+		dim.Render(t("Kitty      ", "Kitty      ")) + kittyStyle.Render(kittyText),
 	}
 	if m.autostartEnabled() {
 		lines = append(lines, dim.Render(t("Autostart  ", "开机自启   "))+accent.Render(t("Enabled", "已开启")))
 	} else {
-		lines = append(lines, dim.Render(t("Autostart  ", "开机自启   "))+warn.Render(t("Off (press M → 1 to enable)", "未开启（按 M → 1 开启）")))
+		lines = append(lines, dim.Render(t("Autostart  ", "开机自启   "))+dim.Render(t("Off", "未开启")))
 	}
 	return lines
 }
@@ -232,7 +212,7 @@ func (m *uiModel) statusDetail(st connectionStatus) string {
 func (m *uiModel) routeLines(w int) []string {
 	t := m.t
 	rows := m.displayRows()
-	heading := strong.Render(t("Connections", "当前连接")) + " " + dim.Render(t("(phone order)", "（手机连接顺序）"))
+	heading := strong.Render(t("Connections", "当前连接")) + " " + dim.Render(t("(phone order)", "（手机优先顺序）"))
 	if name := m.clean(strings.ReplaceAll(m.info.pair.Name, "\n", " ")); name != "" {
 		heading = strong.Render(name) + dim.Render(" · ") + dim.Render(t("phone order", "手机优先顺序"))
 	}
@@ -242,9 +222,8 @@ func (m *uiModel) routeLines(w int) []string {
 		label, _ := m.shortLabel(r.mode)
 		labelWidth = max(labelWidth, lg.Width(label))
 	}
-	for i, r := range rows {
+	for _, r := range rows {
 		label, tint := m.shortLabel(r.mode)
-		prefix := fmt.Sprintf("%d  ", i+1)
 		pad := strings.Repeat(" ", max(1, labelWidth-lg.Width(label)+2))
 		var detail string
 		if r.pending != nil {
@@ -252,12 +231,12 @@ func (m *uiModel) routeLines(w int) []string {
 		} else {
 			detail = m.clean(r.url)
 		}
-		row := tint.Render(prefix+label) + pad + detail
+		row := "  " + tint.Render(label) + pad + detail
 		if lg.Width(row) > w {
 			if r.pending != nil {
-				lines = append(lines, tint.Render(prefix+label), "   "+detail)
+				lines = append(lines, "  "+tint.Render(label), "    "+detail)
 			} else {
-				lines = append(lines, tint.Render(prefix+label), "   "+dim.Render(detail))
+				lines = append(lines, "  "+tint.Render(label), "    "+dim.Render(detail))
 			}
 		} else {
 			lines = append(lines, row)
@@ -280,47 +259,15 @@ func (m *uiModel) pairingDetails(w int) string {
 
 func (m *uiModel) homeFooter(w int) string {
 	t := m.t
-	var parts []string
-	if n := len(m.displayedModes()); n > 0 {
-		numHint := "1"
-		if n > 1 {
-			numHint = fmt.Sprintf("1–%d", min(n, 4))
-		}
-		parts = append(parts, keyHint(numHint, t("Edit", "编辑")))
-	}
+	parts := []string{keyHint("Enter", t("Menu", "菜单"))}
 	if m.isRunning() {
-		parts = append(parts, keyHint("C", t("Connections", "所有连接")))
 		if m.hidden {
-			parts = append(parts, keyHint("P", t("Show QR", "显示码")))
+			parts = append(parts, keyHint("Space", t("Show QR", "显示码")))
 		} else {
-			parts = append(parts, keyHint("P", t("Hide QR", "隐藏码")))
+			parts = append(parts, keyHint("Space", t("Hide QR", "隐藏码")))
 		}
-		parts = append(parts,
-			keyHint("S", t("Stop", "停止")),
-			keyHint("M", t("Manage", "管理")),
-			keyHint("Q", t("Quit", "退出")),
-		)
-	} else if m.isStarting() {
-		parts = append(parts,
-			keyHint("C", t("Connections", "所有连接")),
-			keyHint("S", t("Stop", "停止")),
-			keyHint("M", t("Manage", "管理")),
-			keyHint("Q", t("Quit", "退出")),
-		)
-	} else if len(m.saved) > 0 {
-		parts = append(parts,
-			keyHint("Enter/S", t("Start bridge", "启动桥接")),
-			keyHint("C", t("Connections", "所有连接")),
-			keyHint("M", t("Manage", "管理")),
-			keyHint("Q", t("Quit", "退出")),
-		)
-	} else {
-		parts = append(parts,
-			keyHint("Enter/C", t("Configure connections", "配置连接")),
-			keyHint("M", t("Manage", "管理")),
-			keyHint("Q", t("Quit", "退出")),
-		)
 	}
+	parts = append(parts, keyHint("Q", t("Quit", "退出")))
 	return lg.Wrap(strings.Join(parts, "   "), w, "")
 }
 
@@ -329,8 +276,12 @@ func (m *uiModel) stoppedBody(w int) string {
 	var lines []string
 	if len(m.saved) > 0 {
 		lines = append(lines, strong.Render(t("Bridge is stopped", "桥接未运行")), "")
-		lines = append(lines, dim.Render(t("Saved connections:", "已保存的连接：")))
-		for i, c := range m.saved {
+		lines = append(lines, dim.Render(t("Saved connections", "已保存的连接")))
+		saved := slices.Clone(m.saved)
+		slices.SortStableFunc(saved, func(a, b setupChoice) int {
+			return phonePriority(a.Mode) - phonePriority(b.Mode)
+		})
+		for _, c := range saved {
 			label, tint := m.connectionLabel(c.Mode)
 			detail := ""
 			switch c.Mode {
@@ -343,18 +294,18 @@ func (m *uiModel) stoppedBody(w int) string {
 			default:
 				detail = fmt.Sprintf(t("  port %s", "  端口 %s"), m.clean(c.Port))
 			}
-			lines = append(lines, fmt.Sprintf("  %d  %s%s", i+1, tint.Render(label), dim.Render(detail)))
+			lines = append(lines, "  "+tint.Render(label)+dim.Render(detail))
 		}
 		lines = append(lines, "", rule(w))
 		lines = append(lines, m.statusSummaryLines()...)
-		lines = append(lines, "", accent.Render(t("Press Enter or S to start, or C to update connections.", "按 Enter 或 S 启动桥接，按 C 更新连接配置。")))
+		lines = append(lines, "", dim.Render(t("Press Enter to open menu.", "按 Enter 打开菜单。")))
 	} else {
 		lines = append(lines, strong.Render(t("Welcome to kitty-bridge", "欢迎使用 kitty-bridge")), "")
 		lines = append(lines, t("No connections are configured yet.", "尚未配置任何连接。"))
-		lines = append(lines, dim.Render(t("Set up LAN, Tailscale, or Cloudflare to pair your phone with Kitty.", "配置局域网、Tailscale 或 Cloudflare 连接，即可用手机控制 Kitty。")))
+		lines = append(lines, dim.Render(t("Run setup to configure Kitty and choose how your phone connects.", "运行配置向导，按步骤配置 Kitty 与手机连接方式。")))
 		lines = append(lines, "", rule(w))
 		lines = append(lines, m.statusSummaryLines()...)
-		lines = append(lines, "", accent.Render(t("Press Enter or C to configure connections.", "按 Enter 或 C 开始配置连接。")))
+		lines = append(lines, "", accent.Render(t("Press Enter to open menu and run setup.", "按 Enter 打开菜单并运行配置向导。")))
 	}
 	return lg.Wrap(strings.Join(lines, "\n"), w, "")
 }
@@ -371,7 +322,7 @@ func (m *uiModel) startingBody(w int) string {
 
 func (m *uiModel) hiddenBody(w int) string {
 	t := m.t
-	lines := []string{dim.Render(t("QR code hidden (press P to show)", "配对二维码已隐藏（按 P 显示）")), ""}
+	lines := []string{dim.Render(t("QR code hidden (press Space to show)", "配对二维码已隐藏（按空格显示）")), ""}
 	lines = append(lines, m.routeLines(w)...)
 	lines = append(lines, "", rule(w))
 	lines = append(lines, m.statusSummaryLines()...)
@@ -433,35 +384,79 @@ func (m *uiModel) pairingView(w, h int) tea.View {
 	return v
 }
 
+func (m *uiModel) renderMenuList(items []viewMenuItem, w int) string {
+	labelWidth := 0
+	for _, item := range items {
+		labelWidth = max(labelWidth, lg.Width(item.label))
+	}
+	var lines []string
+	for i, item := range items {
+		if item.section != "" {
+			if len(lines) > 0 {
+				lines = append(lines, "")
+			}
+			lines = append(lines, "  "+dim.Render(item.section))
+		}
+		marker := "  "
+		name := item.label
+		detailStyle := dim
+		if i == m.cursor {
+			marker = item.style.Render("› ")
+			name = item.style.Render(item.label)
+			detailStyle = item.style
+		} else if item.id == purge {
+			name = warn.Render(item.label)
+		}
+		row := marker + name
+		col := 2 + labelWidth + 3
+		if item.detail != "" {
+			if w-col >= 18 {
+				wrapped := lg.Wrap(item.detail, w-col, "")
+				prefix := row + strings.Repeat(" ", max(1, labelWidth-lg.Width(item.label)+3))
+				indent := strings.Repeat(" ", col)
+				for line := range strings.SplitSeq(wrapped, "\n") {
+					lines = append(lines, prefix+detailStyle.Render(line))
+					prefix = indent
+				}
+				continue
+			}
+			wrapped := lg.Wrap(item.detail, max(1, w-4), "")
+			lines = append(lines, row)
+			for line := range strings.SplitSeq(wrapped, "\n") {
+				lines = append(lines, "    "+detailStyle.Render(line))
+			}
+			continue
+		}
+		lines = append(lines, row)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m *uiModel) panel(w int) (string, string) {
 	t := m.t
 	switch m.page {
-	case confirmStop:
-		body := warn.Render(t("Stop the background bridge?", "停止后台桥接？")) + "\n\n" +
-			t("Phones will disconnect. Kitty windows and their commands keep running.", "已连接的手机将断开，Kitty 窗口及其中的命令会继续运行。")
-		help := keyHint("Enter/Y", t("Stop bridge", "停止桥接")) + "   " + keyHint("Esc/N", t("Cancel", "取消"))
+	case menuPage:
+		body := strong.Render(t("Menu", "菜单")) + "\n\n" + m.renderMenuList(m.menuItems(), w)
+		help := keyHint("↑/↓", t("Move", "移动")) + "   " +
+			keyHint("Enter", t("Select", "选择")) + "   " +
+			keyHint("Esc", t("Back", "返回")) + "   " +
+			keyHint("Q", t("Quit", "退出"))
 		return body, help
-	case manageBridge:
-		autostartLabel := t("Enable login autostart (systemd/launchd)", "开启开机自启 (systemd/launchd)")
-		if m.autostartEnabled() {
-			autostartLabel = t("Disable login autostart", "关闭开机自启")
-		}
-		rows := []string{
-			strong.Render(t("Manage kitty-bridge", "管理 kitty-bridge")),
-			"",
-			accent.Render(" 1  ") + strong.Render(autostartLabel),
-			accent.Render(" 2  ") + t("Restart bridge", "重启桥接"),
-			"",
-		}
-		for i, item := range maintenanceChoices {
-			label := t(item.en, item.zh)
-			if item.action == purge {
-				label = warn.Render(label)
-			}
-			rows = append(rows, accent.Render(fmt.Sprintf(" %d  ", i+3))+label)
-		}
-		help := keyHint("1–6", t("Select", "选择")) + "   " + keyHint("Esc", t("Back", "返回")) + "   " + keyHint("Q", t("Quit", "退出"))
-		return strings.Join(rows, "\n"), help
+	case confirmStop:
+		body := warn.Render(t("Stop the background bridge?", "停止后台桥接？")) + "\n" +
+			dim.Render(t("Phones will disconnect. Kitty windows and their commands keep running.", "已连接的手机将断开，Kitty 窗口及其中的命令会继续运行。")) + "\n\n" +
+			m.renderMenuList(m.confirmStopItems(), w)
+		help := keyHint("↑/↓", t("Move", "移动")) + "   " +
+			keyHint("Enter", t("Confirm", "确认")) + "   " +
+			keyHint("Esc", t("Back", "返回"))
+		return body, help
+	case maintenancePage:
+		body := strong.Render(t("Menu › Maintenance", "菜单 › 安装与维护")) + "\n\n" +
+			m.renderMenuList(m.maintenanceItems(), w)
+		help := keyHint("↑/↓", t("Move", "移动")) + "   " +
+			keyHint("Enter", t("Select", "选择")) + "   " +
+			keyHint("Esc", t("Back", "返回"))
+		return body, help
 	}
 	return "", ""
 }

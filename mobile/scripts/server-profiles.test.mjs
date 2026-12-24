@@ -3,7 +3,10 @@ import test from 'node:test';
 import { resolveBestEndpoint } from '../src/lib/api.ts';
 import {
   applyPairingQr,
+  deviceOrigin,
+  isTailnet,
   normalizeServerConfig,
+  serverConnections,
   serverDraft,
 } from '../src/lib/serverProfiles.ts';
 
@@ -209,4 +212,24 @@ test('a healthy tunnel is used only after all previously selected LAN addresses 
   assert.equal(resolved.url, tunnel);
   assert.equal(resolved.route, 'remote');
   assert.ok(resolved.latencyMs > 0);
+});
+
+test('self-hosted Headscale WireGuard IP (100.64.0.0/10) is recognized as tailnet', () => {
+  const headscale = 'http://100.64.0.5:8787';
+  assert.equal(isTailnet(headscale), true);
+  assert.equal(deviceOrigin(headscale), headscale);
+  assert.equal(isTailnet('http://100.63.0.5:8787'), false);
+  assert.equal(deviceOrigin('http://100.63.0.5:8787'), '');
+  assert.equal(isTailnet('http://100.128.0.1:8787'), false);
+
+  const deviceId = 'cd'.repeat(32);
+  const cfg = normalizeServerConfig({
+    deviceId,
+    token: 'headscale-token',
+    localUrls: [home],
+    remoteUrls: [tunnel, headscale],
+  });
+  assert.deepEqual(cfg.remoteUrls, [headscale, tunnel]);
+  const conns = serverConnections(cfg);
+  assert.equal(conns.find((c) => c.url === headscale)?.provider, 'tailscale');
 });

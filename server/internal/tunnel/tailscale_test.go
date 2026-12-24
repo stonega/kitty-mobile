@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -103,5 +104,60 @@ func TestTailscaleApprovalTimeout(t *testing.T) {
 	bin := fakeTailscale(t, "exec sleep 30")
 	if _, err := runServe(t.Context(), bin, "8787", "8787", testServeURL, 100*time.Millisecond, io.Discard); err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("expected timeout, got %v", err)
+	}
+}
+
+func TestInspectTailscale(t *testing.T) {
+	fakeTailscale(t, "exit 1")
+
+	// Ready state returns hostname and URL.
+	st := InspectTailscale("8787")
+	if !st.Installed || !st.Connected || st.Err != nil || st.Hostname != "kitty.example.ts.net" || st.URL != testServeURL {
+		t.Fatalf("expected ready Tailscale status, got %+v", st)
+	}
+
+	// Disconnected state returns ErrTailscaleDisconnected.
+	t.Setenv("FAKE_STATUS", `{"BackendState":"NeedsLogin"}`)
+	st = InspectTailscale("8787")
+	if !st.Installed || st.Connected || !errors.Is(st.Err, ErrTailscaleDisconnected) || st.BackendState != "NeedsLogin" {
+		t.Fatalf("expected disconnected Tailscale status, got %+v", st)
+	}
+
+	// Missing MagicDNS returns ErrTailscaleNoDNS.
+	t.Setenv("FAKE_STATUS", `{"BackendState":"Running"}`)
+	st = InspectTailscale("8787")
+	if !st.Connected || !errors.Is(st.Err, ErrTailscaleNoDNS) {
+		t.Fatalf("expected ErrTailscaleNoDNS, got %+v", st)
+	}
+
+	// Busy port returns ErrTailscalePortBusy and suggests next free port.
+	t.Setenv("FAKE_STATUS", `{"BackendState":"Running","Self":{"DNSName":"kitty.example.ts.net."}}`)
+	t.Setenv("FAKE_CONFIG", `{"TCP":{"8787":{"HTTPS":true},"8788":{"HTTPS":true}}}`)
+	st = InspectTailscale("8787")
+	if !errors.Is(st.Err, ErrTailscalePortBusy) || st.SuggestedPort != "8789" {
+		t.Fatalf("expected ErrTailscalePortBusy with suggested 8789, got %+v", st)
+	}
+
+	// Self-hosted Headscale without HTTPS certs falls back to direct WireGuard 100.64.0.0/10 IP.
+	t.Setenv("FAKE_STATUS", `{"BackendState":"Running","Self":{"DNSName":"moon.tail.example.com.","TailscaleIPs":["100.64.0.5"]}}`)
+	st = InspectTailscale("8787")
+	if !st.Connected || !st.SelfHosted || st.Err != nil || st.DirectIP != "100.64.0.5" || st.URL != "http://100.64.0.5:8787" {
+		t.Fatalf("expected Headscale direct IP status, got %+v", st)
+	}
+
+	// Self-hosted Headscale with HTTPS CertDomains uses Tailscale Serve HTTPS.
+	t.Setenv("FAKE_STATUS", `{"BackendState":"Running","CertDomains":["moon.tail.example.com"],"Self":{"DNSName":"moon.tail.example.com.","TailscaleIPs":["100.64.0.5"]}}`)
+	t.Setenv("FAKE_CONFIG", `{}`)
+	st = InspectTailscale("8787")
+	if !st.Connected || !st.SelfHosted || st.Err != nil || st.DirectIP != "" || st.URL != "https://moon.tail.example.com:8787" {
+		t.Fatalf("expected Headscale Serve HTTPS status, got %+v", st)
+	}
+
+	// IsTailscaleIP and ValidLoginServer edge cases.
+	if !IsTailscaleIP("100.64.0.1") || !IsTailscaleIP("100.127.255.254") || IsTailscaleIP("100.63.0.1") || IsTailscaleIP("100.128.0.1") {
+		t.Fatal("unexpected IsTailscaleIP result")
+	}
+	if !ValidLoginServer("https://hs.example.com") || ValidLoginServer("--flag") || ValidLoginServer("ftp://hs.example.com") {
+		t.Fatal("unexpected ValidLoginServer result")
 	}
 }

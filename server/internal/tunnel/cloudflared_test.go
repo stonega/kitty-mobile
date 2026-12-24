@@ -1,7 +1,13 @@
 package tunnel
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -499,5 +505,70 @@ exit 1
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	if len(lines) != 1 {
 		t.Fatalf("expected 1 attempt for non-429 error, got %d", len(lines))
+	}
+}
+
+func TestInstallCloudflaredLinuxAndDarwin(t *testing.T) {
+	var tgzBuf bytes.Buffer
+	gz := gzip.NewWriter(&tgzBuf)
+	tw := tar.NewWriter(gz)
+	darwinBin := []byte("#!/bin/sh\necho darwin-cf\n")
+	if err := tw.WriteHeader(&tar.Header{Name: "cloudflared", Mode: 0o755, Size: int64(len(darwinBin))}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write(darwinBin); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	linuxBin := []byte("#!/bin/sh\necho linux-cf\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/cloudflared-linux-amd64":
+			_, _ = w.Write(linuxBin)
+		case "/cloudflared-darwin-arm64.tgz":
+			_, _ = w.Write(tgzBuf.Bytes())
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	prev := cloudflaredDownloadBaseURL
+	cloudflaredDownloadBaseURL = srv.URL
+	t.Cleanup(func() { cloudflaredDownloadBaseURL = prev })
+
+	for _, tc := range []struct {
+		goos, goarch string
+		want         []byte
+	}{
+		{"linux", "amd64", linuxBin},
+		{"darwin", "arm64", darwinBin},
+	} {
+		t.Run(tc.goos+"_"+tc.goarch, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("PATH", home)
+			gotPath, err := installCloudflaredFor(context.Background(), tc.goos, tc.goarch, io.Discard)
+			if err != nil {
+				t.Fatalf("installCloudflaredFor() error = %v", err)
+			}
+			wantPath := filepath.Join(home, ".local", "bin", "cloudflared")
+			if gotPath != wantPath {
+				t.Fatalf("installed path = %q, want %q", gotPath, wantPath)
+			}
+			data, err := os.ReadFile(gotPath)
+			if err != nil || !bytes.Equal(data, tc.want) {
+				t.Fatalf("installed content = %q (%v), want %q", data, err, tc.want)
+			}
+			if found, err := FindCloudflared(); err != nil || found != wantPath {
+				t.Fatalf("FindCloudflared() = %q, %v", found, err)
+			}
+		})
 	}
 }

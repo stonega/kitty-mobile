@@ -8,17 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/stonega/kitty-mobile/server/internal/api"
-	"github.com/stonega/kitty-mobile/server/internal/kitty"
 	"github.com/stonega/kitty-mobile/server/internal/service"
+	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 	"golang.org/x/sys/unix"
 )
 
@@ -196,14 +194,13 @@ func (p setupPlan) apply() (string, error) {
 }
 
 func setupReport(zh bool, glob string) string {
-	sockets, _ := kitty.DiscoverSockets(glob)
-	m := uiModel{zh: zh, sockets: len(sockets)}
+	m := uiModel{zh: zh, kitty: inspectKittyStatus(context.Background(), glob)}
 	body := m.setupPanel(inspectSetup(glob))
 	return body + "\n" + m.t("Dry run. Nothing changed.", "仅预览，未做任何更改。")
 }
 
 func (m *uiModel) setupPanel(p setupPlan) string {
-	return m.t("[1/4] Kitty settings", "[1/4] Kitty 设置") + "\n" + m.kittyDetails(p)
+	return m.t("Step 1/4 · Kitty settings", "步骤 1/4 · Kitty 设置") + "\n" + m.kittyDetails(p)
 }
 
 func (m *uiModel) kittyDetails(p setupPlan) string {
@@ -230,19 +227,21 @@ func (m *uiModel) kittyDetails(p setupPlan) string {
 		lines = append(lines, strings.TrimSpace(p.additions))
 	default:
 		lines = append(lines, t("Kitty settings ready.", "Kitty 设置已就绪。"))
-		if m.sockets == 0 {
-			lines = append(lines, t("Open a new Kitty process for the sessions you want to share.", "请新开一个 Kitty 进程，用它运行要共享的会话。"))
+		if m.kitty.windows == 0 {
+			lines = append(lines, t("Restart Kitty so the updated settings take effect.", "请重启 Kitty 使设置生效。"))
 		}
 	}
 	return strings.Join(lines, "\n")
 }
 
-// The inline menus leave completed steps and the pairing code in scrollback.
+// setupWizard drives the dedicated 4-step Setup UI cleanly without mixing
+// into the View UI.
 type setupWizard struct {
 	*uiModel
 	plan             connectionPlan
 	connectionCursor int
-	fromUI           bool
+	returnToView     bool
+	notice           string
 	input            *bufio.Scanner
 	tty              *os.File
 	out              io.Writer
@@ -251,47 +250,43 @@ type setupWizard struct {
 func (w *setupWizard) ask(prompt string) string {
 	fmt.Fprint(w.out, prompt, "  › ")
 	if !w.input.Scan() {
-		return "q"
+		return "quit"
 	}
 	return strings.ToLower(strings.TrimSpace(w.input.Text()))
 }
 
-// Kitty creates its remote-control socket at startup. Launch a separate
-// process with the file we updated and leave the wizard's terminal alone.
-func launchKitty(goos, configPath string) bool {
-	if os.Getenv("SSH_CONNECTION") != "" || os.Getenv("SSH_TTY") != "" {
-		return false
+func (w *setupWizard) milestone(step int, text string) {
+	prefix := fmt.Sprintf("✓ Step %d/4 · ", step)
+	if w.zh {
+		prefix = fmt.Sprintf("✓ 步骤 %d/4 · ", step)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	switch goos {
-	case "darwin":
-		return exec.CommandContext(ctx, "open", "-g", "-n", "-a", "kitty", "--args", "--config", configPath).Run() == nil
-	case "linux":
-		if os.Getenv("DISPLAY") == "" && os.Getenv("WAYLAND_DISPLAY") == "" {
-			return false
-		}
-		return exec.CommandContext(ctx, "kitty", "--detach", "--config", configPath).Run() == nil
+	if w.tty != nil && os.Getenv("NO_COLOR") == "" {
+		fmt.Fprintln(w.out, accent.Render(prefix)+text)
+		return
 	}
-	return false
+	fmt.Fprintln(w.out, prefix+text)
 }
 
-func (w *setupWizard) reviewKitty() bool {
+// Step 1 of 4: Review and update Kitty remote control settings.
+func (w *setupWizard) stepKitty() bool {
 	t := w.t
 	for {
 		plan := inspectSetup(w.base.SocketGlob)
 		if plan.err == nil && plan.conflict == "" && plan.additions == "" {
-			fmt.Fprintln(w.out, w.setupPanel(plan))
+			w.milestone(1, t("Kitty settings ready", "Kitty 设置已就绪")+fmt.Sprintf(" (%q)", plan.path))
+			if w.kitty.windows == 0 {
+				fmt.Fprintln(w.out, "  "+t("Restart Kitty so the bridge can detect your windows.", "请重启 Kitty，以便桥接检测到窗口。"))
+			}
 			return true
 		}
 		switch w.runPrompt(&setupPrompt{menu: kittyMenu, kitty: plan}) {
-		case "q":
+		case "quit":
 			return false
-		case "l":
+		case "lang":
 			w.zh = !w.zh
-		case "y":
+		case "allow":
 			if plan.overrides != "" {
-				if w.runPrompt(&setupPrompt{menu: confirmKittyMenu, kitty: plan}) != "y" {
+				if w.runPrompt(&setupPrompt{menu: confirmKittyMenu, kitty: plan}) != "allow" {
 					return false
 				}
 				// Apply only the previewed lines against the same snapshot.
@@ -305,11 +300,7 @@ func (w *setupWizard) reviewKitty() bool {
 				fmt.Fprintln(w.out, w.clean(err.Error()))
 				continue
 			}
-			if launchKitty(runtime.GOOS, plan.path) {
-				fmt.Fprintln(w.out, t("Kitty settings ready. Opening a new Kitty window for shared sessions. Continue setup here.", "Kitty 设置已就绪。正在打开新的 Kitty 窗口供手机访问，请在当前窗口继续设置。"))
-			} else {
-				fmt.Fprintln(w.out, t("Kitty settings ready. Open a new Kitty process for the sessions you want to share.", "Kitty 设置已就绪。请新开一个 Kitty 进程，用它运行要共享的会话。"))
-			}
+			w.milestone(1, t("Kitty settings updated. Restart Kitty to apply changes.", "Kitty 设置已更新。请重启 Kitty 使配置生效。"))
 			return true
 		}
 	}
@@ -317,50 +308,78 @@ func (w *setupWizard) reviewKitty() bool {
 
 func (w *setupWizard) changePort() {
 	t := w.t
-	raw := w.ask(t("Port (1–65535)", "端口 (1–65535)"))
+	p := &setupPrompt{menu: portMenu, portValue: w.port}
+	raw := w.runPrompt(p)
+	if raw == "" || raw == "back" || raw == "quit" {
+		return
+	}
 	if n, err := strconv.ParseUint(raw, 10, 16); err == nil && n != 0 {
 		w.port = strconv.Itoa(int(n))
-		fmt.Fprintln(w.out, t("Port ", "端口 ")+w.port)
-	} else {
+		w.check()
+		if entry, ok := w.plan[w.mode]; ok && !entry.Disabled {
+			entry.Port = w.port
+			if w.mode == namedTunnel {
+				entry.Named = w.named
+			}
+			w.plan[w.mode] = entry
+		}
+		w.notice = t("Port updated to ", "端口已更新为 ") + w.port
+		if w.tty == nil {
+			fmt.Fprintln(w.out, t("Port ", "端口 ")+w.port)
+		}
+	} else if w.tty == nil {
 		fmt.Fprintln(w.out, t("Invalid port.", "端口无效。"))
 	}
 }
 
-func (w *setupWizard) configureConnections() bool {
+// Step 2 of 4: Configure connections (↑/↓ choose to edit, Space to toggle).
+func (w *setupWizard) stepConnections() bool {
 	t := w.t
 	for {
 		previous := w.plan[lan].Port
 		w.plan.ensureLAN(routesForToken(existingToken(w.base.Token)))
 		if previous != "" && previous != w.plan[lan].Port {
-			fmt.Fprintln(w.out, t("Named Tunnel needs that port. LAN will use port ", "命名隧道需要该端口。局域网将使用端口 ")+w.plan[lan].Port)
+			msg := t("Named Tunnel needs that port. LAN will use port ", "命名隧道需要该端口。局域网将使用端口 ") + w.plan[lan].Port
+			w.notice = msg
+			if w.tty == nil {
+				fmt.Fprintln(w.out, msg)
+			}
 		}
 		w.port = "8787"
 		if entry, ok := w.plan[namedTunnel]; ok {
 			w.port = entry.Port
 		}
 		w.check()
-		answer := w.prompt(connectionMenu)
+		if entry, ok := w.plan[tailnet]; ok && entry.Port != "" && entry.Port != w.port {
+			w.tsStatus = tunnel.InspectTailscale(entry.Port)
+			w.hasTS = w.tsStatus.Installed
+		}
+		p := &setupPrompt{menu: connectionMenu, notice: w.notice}
+		w.notice = ""
+		answer := w.runPrompt(p)
 		switch answer {
-		case "q":
+		case "quit":
 			return false
-		case "l":
+		case "lang":
 			w.zh = !w.zh
 			continue
-		case "c", "b":
+		case "next":
 			return true
 		case "enable":
-			w.mode = connectionOrder[w.connectionCursor]
-		case "4":
+			w.mode = setupConnectionOrder[w.connectionCursor]
+		case "lan":
 			w.mode = lan
-		case "1":
+		case "tailscale":
 			w.mode = tailnet
-		case "2":
+		case "named":
 			w.mode = namedTunnel
-		case "3":
+		case "quick":
 			w.mode = quickTunnel
+		default:
+			continue
 		}
 		w.port = "8787"
-		if entry, ok := w.plan[w.mode]; ok {
+		if entry, ok := w.plan[w.mode]; ok && entry.Port != "" {
 			w.port = entry.Port
 		}
 		if answer == "enable" {
@@ -376,31 +395,42 @@ func (w *setupWizard) configureConnections() bool {
 func (w *setupWizard) editConnection() bool {
 	t := w.t
 	for {
-		switch w.prompt(editMenu) {
-		case "q":
+		w.check()
+		p := &setupPrompt{menu: editMenu, notice: w.notice}
+		w.notice = ""
+		switch w.runPrompt(p) {
+		case "quit":
 			return false
-		case "b":
+		case "back":
 			return true
-		case "p":
+		case "port":
 			w.changePort()
-		case "d":
+		case "disable":
 			entry := w.plan[w.mode]
+			entry.Mode = w.mode
+			if entry.Port == "" {
+				entry.Port = w.port
+			}
 			entry.Disabled = true
 			w.plan[w.mode] = entry
-			fmt.Fprintln(w.out, t("Disabled  ", "已停用  ")+w.title(w.mode))
+			msg := t("Disabled ", "已停用 ") + w.title(w.mode)
+			w.notice = msg
+			if w.tty == nil {
+				fmt.Fprintln(w.out, msg)
+			}
 			return true
-		case "y":
+		case "enable":
 			return w.enableConnection()
 		}
 	}
 }
 
 func (w *setupWizard) enableConnection() bool {
-	if w.mode == tailnet || w.mode == namedTunnel {
+	if w.mode == tailnet || w.mode == namedTunnel || (w.mode == quickTunnel && !w.hasCF) {
 		switch w.configureProvider() {
-		case "b":
+		case "back":
 			return true
-		case "q":
+		case "quit":
 			return false
 		}
 	}
@@ -409,7 +439,11 @@ func (w *setupWizard) enableConnection() bool {
 		c.Named = w.named
 	}
 	w.plan[w.mode] = c
-	fmt.Fprintln(w.out, w.t("Enabled  ", "已启用  ")+w.describeChoice(c))
+	msg := w.t("Enabled ", "已启用 ") + w.describeChoice(c)
+	w.notice = msg
+	if w.tty == nil {
+		fmt.Fprintln(w.out, msg)
+	}
 	return true
 }
 
@@ -439,57 +473,68 @@ func (w *setupWizard) matchingRoute() (liveRoute, bool) {
 	return liveRoute{}, false
 }
 
-func (w *setupWizard) confirmStart() setupMenu {
+type reviewEntry struct {
+	state, label string
+	running      bool
+}
+
+func (w *setupWizard) buildReview() (setupMenu, []reviewEntry) {
 	choices := w.plan.ordered(false)
 	if len(choices) == 0 {
-		return disableMenu
+		return disableMenu, nil
 	}
 	slices.SortStableFunc(choices, func(a, b setupChoice) int {
 		return phonePriority(a.Mode) - phonePriority(b.Mode)
 	})
-	fmt.Fprintln(w.out, w.t("\nReview connections · Phone priority order", "\n确认连接 · 手机尝试顺序"))
 	allForeground := true
+	entries := make([]reviewEntry, 0, len(choices))
 	for _, choice := range choices {
 		w.mode, w.port = choice.Mode, choice.Port
 		w.check()
 		r, ok := w.matchingRoute()
-		state := w.t("[pending] ", "[待启动] ")
-		if ok && r.url != "" {
-			state = w.t("[running] ", "[运行中] ")
+		running := ok && r.url != ""
+		state := w.t("[to start]", "[待启动]")
+		if running {
+			state = w.t("[running] ", "[运行中]")
 		}
-		fmt.Fprintln(w.out, "  "+state+w.describeChoice(choice))
+		entries = append(entries, reviewEntry{
+			state:   state,
+			label:   w.describeChoice(choice),
+			running: running,
+		})
 		if !ok || r.background {
 			allForeground = false
 		}
 	}
 	for _, r := range routesForToken(existingToken(w.base.Token)) {
 		if r.background {
-			return restartMenu
+			return restartMenu, entries
 		}
 	}
 	if allForeground {
-		return pairMenu
+		return pairMenu, entries
 	}
-	return startMenu
+	return startMenu, entries
 }
 
-func (w *setupWizard) reviewQR(menu setupMenu) string {
-	if menu == disableMenu {
-		return ""
+func (w *setupWizard) connectionsSummary() string {
+	choices := w.plan.ordered(false)
+	if len(choices) == 0 {
+		return w.t("None enabled", "未启用连接")
 	}
-	pair, err := runningPairing(existingToken(w.base.Token), w.zh)
-	if err != nil {
-		fmt.Fprintln(w.out, w.t("Your pairing QR will appear after startup.", "启动成功后会显示配对二维码。"))
-		return ""
+	slices.SortStableFunc(choices, func(a, b setupChoice) int {
+		return phonePriority(a.Mode) - phonePriority(b.Mode)
+	})
+	parts := make([]string, 0, len(choices))
+	for _, c := range choices {
+		label, _ := w.shortLabel(c.Mode)
+		if c.Mode == quickTunnel {
+			parts = append(parts, label)
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (%s)", label, w.clean(c.Port)))
+		}
 	}
-	fmt.Fprintln(w.out, w.t("\nCurrent pairing QR · Running connections only · Keep private", "\n当前配对二维码 · 仅含运行中的连接 · 请勿分享"))
-	fmt.Fprintln(w.out, w.t("Start or restart to include pending changes.", "启动或重启后，新配置才会加入配对码。"))
-	if err := printPairingAbove(w.out, pair, "", 8); err != nil {
-		fmt.Fprintln(w.out, w.clean(err.Error()))
-		return ""
-	}
-	full, _ := pairingText(pair)
-	return string(full)
+	return strings.Join(parts, ", ")
 }
 
 func (w *setupWizard) applyPlan(menu setupMenu, start bool) error {
@@ -569,40 +614,29 @@ func (w *setupWizard) applyPlan(menu setupMenu, start bool) error {
 	return nil
 }
 
-func clonePlan(p connectionPlan) connectionPlan {
-	cp := make(connectionPlan, len(p))
-	for k, v := range p {
-		cp[k] = v
-	}
-	return cp
+func runSetup(base api.Config, in io.Reader, out io.Writer, zh bool) error {
+	return runSetupFlow(base, in, out, &zh, false)
 }
 
-func planEqual(a, b connectionPlan) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for k, v := range a {
-		if bv, ok := b[k]; !ok || bv != v {
-			return false
-		}
-	}
-	return true
-}
-
-// runConnectionUpdate is launched from the QR UI when the user presses 1–4
-// (to edit a specific connection) or C (to manage all connections), then
-// returns so the QR UI reloads with the new state.
-func runConnectionUpdate(base api.Config, in io.Reader, out io.Writer, zh bool, initialMode *connection) error {
+func runSetupFlow(base api.Config, in io.Reader, out io.Writer, zh *bool, returnToView bool) error {
 	tty, _ := in.(*os.File)
-	w := setupWizard{uiModel: &uiModel{base: base, port: "8787", zh: zh}, fromUI: true, input: bufio.NewScanner(in), tty: tty, out: out}
-	sockets, _ := kitty.DiscoverSockets(base.SocketGlob)
-	w.sockets = len(sockets)
-	// Only prompt for kitty.conf if something actually needs attention.
-	if plan := inspectSetup(base.SocketGlob); plan.err != nil || plan.conflict != "" || plan.additions != "" {
-		if !w.reviewKitty() {
-			return nil
-		}
+	w := setupWizard{
+		uiModel:      &uiModel{base: base, port: "8787", zh: *zh},
+		returnToView: returnToView,
+		input:        bufio.NewScanner(in),
+		tty:          tty,
+		out:          out,
 	}
+	defer func() { *zh = w.zh }()
+	t := w.t
+	w.kitty = inspectKittyStatus(context.Background(), base.SocketGlob)
+
+	// Step 1/4: Kitty configuration
+	if !w.stepKitty() {
+		fmt.Fprintln(out, t("Setup cancelled.", "已取消设置。"))
+		return w.input.Err()
+	}
+
 	token := existingToken(base.Token)
 	active, err := runningChoices(token)
 	if err != nil {
@@ -613,108 +647,60 @@ func runConnectionUpdate(base api.Config, in io.Reader, out io.Writer, zh bool, 
 		fmt.Fprintln(out, w.clean(err.Error()))
 	}
 	w.plan = mergeConnections(active, saved)
-	w.plan.ensureLAN(routesForToken(token))
-	before := clonePlan(w.plan)
 
-	if initialMode != nil {
-		w.mode = *initialMode
-		w.port = "8787"
-		if entry, ok := w.plan[w.mode]; ok && entry.Port != "" {
-			w.port = entry.Port
+	// Step 2/4 (Connections) <-> Step 3/4 (Review & Apply)
+	for {
+		if !w.stepConnections() {
+			fmt.Fprintln(out, t("Setup cancelled.", "已取消设置。"))
+			return w.input.Err()
 		}
-		w.check()
-		if !w.editConnection() || planEqual(before, w.plan) {
-			return nil
-		}
-		menu := w.confirmStart()
-		answer := w.prompt(menu)
-		if answer == "q" || answer == "r" {
-			return nil
-		}
-		if answer == "n" || menu == disableMenu {
-			return w.applyPlan(menu, answer == "y")
-		}
-		if answer == "y" && menu != pairMenu {
-			return w.applyPlan(menu, true)
-		}
-		return nil
-	}
 
-	for w.configureConnections() {
-		if planEqual(before, w.plan) {
-			return nil
-		}
-		menu := w.confirmStart()
-		answer := w.prompt(menu)
-		if answer == "q" || answer == "r" {
-			return nil
-		}
-		if answer == "n" || menu == disableMenu {
-			return w.applyPlan(menu, answer == "y")
-		}
-		if answer == "y" && menu != pairMenu {
-			if err := w.applyPlan(menu, true); err != nil {
+		menu, entries := w.buildReview()
+		answer := w.runPrompt(&setupPrompt{menu: menu, review: entries})
+		switch answer {
+		case "back":
+			continue
+		case "quit":
+			fmt.Fprintln(out, t("Setup cancelled.", "已取消设置。"))
+			return w.input.Err()
+		case "save":
+			w.milestone(2, t("Connections: ", "已选连接：")+w.connectionsSummary())
+			if err := w.applyPlan(menu, false); err != nil {
 				fmt.Fprintln(out, w.clean(err.Error()))
 				continue
 			}
-		}
-		return nil
-	}
-	return w.input.Err()
-}
-
-func runSetup(base api.Config, in io.Reader, out io.Writer, zh bool) error {
-	tty, _ := in.(*os.File)
-	w := setupWizard{uiModel: &uiModel{base: base, port: "8787", zh: zh}, input: bufio.NewScanner(in), tty: tty, out: out}
-	t := w.t
-	fmt.Fprintln(out, "kitty-bridge setup")
-	fmt.Fprintln(out, t("Press Enter to confirm each choice.", "按 Enter 确认每一步的选择。"))
-	sockets, _ := kitty.DiscoverSockets(base.SocketGlob)
-	w.sockets = len(sockets)
-	if w.reviewKitty() {
-		token := existingToken(base.Token)
-		active, err := runningChoices(token)
-		if err != nil {
-			fmt.Fprintln(out, w.clean(err.Error()))
-		}
-		saved, err := savedConnections(token)
-		if err != nil {
-			fmt.Fprintln(out, w.clean(err.Error()))
-		}
-		w.plan = mergeConnections(active, saved)
-		for w.configureConnections() {
-			menu := w.confirmStart()
-			reviewed := w.reviewQR(menu)
-			answer := w.prompt(menu)
-			if answer == "q" {
-				break
-			}
-			if answer == "n" || menu == disableMenu {
-				return w.applyPlan(menu, answer == "y")
-			}
-			if answer == "y" && menu != pairMenu {
+			w.milestone(4, t("Setup complete.", "设置完成。"))
+			return nil
+		case "apply":
+			w.milestone(2, t("Connections: ", "已选连接：")+w.connectionsSummary())
+			if menu == disableMenu {
 				if err := w.applyPlan(menu, true); err != nil {
 					fmt.Fprintln(out, w.clean(err.Error()))
 					continue
 				}
+				w.milestone(4, t("Setup complete.", "设置完成。"))
+				return nil
 			}
-			pair, err := runningPairing(existingToken(base.Token), w.zh)
-			if err != nil {
-				fmt.Fprintln(out, w.clean(err.Error()))
-				continue
-			}
-			fmt.Fprintln(out, t("\n[4/4] Pair your phone", "\n[4/4] 手机配对"))
-			fmt.Fprintln(out, pair.URL)
-			fmt.Fprintln(out, t("Setup complete. Keep this QR private.", "设置完成。请勿分享此配对码。"))
-			if answer == "r" || menu == pairMenu {
-				if full, _ := pairingText(pair); reviewed == string(full) {
-					fmt.Fprintln(out, w.pairingInstructions())
-					return nil
+			if menu != pairMenu {
+				if err := w.applyPlan(menu, true); err != nil {
+					fmt.Fprintln(out, w.clean(err.Error()))
+					continue
+				}
+			} else {
+				// Foreground bridge already satisfies all enabled connections: save settings only.
+				if err := w.applyPlan(menu, false); err != nil {
+					fmt.Fprintln(out, w.clean(err.Error()))
+					continue
 				}
 			}
-			return printPairing(out, pair, w.pairingInstructions())
+			if w.returnToView {
+				w.milestone(4, t("Setup complete.", "设置完成。"))
+				return nil
+			}
+			if w.tty == nil {
+				w.milestone(4, t("Setup complete.", "设置完成。"))
+			}
+			return w.stepDonePairing()
 		}
 	}
-	fmt.Fprintln(out, t("Setup cancelled.", "已取消设置。"))
-	return w.input.Err()
 }

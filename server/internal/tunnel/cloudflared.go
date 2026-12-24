@@ -1,16 +1,25 @@
 package tunnel
 
 import (
+	"archive/tar"
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -23,6 +32,7 @@ var (
 	tryCloudflareURLRe        = regexp.MustCompile(`https://[a-zA-Z0-9-]+\.trycloudflare\.com`)
 	quickTunnelStartupTimeout = 45 * time.Second
 	errQuickTunnelTimeout     = errors.New("timed out waiting for cloudflared quick tunnel URL")
+	ErrCloudflaredDNSExists   = errors.New("a DNS record for this hostname already exists")
 	proxyEnvVars              = []string{
 		"HTTP_PROXY", "HTTPS_PROXY",
 		"http_proxy", "https_proxy",
@@ -443,4 +453,342 @@ func startNamedTunnel(ctx context.Context, name, configPath string) (*Tunnel, er
 		cancel: cancel,
 		done:   done,
 	}, nil
+}
+
+var cloudflaredUUIDRe = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
+// CloudflaredTunnel describes a locally available Cloudflare named tunnel.
+type CloudflaredTunnel struct {
+	ID              string
+	Name            string
+	CredentialsPath string
+}
+
+// CloudflaredDir returns ~/.cloudflared.
+func CloudflaredDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, ".cloudflared"), nil
+}
+
+// HasCloudflaredCert reports whether cloudflared tunnel login has created cert.pem.
+func HasCloudflaredCert() bool {
+	dir, err := CloudflaredDir()
+	if err != nil {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, "cert.pem"))
+	return err == nil && info.Mode().IsRegular()
+}
+
+// LocalCloudflaredTunnels discovers local <uuid>.json tunnel credential files in
+// ~/.cloudflared and enriches them with tunnel names when cloudflared is signed in.
+func LocalCloudflaredTunnels() []CloudflaredTunnel {
+	dir, err := CloudflaredDir()
+	if err != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var tunnels []CloudflaredTunnel
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		id := strings.TrimSuffix(entry.Name(), ".json")
+		if cloudflaredUUIDRe.FindString(id) != id {
+			continue
+		}
+		full := filepath.Join(dir, entry.Name())
+		info, err := os.Stat(full)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		tunnels = append(tunnels, CloudflaredTunnel{
+			ID:              id,
+			CredentialsPath: full,
+		})
+	}
+	if len(tunnels) == 0 {
+		return nil
+	}
+	sort.Slice(tunnels, func(i, j int) bool {
+		return tunnels[i].ID < tunnels[j].ID
+	})
+	if HasCloudflaredCert() {
+		names := listCloudflaredTunnelNames()
+		for i := range tunnels {
+			if name := names[tunnels[i].ID]; name != "" {
+				tunnels[i].Name = name
+			}
+		}
+	}
+	return tunnels
+}
+
+func listCloudflaredTunnelNames() map[string]string {
+	bin, err := FindCloudflared()
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "tunnel", "--no-autoupdate", "list", "--output", "json").Output()
+	if err != nil {
+		return nil
+	}
+	var items []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(out, &items); err != nil {
+		return nil
+	}
+	names := make(map[string]string, len(items))
+	for _, item := range items {
+		if item.ID != "" && item.Name != "" {
+			names[strings.ToLower(item.ID)] = item.Name
+		}
+	}
+	return names
+}
+
+// LoginCloudflared runs `cloudflared tunnel login` so the user can authorize a domain in the browser.
+func LoginCloudflared(out io.Writer) error {
+	bin, err := FindCloudflared()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "tunnel", "--no-autoupdate", "login")
+	cmd.Stdout = out
+	cmd.Stderr = out
+	return cmd.Run()
+}
+
+// CreateCloudflaredTunnel runs `cloudflared tunnel create` and returns the new tunnel's UUID and credentials path.
+// If the base name already exists in Cloudflare, it retries once with a unique suffix.
+func CreateCloudflaredTunnel(baseName string, out io.Writer) (CloudflaredTunnel, error) {
+	bin, err := FindCloudflared()
+	if err != nil {
+		return CloudflaredTunnel{}, err
+	}
+	dir, err := CloudflaredDir()
+	if err != nil {
+		return CloudflaredTunnel{}, err
+	}
+	name := strings.TrimSpace(baseName)
+	if name == "" {
+		name = "kitty-mobile"
+	}
+	before := make(map[string]bool)
+	for _, t := range LocalCloudflaredTunnels() {
+		before[t.ID] = true
+	}
+
+	runCreate := func(tunnelName string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var buf bytes.Buffer
+		cmd := exec.CommandContext(ctx, bin, "tunnel", "--no-autoupdate", "create", tunnelName)
+		cmd.Stdout = io.MultiWriter(out, &buf)
+		cmd.Stderr = io.MultiWriter(out, &buf)
+		err := cmd.Run()
+		return buf.String(), err
+	}
+
+	output, err := runCreate(name)
+	if err != nil && strings.Contains(strings.ToLower(output), "already exists") {
+		name = uniqueTunnelName(name)
+		output, err = runCreate(name)
+	}
+	if err != nil {
+		return CloudflaredTunnel{}, fmt.Errorf("cloudflared tunnel create: %w", err)
+	}
+
+	id := cloudflaredUUIDRe.FindString(strings.ToLower(output))
+	if id == "" {
+		for _, t := range LocalCloudflaredTunnels() {
+			if !before[t.ID] {
+				id = t.ID
+				break
+			}
+		}
+	}
+	if id == "" {
+		return CloudflaredTunnel{}, errors.New("could not determine the new tunnel UUID")
+	}
+	cred := filepath.Join(dir, id+".json")
+	if info, statErr := os.Stat(cred); statErr != nil || !info.Mode().IsRegular() {
+		return CloudflaredTunnel{}, fmt.Errorf("missing tunnel credentials file %s", cred)
+	}
+	return CloudflaredTunnel{ID: id, Name: name, CredentialsPath: cred}, nil
+}
+
+func uniqueTunnelName(base string) string {
+	var b [2]byte
+	_, _ = rand.Read(b[:])
+	return fmt.Sprintf("%s-%s", base, hex.EncodeToString(b[:]))
+}
+
+// RouteCloudflaredDNS creates the CNAME DNS record pointing hostname at tunnelID.
+func RouteCloudflaredDNS(tunnelID, hostname string, out io.Writer) error {
+	return routeCloudflaredDNS(tunnelID, hostname, false, out)
+}
+
+// RouteCloudflaredDNSOverwrite creates or replaces the CNAME DNS record using --overwrite-dns.
+func RouteCloudflaredDNSOverwrite(tunnelID, hostname string, out io.Writer) error {
+	return routeCloudflaredDNS(tunnelID, hostname, true, out)
+}
+
+func routeCloudflaredDNS(tunnelID, hostname string, overwrite bool, out io.Writer) error {
+	bin, err := FindCloudflared()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	args := []string{"tunnel", "--no-autoupdate", "route", "dns"}
+	if overwrite {
+		args = append(args, "--overwrite-dns")
+	}
+	args = append(args, tunnelID, hostname)
+	var buf bytes.Buffer
+	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Stdout = io.MultiWriter(out, &buf)
+	cmd.Stderr = io.MultiWriter(out, &buf)
+	if err := cmd.Run(); err != nil {
+		if !overwrite && strings.Contains(strings.ToLower(buf.String()), "already exists") {
+			return fmt.Errorf("%w: %v", ErrCloudflaredDNSExists, err)
+		}
+		return err
+	}
+	return nil
+}
+
+var cloudflaredDownloadBaseURL = "https://github.com/cloudflare/cloudflared/releases/latest/download"
+
+func cloudflaredAssetName(goos, goarch string) (string, bool, error) {
+	switch goos {
+	case "linux":
+		switch goarch {
+		case "amd64", "arm64":
+			return "cloudflared-linux-" + goarch, false, nil
+		}
+	case "darwin":
+		switch goarch {
+		case "amd64", "arm64":
+			return "cloudflared-darwin-" + goarch + ".tgz", true, nil
+		}
+	}
+	return "", false, fmt.Errorf("unsupported platform %s/%s for automatic cloudflared install", goos, goarch)
+}
+
+// InstallCloudflared downloads the official cloudflared binary for this platform
+// into ~/.local/bin/cloudflared on demand.
+func InstallCloudflared(ctx context.Context, out io.Writer) (string, error) {
+	return installCloudflaredFor(ctx, runtime.GOOS, runtime.GOARCH, out)
+}
+
+func installCloudflaredFor(ctx context.Context, goos, goarch string, out io.Writer) (string, error) {
+	if existing, err := FindCloudflared(); err == nil {
+		return existing, nil
+	}
+	asset, isTarGz, err := cloudflaredAssetName(goos, goarch)
+	if err != nil {
+		return "", err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return "", errors.New("could not determine home directory")
+	}
+	installDir := filepath.Join(home, ".local", "bin")
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		return "", err
+	}
+	target := filepath.Join(installDir, "cloudflared")
+
+	dlCtx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	url := strings.TrimRight(cloudflaredDownloadBaseURL, "/") + "/" + asset
+	if out != nil {
+		fmt.Fprintf(out, "Downloading %s...\n", asset)
+	}
+	req, err := http.NewRequestWithContext(dlCtx, http.MethodGet, url, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "kitty-bridge")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("download %s: %w", asset, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download %s: HTTP %d", asset, resp.StatusCode)
+	}
+
+	tmp, err := os.CreateTemp(installDir, ".cloudflared-*")
+	if err != nil {
+		return "", err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+
+	const maxBinarySize = 256 << 20
+	var written int64
+	if isTarGz {
+		written, err = extractCloudflaredTarGz(io.LimitReader(resp.Body, maxBinarySize), tmp, maxBinarySize)
+	} else {
+		written, err = io.Copy(tmp, io.LimitReader(resp.Body, maxBinarySize))
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", fmt.Errorf("install %s: %w", asset, err)
+	}
+	if written == 0 {
+		return "", fmt.Errorf("downloaded %s is empty", asset)
+	}
+	if err := os.Chmod(tmpPath, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmpPath, target); err != nil {
+		return "", err
+	}
+	if out != nil {
+		fmt.Fprintf(out, "Installed cloudflared to %s\n", target)
+	}
+	return target, nil
+}
+
+func extractCloudflaredTarGz(r io.Reader, dst io.Writer, maxSize int64) (int64, error) {
+	gz, err := gzip.NewReader(r)
+	if err != nil {
+		return 0, err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(gz)
+	for {
+		hdr, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return 0, err
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if filepath.Base(hdr.Name) == "cloudflared" {
+			return io.Copy(dst, io.LimitReader(tr, maxSize))
+		}
+	}
+	return 0, errors.New("cloudflared binary not found in archive")
 }

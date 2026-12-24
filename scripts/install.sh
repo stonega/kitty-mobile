@@ -48,7 +48,7 @@ usage() {
 Usage: install.sh [options]
 
 Quick start (choose one, interactive setup requires a terminal):
-  --setup              Configure the bridge, then start and pair now or save for later
+  --setup              Configure the bridge step by step (downloads cloudflared only if you enable Cloudflare)
                        LAN and temporary remote access need no account or domain
   --lan                Configure Kitty and start on all interfaces (trusted LAN, port 8787)
   --tailscale          Configure Kitty and start private HTTPS pairing with Tailscale Serve
@@ -91,7 +91,7 @@ while [ "$#" -gt 0 ]; do
       [ -z "$START_MODE" ] || die "Choose one quick start mode: --setup, --lan, --tailscale or --tunnel."
       START_MODE="${1#--}"
       CONFIGURE_KITTY=1
-      if [ "$START_MODE" = tunnel ] || [ "$START_MODE" = setup ]; then
+      if [ "$START_MODE" = tunnel ]; then
         WITH_CLOUDFLARED=1
       fi
       shift

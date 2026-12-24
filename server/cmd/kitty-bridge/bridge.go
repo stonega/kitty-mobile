@@ -38,14 +38,24 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var servePort string
+	var tailscaleDirectIP string
 	if cfg.tailscale {
 		if _, err := tailscalePort(cfg.addr, cfg.cloudflare || cfg.quick, cfg.tunnelName, cfg.publicURL); err != nil {
 			return err
 		}
-		if cfg.background {
+		_, servePort, _ = net.SplitHostPort(cfg.addr)
+		ts := tunnel.InspectTailscale(servePort)
+		if ts.Err != nil {
+			return fmt.Errorf("start Tailscale: %w", ts.Err)
+		}
+		if ts.DirectIP != "" {
+			// Self-hosted Headscale without Serve HTTPS certs: bind directly to
+			// the WireGuard-encrypted tailnet IP (100.64.0.0/10).
+			tailscaleDirectIP = ts.DirectIP
+			cfg.addr = net.JoinHostPort(ts.DirectIP, servePort)
+		} else if cfg.background {
 			// Serve owns the HTTPS port on the tailnet. Its loopback backend
 			// need not compete with Cloudflare or Wi-Fi for that same port.
-			_, servePort, _ = net.SplitHostPort(cfg.addr)
 			cfg.addr = "127.0.0.1:0"
 		}
 	}
@@ -115,6 +125,10 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 	var active *tunnel.Tunnel
 	var provider string
 	switch {
+	case cfg.tailscale && tailscaleDirectIP != "":
+		provider = "Tailscale direct (Headscale)"
+		remote = "http://" + net.JoinHostPort(tailscaleDirectIP, servePort)
+		log.Printf("%s listening on %s", provider, remote)
 	case cfg.tailscale:
 		provider = "Tailscale Serve"
 		if servePort == "" {
@@ -151,7 +165,9 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 	}
 	releaseListener = holdSessionLock(listenerLockPath(host, port, token))
 	info := bridgeInfo{addr: addr, server: server, started: time.Now(), device: identity}
-	if remote != "" || !isLoopbackHost(host) {
+	if cfg.tailscale && tailscaleDirectIP != "" {
+		info.pair = pairingPayload{URL: remote, Token: token}
+	} else if remote != "" || !isLoopbackHost(host) {
 		info.pair = buildPairingPayload(addr, remote, token, getOutboundIP)
 		if name != "" && remote != "" {
 			info.pair.CloudflareNamed = []string{remote}
@@ -164,7 +180,7 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 		return errors.New("no pairing address available, check the network and bridge configuration")
 	}
 	if identity != nil {
-		path, release, err := identity.register(info.pair, addr, cfg.background)
+		path, release, err := identity.registerRoute(info.pair, addr, cfg.background, cfg.tailscale)
 		if err != nil {
 			if cfg.background {
 				return fmt.Errorf("register background bridge: %w", err)

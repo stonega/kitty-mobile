@@ -115,7 +115,26 @@ export function serverDraft(profile: ServerProfile | null): ServerDraft {
 
 const quickTunnel = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/i;
 export const isQuickTunnel = (url: string) => quickTunnel.test(url);
-export const isTailnet = (url: string) => /^https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?$/i.test(url);
+
+// RFC 6598 CGNAT (100.64.0.0/10) is used by Tailscale and self-hosted Headscale
+// WireGuard interfaces. Traffic is encrypted inside the tailnet tunnel.
+export function isTailscaleIp(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  return nums[0] === 100 && nums[1] >= 64 && nums[1] <= 127;
+}
+
+export function isTailnet(url: string): boolean {
+  if (/^https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?$/i.test(url)) return true;
+  try {
+    const u = new URL(url);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && isTailscaleIp(u.hostname);
+  } catch {
+    return false;
+  }
+}
 
 // Render the same origins the resolver has available.
 export function serverConnections(cfg: Partial<ServerConfig>, currentUrl?: string) {
@@ -151,7 +170,7 @@ export function deviceOrigin(raw: unknown): string {
     const u = new URL(raw);
     if (u.username || u.password || u.search || u.hash || u.pathname !== '/' ||
         /^(localhost|127\..*|\[::1\]|0\.0\.0\.0)$/i.test(u.hostname)) return '';
-    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLanUrl(raw))) return '';
+    if (u.protocol !== 'https:' && !(u.protocol === 'http:' && (isLanUrl(raw) || isTailnet(raw)))) return '';
     return u.origin;
   } catch {
     return '';
@@ -250,7 +269,7 @@ export function applyPairingQr(data: string, profiles: ServerProfile[], draft: S
   const previous = base ? getServerUrls(base) : null;
   // Stale LAN addresses would take priority over a new remote-only bridge.
   const remoteOnly = previous?.remoteUrl !== remoteUrl && !scanned.length &&
-    (quickTunnel.test(remoteUrl) || /^https:\/\/[a-z0-9.-]+\.ts\.net(?::\d+)?$/i.test(remoteUrl));
+    (quickTunnel.test(remoteUrl) || isTailnet(remoteUrl));
   const localUrls = remoteOnly ? [] : previous?.localUrls ?? [];
   // A QR without a token must never redirect a saved credential to a new host.
   const addsAddress = scanned.some((local) => !localUrls.includes(local));

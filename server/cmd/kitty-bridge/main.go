@@ -241,14 +241,9 @@ func main() {
 			}
 			zh = model.zh
 			switch model.nextAction {
-			case actionUpdateConnections:
+			case actionRunSetup:
 				stopSignals()
-				var editMode *connection
-				if model.hasEditMode {
-					m := model.editMode
-					editMode = &m
-				}
-				if err := runConnectionUpdate(cfg.api, os.Stdin, os.Stdout, zh, editMode); err != nil {
+				if err := runSetupFlow(cfg.api, os.Stdin, os.Stdout, &zh, true); err != nil {
 					fmt.Fprintln(os.Stderr, model.clean(err.Error()))
 				}
 				ctx, stopSignals = signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
