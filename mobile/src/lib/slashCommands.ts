@@ -15,7 +15,8 @@ export interface SlashCommandItem {
 
 const AGY_SLASH_COMMANDS: readonly SlashCommandItem[] = [
   // Session
-  { command: '/clear', category: 'session', descriptionKey: 'slash.desc.clear', aliases: ['/new'] },
+  { command: '/new', category: 'session', descriptionKey: 'slash.desc.new' },
+  { command: '/clear', category: 'session', descriptionKey: 'slash.desc.clear' },
   { command: '/compact', category: 'session', descriptionKey: 'slash.desc.compact' },
   { command: '/resume', category: 'session', descriptionKey: 'slash.desc.resume', aliases: ['/switch', '/conversation'] },
   { command: '/fork', category: 'session', description: 'Fork conversation into a new branch', aliases: ['/branch'] },

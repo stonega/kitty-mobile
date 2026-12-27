@@ -285,8 +285,9 @@ test('per-agent slash command catalogs are deduplicated, verified, and support a
   }
   assert.equal(BUILTIN_SLASH_COMMANDS, AGENT_SLASH_COMMANDS.generic);
 
-  // Antigravity (agy) catalog includes /swarm, /swarm board, /teamwork, /grill-me, /goal, /boost, /btw
+  // Antigravity (agy) catalog includes /new, /swarm, /swarm board, /teamwork, /grill-me, /goal, /boost, /btw
   const agy = getSlashCommandsForAgent('agy');
+  assert.ok(agy.some((c) => c.command === '/new'));
   const agySwarm = agy.find((c) => c.command === '/swarm');
   const agySwarmBoard = agy.find((c) => c.command === '/swarm board');
   assert.ok(agySwarm);
@@ -344,12 +345,12 @@ test('per-agent slash command catalogs are deduplicated, verified, and support a
   assert.ok(codeOnly.some((item) => item.command === '/diff'));
   assert.ok(codeOnly.every((item) => item.category === 'code'));
 
-  // Alias match: searching /quota or /new on agy finds /usage and /clear
+  // Alias match: searching /quota or /undo on agy finds /usage and /rewind
   const quotaMatches = filterSlashCommands(agy, { query: '/quota' });
   assert.deepEqual(quotaMatches.map((i) => i.command), ['/usage']);
 
-  const newMatches = filterSlashCommands(agy, { query: 'new' });
-  assert.ok(newMatches.some((i) => i.command === '/clear'));
+  const undoMatches = filterSlashCommands(agy, { query: '/undo' });
+  assert.ok(undoMatches.some((i) => i.command === '/rewind'));
 
   const reviewAliasClaude = filterSlashCommands(getSlashCommandsForAgent('claude'), {
     query: '/review',
