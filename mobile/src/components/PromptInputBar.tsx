@@ -18,7 +18,9 @@ import * as ImagePicker from 'expo-image-picker';
 import { Ionicons, MaterialIcons } from '@expo/vector-icons';
 import { ButtonLoader } from './ButtonLoader';
 import { formatByteSize } from '../lib/api';
+import type { SlashAgentId } from '../lib/agentDetect';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
+import type { SlashCommandItem } from '../lib/slashCommands';
 import { pickAttachmentFile } from '../lib/fileUpload';
 import { useI18n } from '../lib/i18n';
 import {
@@ -115,6 +117,7 @@ interface PromptInputBarProps {
   sessionKey: string;
   voiceFirst: boolean;
   cwd?: string;
+  detectedAgent?: SlashAgentId;
   getPreviewContext?: () => PreviewContext;
   onSend: DeliverPrompt;
   onSendRawText: (text: string) => void;
@@ -130,6 +133,7 @@ export function PromptInputBar({
   sessionKey,
   voiceFirst,
   cwd,
+  detectedAgent = 'generic',
   getPreviewContext,
   disabled = false,
 }: PromptInputBarProps) {
@@ -150,6 +154,12 @@ export function PromptInputBar({
   const [typing, setTyping] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
+  const [agentOverride, setAgentOverride] = useState<SlashAgentId | null>(null);
+  const effectiveAgent: SlashAgentId = agentOverride ?? detectedAgent;
+
+  useEffect(() => {
+    setAgentOverride(null);
+  }, [sessionKey]);
   // Restored drafts, slash commands and unconfirmed sends stay visible for review.
   const showVoiceButton = !!dictation && voiceFirst && !typing && !text;
   const [rawState, setRawState] = useState({ value: RAW_SENTINEL, rev: 0 });
@@ -395,11 +405,28 @@ export function PromptInputBar({
     setSlashOpen((v) => !v);
   };
 
-  const handleSelectSlashCommand = (cmd: string) => {
+  const handleSelectSlashCommand = (item: SlashCommandItem) => {
     if (disabled) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    setText(cmd);
+    setText(item.takesArgs ? `${item.command} ` : item.command);
     setSlashOpen(false);
+    if (voiceFirst) setTyping(true);
+    requestAnimationFrame(() => {
+      const input = inputRef.current;
+      if (Platform.OS === 'android' && input?.isFocused() && !Keyboard.isVisible()) {
+        input.blur();
+      }
+      input?.focus();
+    });
+  };
+
+  const handleRunSlashCommand = (item: SlashCommandItem) => {
+    if (disabled) return;
+    if (item.takesArgs) {
+      handleSelectSlashCommand(item);
+      return;
+    }
+    handleSend(item.command);
   };
 
   const failureBannerMessage = draft.failed
@@ -628,6 +655,7 @@ export function PromptInputBar({
           }
           text={text}
           cwd={cwd}
+          agentId={effectiveAgent}
           getPreviewContext={getPreviewContext}
           historyVersion={historyVersion}
           onApply={setText}
@@ -638,8 +666,11 @@ export function PromptInputBar({
           visible={slashOpen}
           currentText={text}
           disabled={disabled}
+          detectedAgent={detectedAgent}
+          agentOverride={agentOverride}
+          onSelectAgent={setAgentOverride}
           onSelect={handleSelectSlashCommand}
-          onSend={handleSend}
+          onSend={handleRunSlashCommand}
           onClose={() => setSlashOpen(false)}
         />
       )}
@@ -696,6 +727,7 @@ export function PromptInputBar({
                 autoComplete="off"
                 returnKeyType="send"
                 editable={!disabled}
+                rejectResponderTermination={false}
                 style={styles.rawTextInput}
                 accessibilityLabel="Raw live keystroke input"
               />
@@ -807,6 +839,7 @@ export function PromptInputBar({
               placeholderTextColor={palette.textMuted}
               multiline
               maxLength={MAX_PROMPT}
+              rejectResponderTermination={false}
               style={[
                 styles.input,
                 {

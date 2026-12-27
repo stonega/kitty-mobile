@@ -156,6 +156,10 @@ export interface ScreenFrameMessage {
   title?: string;
   cwd?: string;
   status?: 'running' | 'idle';
+  at_prompt?: boolean;
+  in_alternate_screen?: boolean;
+  foreground_processes?: ForegroundProcess[];
+  cmdline?: string[];
   program_status?: ProgramStatus[];
   colors?: TerminalThemeColors;
   error?: string;

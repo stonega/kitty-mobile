@@ -24,6 +24,7 @@ import {
   buildWindowWsUrl,
   closeWindow,
   fetchSessions,
+  fetchWindowText,
   formatByteSize,
   formatCwd,
   isLanUrl,
@@ -40,6 +41,25 @@ import {
   rememberVerifiedEndpoint,
 } from '../lib/endpointCache';
 import { terminalFrameCache } from '../lib/terminalFrameCache';
+import {
+  flattenSessionWindows,
+  resolveSwipeSwitch,
+  shouldRefreshSiblings,
+} from '../lib/siblingSwitch';
+import {
+  detectApprovalPrompt,
+  type ApprovalPromptMatch,
+} from '../lib/approvalPrompt';
+import { detectTerminalAgent } from '../lib/agentDetect';
+import {
+  isScrollbackRequestCurrent,
+  resolveScrollbackAnchor,
+  resolveScrollbackOutcome,
+  SCROLLBACK_EMPTY_PULL_COOLDOWN_MS,
+  SCROLLBACK_MAX_LINES,
+  SCROLLBACK_WS_TIMEOUT_MS,
+  type ScrollbackTrigger,
+} from '../lib/scrollbackState';
 import { findLaunchedWindow } from '../lib/sessionLaunch';
 import { switchWhenLanOpens } from '../lib/terminalLan';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
@@ -52,7 +72,11 @@ import {
   recordCommandHistory,
   type TerminalThemeId,
 } from '../lib/promptStore';
-import { TerminalView } from '../components/TerminalView';
+import {
+  TerminalView,
+  type TerminalScrollAnchor,
+  type TerminalScrollState,
+} from '../components/TerminalView';
 import { FilePreview } from '../components/preview/FilePreview';
 import { FileBrowser } from '../components/preview/FileBrowser';
 import { parseTerminalTarget, validLinks, type LinkRequest, type PreviewTarget } from '../lib/fileLinks';
@@ -69,8 +93,10 @@ import { PromptInputBar, type PromptInputBarHandle } from '../components/PromptI
 import { PromptTemplatesSheet } from '../components/PromptTemplatesSheet';
 import { HistorySheet } from '../components/HistorySheet';
 import { SessionSwitcherSheet } from '../components/SessionSwitcherSheet';
-import { PlainTextReader, stripAnsi } from '../components/PlainTextReader';
+import { PlainTextReader } from '../components/PlainTextReader';
 import type {
+  ForegroundProcess,
+  ProgramStatus,
   RouteType,
   ScreenFrameMessage,
   SelectedWindow,
@@ -78,32 +104,6 @@ import type {
   TerminalGraphics,
   TerminalThemeColors,
 } from '../types/kitty';
-
-const APPROVAL_PROMPT_PATTERNS: RegExp[] = [
-  /\(\s*y\s*\/\s*n\s*\)/i,
-  /\[\s*y\s*\/\s*n\s*\]/i,
-  /\b(approve|allow|confirm)\b/i,
-  /\bcontinue\s*\?/i,
-  /\bpress\s+enter\b/i,
-  /\bdo\s+you\s+want\s+to\b/i,
-];
-
-function detectApprovalPromptKey(ansi: string): string | null {
-  if (!ansi) return null;
-  const tail = ansi.length > 4000 ? ansi.slice(-4000) : ansi;
-  const cleaned = stripAnsi(tail);
-  if (!cleaned) return null;
-  const nonEmptyLines = cleaned
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
-  if (nonEmptyLines.length === 0) return null;
-
-  const recentLines = nonEmptyLines.slice(-6);
-  const recentBlock = recentLines.join('\n');
-  const matched = APPROVAL_PROMPT_PATTERNS.some((pattern) => pattern.test(recentBlock));
-  return matched ? recentBlock : null;
-}
 
 function useLatest<T>(value: T) {
   const ref = useRef(value);
@@ -117,6 +117,7 @@ interface TerminalScreenProps {
   onRouteResolved?: (url: string, route: RouteType, latencyMs?: number) => void;
   terminalLan: React.RefObject<((result: ResolvedEndpoint) => void) | null>;
   selected: SelectedWindow;
+  sessionWindows?: SelectedWindow[];
   terminalTheme: TerminalThemeId;
   fontSize: number;
   onChangeFontSize: (size: number) => void;
@@ -139,6 +140,7 @@ export function TerminalScreen({
   terminalLan,
   onRouteResolved,
   selected: activeSelected,
+  sessionWindows,
   terminalTheme: theme,
   fontSize,
   onChangeFontSize,
@@ -174,6 +176,7 @@ export function TerminalScreen({
 
   const wsRef = useRef<WebSocket | null>(null);
   const wsCanSwitchRef = useRef(false);
+  const wsHasLiveMetaRef = useRef(false);
   const wsTargetRef = useRef({
     socket: activeSelected.socket,
     id: activeSelected.window.id,
@@ -194,6 +197,7 @@ export function TerminalScreen({
   const connected = connectedKey === sessionKey;
   const [reconnecting, setReconnecting] = useState(false);
   const [liveAnsi, setLiveAnsi] = useState(initialFrame?.ansi ?? '');
+  const [hasScreenFrame, setHasScreenFrame] = useState(Boolean(initialFrame));
   const [graphics, setGraphics] = useState<TerminalGraphics | null>(initialFrame?.graphics ?? null);
   const [cols, setCols] = useState(initialFrame?.cols ?? (activeSelected.window.columns || 120));
   const [rows, setRows] = useState(initialFrame?.rows ?? (activeSelected.window.lines || 40));
@@ -202,6 +206,22 @@ export function TerminalScreen({
   const cwdRef = useLatest(cwd);
   const mountedRef = useRef(true);
   const [status, setStatus] = useState<'running' | 'idle'>(initialFrame?.status ?? 'idle');
+  const [atPrompt, setAtPrompt] = useState<boolean>(
+    initialFrame?.atPrompt ?? activeSelected.window.at_prompt ?? false
+  );
+  const [inAlternateScreen, setInAlternateScreen] = useState<boolean>(
+    initialFrame?.inAlternateScreen ?? activeSelected.window.in_alternate_screen ?? false
+  );
+  const [foregroundProcesses, setForegroundProcesses] = useState<ForegroundProcess[]>(
+    initialFrame?.foregroundProcesses ?? activeSelected.window.foreground_processes ?? []
+  );
+  const [cmdline, setCmdline] = useState<string[]>(
+    initialFrame?.cmdline ?? activeSelected.window.cmdline ?? []
+  );
+  const [programStatus, setProgramStatus] = useState<ProgramStatus[]>(
+    initialFrame?.programStatus ?? activeSelected.window.program_status ?? []
+  );
+  const [terminalReady, setTerminalReady] = useState(false);
   const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(initialFrame?.colors ?? null);
   const [zoomToastSize, setZoomToastSize] = useState<number | null>(null);
   const zoomToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -211,13 +231,37 @@ export function TerminalScreen({
   const lastNotifiedApprovalRef = useRef<string | null>(null);
   const [scrollControlsOpen, setScrollControlsOpen] = useState(false);
   const [scrollback, setScrollback] = useState<string | null>(null);
+  const [scrollbackLoading, setScrollbackLoading] = useState(false);
+  const [scrollAnchor, setScrollAnchor] = useState<TerminalScrollAnchor>('live');
+  const [scrollEpoch, setScrollEpoch] = useState(0);
+  const [pullDeltaY, setPullDeltaY] = useState<number | undefined>(undefined);
+  const [hasNewLiveOutput, setHasNewLiveOutput] = useState(false);
+  const [scrollbackToast, setScrollbackToast] = useState<string | null>(null);
   const scrollbackMode = scrollback !== null;
+  const scrollbackModeRef = useLatest(scrollbackMode);
+  const liveAnsiRef = useLatest(liveAnsi);
+  const inAlternateScreenRef = useLatest(inAlternateScreen);
+  const scrollbackLoadingRef = useRef(false);
+  const scrollbackReqIdRef = useRef(0);
+  const pendingScrollbackReqRef = useRef<{
+    reqId: number;
+    sessionKey: string;
+    trigger: ScrollbackTrigger;
+    deltaY: number;
+  } | null>(null);
+  const scrollbackTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollbackAbortRef = useRef<AbortController | null>(null);
+  const scrollEpochRef = useRef(0);
+  const pendingScrollbackEpochRef = useRef<number | null>(null);
+  const lastEmptyPullAtRef = useRef(0);
+  const scrollbackToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const ansi = scrollback ?? liveAnsi;
   const [readerMode, setReaderMode] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [agentFinishedBanner, setAgentFinishedBanner] = useState(false);
+  const [stableApprovalMatch, setStableApprovalMatch] = useState<ApprovalPromptMatch | null>(null);
   const [dismissedApprovalKey, setDismissedApprovalKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [uploadToast, setUploadToast] = useState<{ code: 'IMG' | 'FILE'; message: string } | null>(null);
@@ -319,6 +363,75 @@ export function TerminalScreen({
     };
   }, [keepAwake]);
 
+  const clearPendingScrollbackRequest = useCallback(() => {
+    scrollbackReqIdRef.current += 1;
+    pendingScrollbackReqRef.current = null;
+    scrollbackLoadingRef.current = false;
+    if (scrollbackTimeoutRef.current) {
+      clearTimeout(scrollbackTimeoutRef.current);
+      scrollbackTimeoutRef.current = null;
+    }
+    if (scrollbackAbortRef.current) {
+      scrollbackAbortRef.current.abort();
+      scrollbackAbortRef.current = null;
+    }
+  }, []);
+
+  const showScrollbackToast = useCallback((message: string) => {
+    if (scrollbackToastTimerRef.current) {
+      clearTimeout(scrollbackToastTimerRef.current);
+    }
+    setScrollbackToast(message);
+    scrollbackToastTimerRef.current = setTimeout(() => {
+      setScrollbackToast(null);
+      scrollbackToastTimerRef.current = null;
+    }, 2400);
+  }, []);
+
+  const exitScrollback = useCallback(() => {
+    clearPendingScrollbackRequest();
+    pendingScrollbackEpochRef.current = null;
+    setScrollbackLoading(false);
+    setScrollback(null);
+    setScrollAnchor('live');
+    setPullDeltaY(undefined);
+    setHasNewLiveOutput(false);
+  }, [clearPendingScrollbackRequest]);
+
+  const applyScrollbackSnapshot = useCallback(
+    (
+      reqId: number,
+      reqSessionKey: string,
+      trigger: ScrollbackTrigger,
+      deltaY: number,
+      text: string
+    ) => {
+      if (
+        !mountedRef.current ||
+        !isScrollbackRequestCurrent(
+          reqId,
+          scrollbackReqIdRef.current,
+          reqSessionKey,
+          sessionKeyRef.current
+        )
+      ) {
+        return;
+      }
+      clearPendingScrollbackRequest();
+      setScrollbackLoading(false);
+      setScrollback(text);
+      setHasNewLiveOutput(false);
+      setPullDeltaY(trigger === 'pull' ? deltaY : undefined);
+      setScrollAnchor(resolveScrollbackAnchor(trigger));
+      const nextEpoch = scrollEpochRef.current + 1;
+      scrollEpochRef.current = nextEpoch;
+      pendingScrollbackEpochRef.current = nextEpoch;
+      setScrollEpoch(nextEpoch);
+    },
+    [clearPendingScrollbackRequest, sessionKeyRef]
+  );
+  const applyScrollbackSnapshotRef = useLatest(applyScrollbackSnapshot);
+
   useEffect(() => {
     const { window, tabTitle } = activeSelectedRef.current;
     const cached = terminalFrameCache.get(sessionKey);
@@ -326,6 +439,7 @@ export function TerminalScreen({
     setFileBrowser(null);
     setLinkSheet(null);
     setLiveAnsi(cached?.ansi ?? '');
+    setHasScreenFrame(Boolean(cached));
     setGraphics(cached?.graphics ?? null);
     if (uploadToastTimerRef.current) {
       clearTimeout(uploadToastTimerRef.current);
@@ -340,12 +454,23 @@ export function TerminalScreen({
     const nextStatus = cached?.status ?? 'idle';
     setStatus(nextStatus);
     prevStatusRef.current = nextStatus;
-    setScrollback(null);
+    setAtPrompt(cached?.atPrompt ?? window.at_prompt ?? false);
+    setInAlternateScreen(cached?.inAlternateScreen ?? window.in_alternate_screen ?? false);
+    setForegroundProcesses(cached?.foregroundProcesses ?? window.foreground_processes ?? []);
+    setCmdline(cached?.cmdline ?? window.cmdline ?? []);
+    setProgramStatus(cached?.programStatus ?? window.program_status ?? []);
+    exitScrollback();
+    if (scrollbackToastTimerRef.current) {
+      clearTimeout(scrollbackToastTimerRef.current);
+      scrollbackToastTimerRef.current = null;
+    }
+    setScrollbackToast(null);
     setAgentFinishedBanner(false);
+    setStableApprovalMatch(null);
     setDismissedApprovalKey(null);
     setCloseConfirmOpen(false);
     setErrorMsg(null);
-  }, [activeSelectedRef, sessionKey]);
+  }, [activeSelectedRef, exitScrollback, sessionKey]);
 
   useEffect(() => {
     // Relative paths shown in an open menu belong to the original directory.
@@ -383,8 +508,8 @@ export function TerminalScreen({
         setReaderMode(false);
         return true;
       }
-      if (scrollbackMode) {
-        setScrollback(null);
+      if (scrollbackMode || scrollbackLoading) {
+        exitScrollback();
         return true;
       }
       onBack();
@@ -401,6 +526,8 @@ export function TerminalScreen({
     readerMode,
     linkSheet,
     scrollbackMode,
+    scrollbackLoading,
+    exitScrollback,
     onBack,
   ]);
 
@@ -420,6 +547,7 @@ export function TerminalScreen({
       if (!preferredLan) {
         connectedRef.current = false;
         wsCanSwitchRef.current = false;
+        wsHasLiveMetaRef.current = false;
         setConnectedKey(null);
         const prev = wsRef.current;
         wsRef.current = null;
@@ -499,12 +627,31 @@ export function TerminalScreen({
           if (isStaleWindowFrame) return;
 
           if (msg.type === 'screen') {
+            setHasScreenFrame(true);
             if (msg.can_switch) wsCanSwitchRef.current = true;
-            if (typeof msg.ansi === 'string') setLiveAnsi(msg.ansi);
+            if (typeof msg.ansi === 'string') {
+              if (scrollbackModeRef.current && msg.ansi !== liveAnsiRef.current) {
+                setHasNewLiveOutput(true);
+              }
+              setLiveAnsi(msg.ansi);
+            }
             if (msg.cols) setCols(msg.cols);
             if (msg.rows) setRows(msg.rows);
             if (msg.title) setTitle(msg.title);
             if (msg.cwd) setCwd(msg.cwd);
+            if (typeof msg.at_prompt === 'boolean' || Array.isArray(msg.foreground_processes)) {
+              wsHasLiveMetaRef.current = true;
+            }
+            if (typeof msg.at_prompt === 'boolean') setAtPrompt(msg.at_prompt);
+            else if (msg.status === 'running' && !wsHasLiveMetaRef.current) setAtPrompt(false);
+            if (typeof msg.in_alternate_screen === 'boolean') {
+              setInAlternateScreen(msg.in_alternate_screen);
+            }
+            if (Array.isArray(msg.foreground_processes)) {
+              setForegroundProcesses(msg.foreground_processes);
+            }
+            if (Array.isArray(msg.cmdline)) setCmdline(msg.cmdline);
+            if (Array.isArray(msg.program_status)) setProgramStatus(msg.program_status);
             if (msg.colors) {
               setKittyColors(msg.colors);
               onKittyColorsUpdateRef.current?.(msg.colors);
@@ -532,6 +679,15 @@ export function TerminalScreen({
               ...(msg.title ? { title: msg.title } : {}),
               ...(msg.cwd ? { cwd: msg.cwd } : {}),
               ...(msg.status ? { status: msg.status } : {}),
+              ...(typeof msg.at_prompt === 'boolean' ? { atPrompt: msg.at_prompt } : {}),
+              ...(typeof msg.in_alternate_screen === 'boolean'
+                ? { inAlternateScreen: msg.in_alternate_screen }
+                : {}),
+              ...(Array.isArray(msg.foreground_processes)
+                ? { foregroundProcesses: msg.foreground_processes }
+                : {}),
+              ...(Array.isArray(msg.cmdline) ? { cmdline: msg.cmdline } : {}),
+              ...(Array.isArray(msg.program_status) ? { programStatus: msg.program_status } : {}),
               ...(msg.colors ? { colors: msg.colors } : {}),
             });
           } else if (msg.type === 'graphics') {
@@ -540,7 +696,16 @@ export function TerminalScreen({
             terminalFrameCache.set(target.sessionKey, { graphics: nextImg });
           } else if (msg.type === 'scrollback') {
             const history = msg.ansi;
-            if (typeof history === 'string') setScrollback(current => current === null ? null : history);
+            const pending = pendingScrollbackReqRef.current;
+            if (typeof history === 'string' && pending) {
+              applyScrollbackSnapshotRef.current(
+                pending.reqId,
+                pending.sessionKey,
+                pending.trigger,
+                pending.deltaY,
+                history
+              );
+            }
           } else if (msg.type === 'error' && msg.error) {
             setErrorMsg(msg.error);
           }
@@ -558,6 +723,7 @@ export function TerminalScreen({
         if (wsRef.current !== ws) return;
         connectedRef.current = false;
         wsCanSwitchRef.current = false;
+        wsHasLiveMetaRef.current = false;
         prevStatusRef.current = 'idle';
         wsRef.current = null;
         setConnectedKey(null);
@@ -570,7 +736,8 @@ export function TerminalScreen({
       };
     },
     [profileId, configRef, activeUrlRef, onRouteResolvedRef, onKittyColorsUpdateRef,
-      notificationsEnabledRef, titleRef, activeSelectedRef, sessionKeyRef]
+      notificationsEnabledRef, titleRef, activeSelectedRef, sessionKeyRef,
+      scrollbackModeRef, liveAnsiRef, applyScrollbackSnapshotRef]
   );
 
   const handleManualReconnect = useCallback(() => {
@@ -593,6 +760,7 @@ export function TerminalScreen({
       connectSeqRef.current += 1;
       connectedRef.current = false;
       wsCanSwitchRef.current = false;
+      wsHasLiveMetaRef.current = false;
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current);
       const ws = wsRef.current;
       wsRef.current = null;
@@ -633,6 +801,128 @@ export function TerminalScreen({
     void connect(false);
   }, [sessionKey, activeSelected.socket, activeSelected.window.id, connect]);
 
+  const requestScrollback = useCallback(
+    (trigger: ScrollbackTrigger, deltaY = 0) => {
+      if (trigger === 'pull') {
+        if (scrollbackLoadingRef.current || scrollbackModeRef.current) return;
+        if (Date.now() - lastEmptyPullAtRef.current < SCROLLBACK_EMPTY_PULL_COOLDOWN_MS) return;
+      }
+      clearPendingScrollbackRequest();
+      const reqId = scrollbackReqIdRef.current;
+      const reqSessionKey = sessionKeyRef.current;
+      const { socket, window } = activeSelectedRef.current;
+      pendingScrollbackReqRef.current = { reqId, sessionKey: reqSessionKey, trigger, deltaY };
+      scrollbackLoadingRef.current = true;
+      setScrollbackLoading(true);
+
+      const runHttpFallback = () => {
+        if (
+          !mountedRef.current ||
+          !isScrollbackRequestCurrent(
+            reqId,
+            scrollbackReqIdRef.current,
+            reqSessionKey,
+            sessionKeyRef.current
+          )
+        ) {
+          return;
+        }
+        const controller = new AbortController();
+        scrollbackAbortRef.current = controller;
+        const target = {
+          ...configRef.current,
+          url: activeUrlRef.current || configRef.current.url,
+        };
+        void fetchWindowText(target, socket, window.id, {
+          extent: 'all',
+          ansi: true,
+          cursor: false,
+          maxLines: SCROLLBACK_MAX_LINES,
+          signal: controller.signal,
+        })
+          .then((res) => {
+            applyScrollbackSnapshot(reqId, reqSessionKey, trigger, deltaY, res.text);
+          })
+          .catch(() => {
+            if (
+              !mountedRef.current ||
+              !isScrollbackRequestCurrent(
+                reqId,
+                scrollbackReqIdRef.current,
+                reqSessionKey,
+                sessionKeyRef.current
+              )
+            ) {
+              return;
+            }
+            clearPendingScrollbackRequest();
+            setScrollbackLoading(false);
+            showScrollbackToast(t('terminal.scrollbackLoadFailed'));
+          });
+      };
+
+      const ws = wsRef.current;
+      if (connectedRef.current && ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'get_scrollback', max_lines: SCROLLBACK_MAX_LINES }));
+        scrollbackTimeoutRef.current = setTimeout(() => {
+          scrollbackTimeoutRef.current = null;
+          runHttpFallback();
+        }, SCROLLBACK_WS_TIMEOUT_MS);
+      } else {
+        runHttpFallback();
+      }
+    },
+    [
+      activeSelectedRef,
+      activeUrlRef,
+      applyScrollbackSnapshot,
+      clearPendingScrollbackRequest,
+      configRef,
+      scrollbackModeRef,
+      sessionKeyRef,
+      showScrollbackToast,
+      t,
+    ]
+  );
+
+  const handleRequestScrollback = useCallback(
+    ({ deltaY }: { trigger: 'pull'; deltaY: number }) => {
+      requestScrollback('pull', deltaY);
+    },
+    [requestScrollback]
+  );
+
+  const handleScrollStateChange = useCallback(
+    (state: TerminalScrollState) => {
+      if (pendingScrollbackEpochRef.current !== state.epoch) return;
+      pendingScrollbackEpochRef.current = null;
+      const outcome = resolveScrollbackOutcome({
+        baseY: state.baseY,
+        inAlternateScreen: inAlternateScreenRef.current,
+      });
+      if (outcome === 'empty-alternate') {
+        lastEmptyPullAtRef.current = Date.now();
+        exitScrollback();
+        showScrollbackToast(t('terminal.scrollbackAlternateApp'));
+      } else if (outcome === 'empty-normal') {
+        lastEmptyPullAtRef.current = Date.now();
+        exitScrollback();
+        showScrollbackToast(t('terminal.scrollbackNoHistory'));
+      }
+    },
+    [exitScrollback, inAlternateScreenRef, showScrollbackToast, t]
+  );
+
+  useEffect(() => {
+    return () => {
+      clearPendingScrollbackRequest();
+      if (scrollbackToastTimerRef.current) {
+        clearTimeout(scrollbackToastTimerRef.current);
+        scrollbackToastTimerRef.current = null;
+      }
+    };
+  }, [clearPendingScrollbackRequest]);
+
   const sendWS = useCallback((payload: Record<string, unknown>) => {
     const ws = wsRef.current;
     if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return false;
@@ -642,14 +932,14 @@ export function TerminalScreen({
 
   const handleSendText = useCallback(
     (text: string, submit: boolean) => {
-      setScrollback(null);
+      exitScrollback();
       setAgentFinishedBanner(false);
       if (!sendWS({ type: 'send_text', text, submit })) return;
       if (submit && text.trim().length > 0) {
         recordCommandHistory(text).catch(() => {});
       }
     },
-    [sendWS]
+    [exitScrollback, sendWS]
   );
 
   const handleSendRawText = useCallback(
@@ -684,7 +974,7 @@ export function TerminalScreen({
     }
     const target = { ...configRef.current, url: activeUrlRef.current };
     const { socket, window } = activeSelected;
-    setScrollback(null);
+    exitScrollback();
     setAgentFinishedBanner(false);
     if (isPendingFile(attachment)) {
       const res = await sendWindowFile(target, socket, window.id, attachment, {
@@ -715,21 +1005,20 @@ export function TerminalScreen({
 
   const handleSendKey = useCallback(
     (key: string) => {
-      setScrollback(null);
+      exitScrollback();
       setAgentFinishedBanner(false);
       sendWS({ type: 'send_key', keys: [key] });
     },
-    [sendWS]
+    [exitScrollback, sendWS]
   );
 
-  const toggleScrollback = () => {
+  const toggleScrollback = useCallback(() => {
     if (!scrollbackMode) {
-      setScrollback(liveAnsi);
-      sendWS({ type: 'get_scrollback' });
+      requestScrollback('button');
     } else {
-      setScrollback(null);
+      exitScrollback();
     }
-  };
+  }, [scrollbackMode, requestScrollback, exitScrollback]);
 
   const handleToggleScrollControls = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -803,25 +1092,21 @@ export function TerminalScreen({
 
   const handleLoadFullScrollback = useCallback(async (): Promise<string | null> => {
     try {
-      const base = (activeUrlRef.current || config.url).trim().replace(/\/+$/, '');
-      const params = new URLSearchParams({
-        socket: activeSelected.socket,
-        id: String(activeSelected.window.id),
-        extent: 'all',
-      });
-      const res = await fetch(`${base}/api/window/text?ansi=true&cursor=false&${params.toString()}`, {
-        method: 'GET',
-        headers: {
-          Authorization: `Bearer ${config.token}`,
-        },
-      });
-      if (!res.ok) return null;
-      const data = (await res.json()) as { text?: string };
-      return typeof data?.text === 'string' ? data.text : null;
+      const target = {
+        ...configRef.current,
+        url: activeUrlRef.current || configRef.current.url,
+      };
+      const data = await fetchWindowText(
+        target,
+        activeSelected.socket,
+        activeSelected.window.id,
+        { extent: 'all', ansi: true, cursor: false }
+      );
+      return data.text;
     } catch {
       return null;
     }
-  }, [activeSelected.socket, activeSelected.window.id, config.token, config.url, activeUrlRef]);
+  }, [activeSelected.socket, activeSelected.window.id, configRef, activeUrlRef]);
 
   const handlePinchFontSize = useCallback(
     (nextSize: number) => {
@@ -839,42 +1124,86 @@ export function TerminalScreen({
     [onChangeFontSize]
   );
 
-  const approvalPromptKey = useMemo(() => {
+  const detectedAgent = useMemo(
+    () =>
+      detectTerminalAgent({
+        programStatus,
+        foregroundProcesses,
+        cmdline,
+        title,
+      }),
+    [programStatus, foregroundProcesses, cmdline, title]
+  );
+
+  const rawApprovalMatch = useMemo<ApprovalPromptMatch | null>(() => {
     if (!connected || scrollbackMode) return null;
-    return detectApprovalPromptKey(ansi);
-  }, [ansi, connected, scrollbackMode]);
+    return detectApprovalPrompt(ansi, { atPrompt, inAlternateScreen });
+  }, [connected, scrollbackMode, ansi, atPrompt, inAlternateScreen]);
+
+  const rawApprovalKey = rawApprovalMatch?.key ?? null;
+  const rawApprovalKind = rawApprovalMatch?.kind ?? null;
 
   useEffect(() => {
-    if (!approvalPromptKey) {
+    if (!rawApprovalKey || !rawApprovalKind) {
+      setStableApprovalMatch(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setStableApprovalMatch({ key: rawApprovalKey, kind: rawApprovalKind });
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [rawApprovalKey, rawApprovalKind]);
+
+  useEffect(() => {
+    if (rawApprovalKey !== null || dismissedApprovalKey === null) return;
+    const timer = setTimeout(() => {
+      setDismissedApprovalKey(null);
+    }, 2000);
+    return () => clearTimeout(timer);
+  }, [rawApprovalKey, dismissedApprovalKey]);
+
+  const stableApprovalKey = stableApprovalMatch?.key ?? null;
+  const stableApprovalKind = stableApprovalMatch?.kind ?? null;
+
+  useEffect(() => {
+    if (!stableApprovalKey) {
       lastNotifiedApprovalRef.current = null;
       return;
     }
     if (
       notificationsEnabled &&
       AppState.currentState !== 'active' &&
-      lastNotifiedApprovalRef.current !== approvalPromptKey
+      lastNotifiedApprovalRef.current !== stableApprovalKey
     ) {
-      lastNotifiedApprovalRef.current = approvalPromptKey;
+      lastNotifiedApprovalRef.current = stableApprovalKey;
       void notifyApprovalNeeded(
         title || activeSelected.tabTitle,
-        approvalPromptKey,
+        stableApprovalKey,
         activeSelected,
         profileId
       );
     }
-  }, [activeSelected, approvalPromptKey, notificationsEnabled, profileId, title]);
+  }, [activeSelected, stableApprovalKey, notificationsEnabled, profileId, title]);
 
   const showApprovalStrip =
-    approvalPromptKey !== null && approvalPromptKey !== dismissedApprovalKey;
+    stableApprovalKey !== null && stableApprovalKey !== dismissedApprovalKey;
 
   const handleApprovalAction = useCallback(
     (action: 'yes' | 'no' | 'enter' | 'escape') => {
       if (action === 'yes') {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {});
-        handleSendText('y', true);
+        if (stableApprovalKind === 'menu') {
+          handleSendKey('enter');
+        } else {
+          handleSendText('y', true);
+        }
       } else if (action === 'no') {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-        handleSendText('n', true);
+        if (stableApprovalKind === 'menu') {
+          handleSendKey('escape');
+        } else {
+          handleSendText('n', true);
+        }
       } else if (action === 'enter') {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
         handleSendKey('enter');
@@ -882,19 +1211,19 @@ export function TerminalScreen({
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
         handleSendKey('escape');
       }
-      if (approvalPromptKey) {
-        setDismissedApprovalKey(approvalPromptKey);
+      if (stableApprovalKey) {
+        setDismissedApprovalKey(stableApprovalKey);
       }
     },
-    [approvalPromptKey, handleSendKey, handleSendText]
+    [stableApprovalKey, stableApprovalKind, handleSendKey, handleSendText]
   );
 
   const handleDismissApproval = useCallback(() => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-    if (approvalPromptKey) {
-      setDismissedApprovalKey(approvalPromptKey);
+    if (stableApprovalKey) {
+      setDismissedApprovalKey(stableApprovalKey);
     }
-  }, [approvalPromptKey]);
+  }, [stableApprovalKey]);
 
   const handleSelectWindow = useCallback(
     (next: SelectedWindow) => {
@@ -905,16 +1234,63 @@ export function TerminalScreen({
     [profileId, sessionKey, onSelectWindow]
   );
 
-  const siblingWindowsRef = useRef<SelectedWindow[]>([]);
-  const lastSiblingFetchRef = useRef(0);
-  const activeKeyRef = useLatest({ socket: activeSelected.socket, id: activeSelected.window.id });
+  const siblingWindowsRef = useRef<SelectedWindow[]>(sessionWindows ?? []);
+  const lastSiblingFetchRef = useRef(sessionWindows?.length ? Date.now() : 0);
+  const lastSwipeRefreshAttemptRef = useRef(0);
+  const siblingFetchInFlightRef = useRef(false);
+  const activeKeyRef = useLatest({ socket: activeSelected.socket, windowId: activeSelected.window.id });
   const handleSelectWindowRef = useLatest(handleSelectWindow);
+
+  useEffect(() => {
+    if (!sessionWindows || sessionWindows.length === 0) return;
+    const cur = activeKeyRef.current;
+    const matched = sessionWindows.find(
+      (item) => item.socket === cur.socket && item.window.id === cur.windowId
+    );
+    if (matched && !wsHasLiveMetaRef.current) {
+      // Fallback for older kitty-bridge servers that don't stream live window metadata over WS.
+      const nextAtPrompt = matched.window.at_prompt ?? false;
+      const nextAlt = matched.window.in_alternate_screen ?? false;
+      const nextFg = matched.window.foreground_processes ?? [];
+      const nextCmdline = matched.window.cmdline ?? [];
+      const nextProgramStatus = matched.window.program_status ?? [];
+      setAtPrompt(nextAtPrompt);
+      setInAlternateScreen(nextAlt);
+      setForegroundProcesses(nextFg);
+      setCmdline(nextCmdline);
+      setProgramStatus(nextProgramStatus);
+      terminalFrameCache.set(sessionKeyRef.current, {
+        atPrompt: nextAtPrompt,
+        inAlternateScreen: nextAlt,
+        foregroundProcesses: nextFg,
+        cmdline: nextCmdline,
+        programStatus: nextProgramStatus,
+      });
+    }
+    const hasActive = (list: readonly SelectedWindow[]) =>
+      list.some((item) => item.socket === cur.socket && item.window.id === cur.windowId);
+    if (!matched && hasActive(siblingWindowsRef.current)) {
+      return;
+    }
+    siblingWindowsRef.current = sessionWindows;
+    lastSiblingFetchRef.current = Date.now();
+  }, [sessionWindows, activeKeyRef, sessionKeyRef]);
 
   const refreshSiblingWindows = useCallback(async (force = false) => {
     const now = Date.now();
-    if (!force && siblingWindowsRef.current.length > 0 && now - lastSiblingFetchRef.current < 15_000) {
+    if (
+      !force &&
+      !shouldRefreshSiblings(
+        siblingWindowsRef.current,
+        activeKeyRef.current,
+        lastSiblingFetchRef.current,
+        now
+      )
+    ) {
       return;
     }
+    if (siblingFetchInFlightRef.current) return;
+    siblingFetchInFlightRef.current = true;
     try {
       const res = await fetchSessions(
         {
@@ -924,32 +1300,20 @@ export function TerminalScreen({
         { preview: false }
       );
       if (!mountedRef.current) return;
-      const flat: SelectedWindow[] = [];
-      for (const inst of res.instances || []) {
-        for (const osw of inst.os_windows) {
-          for (const tab of osw.tabs) {
-            for (const win of tab.windows) {
-              flat.push({
-                socket: inst.socket,
-                instanceName: inst.name,
-                tabTitle: tab.title,
-                window: win,
-              });
-            }
-          }
-        }
-      }
-      siblingWindowsRef.current = flat;
+      siblingWindowsRef.current = flattenSessionWindows(res.instances);
       lastSiblingFetchRef.current = Date.now();
     } catch {
       // ignore background sibling prefetch errors
+    } finally {
+      siblingFetchInFlightRef.current = false;
     }
-  }, [activeUrlRef, configRef]);
+  }, [activeKeyRef, activeUrlRef, configRef]);
+  const refreshSiblingWindowsRef = useLatest(refreshSiblingWindows);
 
   useEffect(() => {
     if (!connected) return;
     void refreshSiblingWindows();
-  }, [connected, profileId, config.token, refreshSiblingWindows]);
+  }, [connected, profileId, config.token, sessionKey, refreshSiblingWindows]);
 
   const [swipeTranslateX] = useState(() => new Animated.Value(0));
   const [swipePreview, setSwipePreview] = useState<{
@@ -959,22 +1323,44 @@ export function TerminalScreen({
   } | null>(null);
   const screenWidthRef = useLatest(width);
 
-  const [inputSwipeResponder] = useState(() =>
-    PanResponder.create({
+  const [inputSwipeResponder] = useState(() => {
+    const triggerSwipeSiblingRefresh = () => {
+      const now = Date.now();
+      if (now - lastSwipeRefreshAttemptRef.current < 2_000) return;
+      lastSwipeRefreshAttemptRef.current = now;
+      void refreshSiblingWindowsRef.current(true);
+    };
+
+    return PanResponder.create({
       onMoveShouldSetPanResponder: (_evt, gestureState) => {
-        if (siblingWindowsRef.current.length < 2) return false;
         const absDx = Math.abs(gestureState.dx);
         const absDy = Math.abs(gestureState.dy);
-        return absDx > 14 && absDx > absDy * 1.3;
+        if (absDx <= 14 || absDx <= absDy * 1.3) return false;
+        const list = siblingWindowsRef.current;
+        const cur = activeKeyRef.current;
+        const idx = list.findIndex(
+          (item) => item.socket === cur.socket && item.window.id === cur.windowId
+        );
+        if (list.length < 2 || idx < 0) {
+          triggerSwipeSiblingRefresh();
+          return false;
+        }
+        return true;
+      },
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderGrant: () => {
+        swipeTranslateX.stopAnimation();
       },
       onPanResponderMove: (_evt, gestureState) => {
         const list = siblingWindowsRef.current;
-        if (list.length < 2) return;
         const cur = activeKeyRef.current;
         const idx = list.findIndex(
-          (item) => item.socket === cur.socket && item.window.id === cur.id
+          (item) => item.socket === cur.socket && item.window.id === cur.windowId
         );
-        if (idx < 0) return;
+        if (list.length < 2 || idx < 0) {
+          triggerSwipeSiblingRefresh();
+          return;
+        }
 
         const isNext = gestureState.dx < 0;
         const targetIdx = isNext ? idx + 1 : idx - 1;
@@ -1003,17 +1389,20 @@ export function TerminalScreen({
         const list = siblingWindowsRef.current;
         const cur = activeKeyRef.current;
         const idx = list.findIndex(
-          (item) => item.socket === cur.socket && item.window.id === cur.id
+          (item) => item.socket === cur.socket && item.window.id === cur.windowId
         );
-        const absDx = Math.abs(gestureState.dx);
-        const absVx = Math.abs(gestureState.vx);
-        const shouldSwitch = idx >= 0 && list.length >= 2 && (absDx >= 52 || absVx >= 0.45);
-        const nextIdx = gestureState.dx < 0 ? idx + 1 : idx - 1;
+        if (list.length < 2 || idx < 0) {
+          triggerSwipeSiblingRefresh();
+        }
+        const resolved = resolveSwipeSwitch(list, cur, {
+          dx: gestureState.dx,
+          vx: gestureState.vx,
+        });
 
-        if (shouldSwitch && nextIdx >= 0 && nextIdx < list.length) {
-          const nextWin = list[nextIdx];
-          const slideOutTo = gestureState.dx < 0 ? -screenWidthRef.current * 0.32 : screenWidthRef.current * 0.32;
-          const slideInFrom = gestureState.dx < 0 ? screenWidthRef.current * 0.22 : -screenWidthRef.current * 0.22;
+        if (resolved) {
+          const { nextWindow, direction } = resolved;
+          const slideOutTo = direction > 0 ? -screenWidthRef.current * 0.32 : screenWidthRef.current * 0.32;
+          const slideInFrom = direction > 0 ? screenWidthRef.current * 0.22 : -screenWidthRef.current * 0.22;
 
           if (Platform.OS !== 'web') {
             Haptics.selectionAsync().catch(() => {});
@@ -1022,8 +1411,9 @@ export function TerminalScreen({
             toValue: slideOutTo,
             duration: 95,
             useNativeDriver: true,
-          }).start(() => {
-            handleSelectWindowRef.current(nextWin);
+          }).start(({ finished }) => {
+            if (!finished || !mountedRef.current) return;
+            handleSelectWindowRef.current(nextWindow);
             swipeTranslateX.setValue(slideInFrom);
             Animated.spring(swipeTranslateX, {
               toValue: 0,
@@ -1050,8 +1440,8 @@ export function TerminalScreen({
           useNativeDriver: true,
         }).start();
       },
-    })
-  );
+    });
+  });
 
   const openRenameModal = () => {
     setRenameValue(title || '');
@@ -1165,6 +1555,10 @@ export function TerminalScreen({
       if (id > 0) {
         const lookup = async () => {
           const sessions = await fetchSessions(target, { preview: false }).catch(() => null);
+          if (sessions && mountedRef.current) {
+            siblingWindowsRef.current = flattenSessionWindows(sessions.instances);
+            lastSiblingFetchRef.current = Date.now();
+          }
           return findLaunchedWindow(sessions?.instances ?? [], socket, id);
         };
         created = await lookup();
@@ -1455,8 +1849,12 @@ export function TerminalScreen({
           variant="bar"
           tone="accent"
           code="LOG"
+          pulse={hasNewLiveOutput}
           message={t('terminal.scrollbackBanner')}
-          onPress={toggleScrollback}
+          onPress={exitScrollback}
+          actionLabel={t('terminal.scrollbackRefresh')}
+          onAction={() => requestScrollback('refresh')}
+          actionDisabled={scrollbackLoading}
         />
       )}
 
@@ -1481,13 +1879,92 @@ export function TerminalScreen({
               rows={rows}
               fontSize={fontSize}
               onFontSizeChange={handlePinchFontSize}
+              onReadyChange={setTerminalReady}
               onInputTap={() => promptRef.current?.focus()}
               onLinks={showTerminalLinks}
               listLinksRef={listLinksRef}
               scrollToBottom={scrollbackMode}
+              scrollAnchor={scrollAnchor}
+              scrollEpoch={scrollEpoch}
+              pullDeltaY={pullDeltaY}
+              onRequestScrollback={handleRequestScrollback}
+              onScrollStateChange={handleScrollStateChange}
               theme={theme}
               customTheme={theme === 'kitty-sync' ? kittyColors : null}
             />
+            {scrollbackLoading && (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.scrollbackStatusPill,
+                  {
+                    backgroundColor: palette.recessed,
+                    borderColor: `${palette.accent}66`,
+                  },
+                ]}
+              >
+                <ButtonLoader color={palette.accent} />
+                <Text style={[styles.scrollbackStatusText, { color: palette.text }]}>
+                  {t('terminal.scrollbackLoading')}
+                </Text>
+              </View>
+            )}
+            {scrollbackToast && !scrollbackLoading && (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.scrollbackToastPill,
+                  scrollbackMode && styles.scrollbackToastPillWithFab,
+                  {
+                    backgroundColor: palette.recessed,
+                    borderColor: palette.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[styles.scrollbackToastText, { color: palette.text }]}
+                  numberOfLines={2}
+                >
+                  {scrollbackToast}
+                </Text>
+              </View>
+            )}
+            {scrollbackMode && (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                onPress={exitScrollback}
+                style={[
+                  styles.scrollbackLiveFab,
+                  {
+                    backgroundColor: palette.surface,
+                    borderColor: hasNewLiveOutput ? palette.accent : palette.border,
+                  },
+                ]}
+                accessibilityLabel={t('terminal.scrollbackLiveBtn')}
+              >
+                {hasNewLiveOutput && (
+                  <View
+                    style={[
+                      styles.scrollbackLiveDot,
+                      { backgroundColor: palette.accent },
+                    ]}
+                  />
+                )}
+                <Ionicons
+                  name="arrow-down"
+                  size={13}
+                  color={hasNewLiveOutput ? palette.accent : palette.text}
+                />
+                <Text
+                  style={[
+                    styles.scrollbackLiveFabText,
+                    { color: hasNewLiveOutput ? palette.accent : palette.text },
+                  ]}
+                >
+                  {t(hasNewLiveOutput ? 'terminal.scrollbackNewOutput' : 'terminal.scrollbackLiveBtn')}
+                </Text>
+              </TouchableOpacity>
+            )}
             {zoomToastSize !== null && (
               <View
                 pointerEvents="none"
@@ -1532,7 +2009,7 @@ export function TerminalScreen({
                 </Text>
               </View>
             )}
-            {!ansi && !graphics && (
+            {((!hasScreenFrame && !ansi && !graphics) || !terminalReady) && (
               <View
                 pointerEvents="none"
                 style={[
@@ -1617,42 +2094,57 @@ export function TerminalScreen({
             contentContainerStyle={styles.approvalActions}
             style={styles.approvalScroll}
           >
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => handleApprovalAction('yes')}
-              style={[
-                styles.approvalBtn,
-                { backgroundColor: `${palette.success}33`, borderColor: palette.success },
-              ]}
-              accessibilityLabel="Send yes and Enter"
-            >
-              <Text style={[styles.approvalBtnText, { color: palette.success }]}>
-                ✓ Yes
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              activeOpacity={0.75}
-              onPress={() => handleApprovalAction('no')}
-              style={[
-                styles.approvalBtn,
-                { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
-              ]}
-              accessibilityLabel="Send no and Enter"
-            >
-              <Text style={[styles.approvalBtnText, { color: palette.danger }]}>
-                ✗ No
-              </Text>
-            </TouchableOpacity>
+            {stableApprovalKind !== 'enter' && (
+              <>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => handleApprovalAction('yes')}
+                  style={[
+                    styles.approvalBtn,
+                    { backgroundColor: `${palette.success}33`, borderColor: palette.success },
+                  ]}
+                  accessibilityLabel={
+                    stableApprovalKind === 'menu' ? 'Confirm selection' : 'Send yes and Enter'
+                  }
+                >
+                  <Text style={[styles.approvalBtnText, { color: palette.success }]}>
+                    ✓ Yes
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => handleApprovalAction('no')}
+                  style={[
+                    styles.approvalBtn,
+                    { backgroundColor: `${palette.danger}22`, borderColor: palette.danger },
+                  ]}
+                  accessibilityLabel={
+                    stableApprovalKind === 'menu' ? 'Cancel selection' : 'Send no and Enter'
+                  }
+                >
+                  <Text style={[styles.approvalBtnText, { color: palette.danger }]}>
+                    ✗ No
+                  </Text>
+                </TouchableOpacity>
+              </>
+            )}
             <TouchableOpacity
               activeOpacity={0.75}
               onPress={() => handleApprovalAction('enter')}
               style={[
                 styles.approvalBtn,
-                { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
+                stableApprovalKind === 'enter'
+                  ? { backgroundColor: `${palette.success}33`, borderColor: palette.success }
+                  : { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
               ]}
               accessibilityLabel="Send Enter"
             >
-              <Text style={[styles.approvalBtnText, { color: palette.accent }]}>
+              <Text
+                style={[
+                  styles.approvalBtnText,
+                  { color: stableApprovalKind === 'enter' ? palette.success : palette.accent },
+                ]}
+              >
                 ↵ Enter
               </Text>
             </TouchableOpacity>
@@ -1767,6 +2259,7 @@ export function TerminalScreen({
           sessionKey={sessionKey}
           voiceFirst={voiceFirst}
           cwd={cwd}
+          detectedAgent={detectedAgent}
           getPreviewContext={connected ? buildPreviewCtx : undefined}
           onSend={handleSendPrompt}
           onSendRawText={handleSendRawText}
@@ -2302,6 +2795,70 @@ const styles = StyleSheet.create({
     color: '#79c0ff',
     fontSize: 12,
     fontWeight: '600',
+  },
+  scrollbackStatusPill: {
+    position: 'absolute',
+    top: 10,
+    alignSelf: 'center',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 4,
+    borderWidth: 1,
+    elevation: 6,
+  },
+  scrollbackStatusText: {
+    fontFamily: MONO_FONT,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  scrollbackToastPill: {
+    position: 'absolute',
+    bottom: 14,
+    alignSelf: 'center',
+    maxWidth: '86%',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    borderWidth: 1,
+    elevation: 6,
+  },
+  scrollbackToastPillWithFab: {
+    bottom: 62,
+  },
+  scrollbackToastText: {
+    fontSize: 12,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  scrollbackLiveFab: {
+    position: 'absolute',
+    right: 12,
+    bottom: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+    elevation: 8,
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.35,
+    shadowRadius: 4,
+  },
+  scrollbackLiveDot: {
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+  },
+  scrollbackLiveFabText: {
+    fontFamily: MONO_FONT,
+    fontSize: 11,
+    fontWeight: '700',
   },
   imageToastBanner: {
     flexDirection: 'row',

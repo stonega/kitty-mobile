@@ -10,6 +10,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
+import type { SlashAgentId } from '../lib/agentDetect';
 import {
   analyzeCommandInput,
   buildLocalSuggestions,
@@ -35,6 +36,7 @@ interface CommandAutocompleteBarProps {
   visible: boolean;
   text: string;
   cwd?: string;
+  agentId?: SlashAgentId;
   getPreviewContext?: () => PreviewContext;
   historyVersion: number;
   onApply: (nextText: string) => void;
@@ -64,13 +66,14 @@ export function CommandAutocompleteBar({
   visible,
   text,
   cwd = '',
+  agentId,
   getPreviewContext,
   historyVersion,
   onApply,
 }: CommandAutocompleteBarProps) {
   const palette = useAppTheme();
   const [history, setHistory] = useState<string[]>([]);
-  const [slashCommands, setSlashCommands] = useState<SlashCommandItem[]>(() => mergeSlashCommands([]));
+  const [customSlashCommands, setCustomSlashCommands] = useState<SlashCommandItem[]>([]);
   const [dirState, setDirState] = useState<{ key: string; entries: DirEntry[] }>({
     key: '',
     entries: [],
@@ -82,12 +85,17 @@ export function CommandAutocompleteBar({
     void Promise.all([loadCommandHistory(), loadCustomSlashCommands()]).then(([hist, custom]) => {
       if (!active) return;
       setHistory(hist.map((entry) => entry.text));
-      setSlashCommands(mergeSlashCommands(custom));
+      setCustomSlashCommands(custom);
     });
     return () => {
       active = false;
     };
   }, [historyVersion]);
+
+  const slashCommands = useMemo(
+    () => mergeSlashCommands(customSlashCommands, agentId),
+    [customSlashCommands, agentId],
+  );
 
   const analysis = useMemo(
     () => (visible ? analyzeCommandInput(text) : analyzeCommandInput('')),
@@ -145,11 +153,11 @@ export function CommandAutocompleteBar({
 
   const items = useMemo(() => {
     if (!visible || !text.trim()) return [];
-    const localItems = buildLocalSuggestions(text, analysis, { history, slashCommands });
+    const localItems = buildLocalSuggestions(text, analysis, { history, slashCommands, agentId });
     const activeEntries = pathQuery && dirState.key === dirKey ? dirState.entries : [];
     const pathItems = pathQuery ? buildPathSuggestions(text, pathQuery, activeEntries) : [];
     return mergeSuggestions(pathItems, localItems);
-  }, [visible, text, analysis, history, slashCommands, pathQuery, dirState, dirKey]);
+  }, [visible, text, analysis, history, slashCommands, agentId, pathQuery, dirState, dirKey]);
 
   if (!visible || items.length === 0) return null;
 

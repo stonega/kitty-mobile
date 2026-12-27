@@ -539,6 +539,59 @@ export async function sendWindowImage(
   return postWindowInput(cfg, 'image', payload);
 }
 
+export interface WindowTextResponse {
+  text: string;
+  truncated?: boolean;
+  total_lines?: number;
+}
+
+export async function fetchWindowText(
+  cfg: ServerConfig,
+  socket: string,
+  id: number,
+  opts: {
+    extent?: 'screen' | 'all';
+    ansi?: boolean;
+    cursor?: boolean;
+    maxLines?: number;
+    signal?: AbortSignal;
+  } = {}
+): Promise<WindowTextResponse> {
+  const base = normalizeBaseUrl(cfg.url);
+  const params = new URLSearchParams({
+    socket,
+    id: String(id),
+    ansi: opts.ansi === false ? 'false' : 'true',
+    cursor: opts.cursor ? 'true' : 'false',
+  });
+  if (opts.extent) {
+    params.set('extent', opts.extent);
+  }
+  if (opts.maxLines && opts.maxLines > 0) {
+    params.set('max_lines', String(Math.floor(opts.maxLines)));
+  }
+  const res = await fetch(`${base}/api/window/text?${params.toString()}`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${cfg.token}`,
+    },
+    signal: opts.signal,
+  });
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, 'Failed to fetch window text'));
+  }
+  const data = (await res.json()) as {
+    text?: unknown;
+    truncated?: unknown;
+    total_lines?: unknown;
+  };
+  return {
+    text: typeof data?.text === 'string' ? data.text : '',
+    ...(typeof data?.truncated === 'boolean' ? { truncated: data.truncated } : {}),
+    ...(typeof data?.total_lines === 'number' ? { total_lines: data.total_lines } : {}),
+  };
+}
+
 export interface PlainTextResponse {
   text: string;
   lines: string[];

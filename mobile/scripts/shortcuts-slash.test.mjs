@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  detectTerminalAgent,
+  isDetectedAiAgent,
+  SLASH_AGENT_LABELS,
+  SLASH_AGENT_ORDER,
+} from '../src/lib/agentDetect.ts';
+import {
   cloneDefaultShortcuts,
   composeKeySpec,
   createCustomShortcut,
@@ -12,8 +18,10 @@ import {
   splitKeySpec,
 } from '../src/lib/shortcuts.ts';
 import {
+  AGENT_SLASH_COMMANDS,
   BUILTIN_SLASH_COMMANDS,
   filterSlashCommands,
+  getSlashCommandsForAgent,
   mergeSlashCommands,
   normalizeCustomSlashCommands,
   normalizeSlashCommandInput,
@@ -122,11 +130,186 @@ test('key spec helpers preserve literal + key and avoid duplicate modifiers', ()
   assert.equal(composeKeySpec(['ctrl'], 'ctrl'), '');
 });
 
-test('slash commands cover full categories, deduplicate custom overrides, and filter accurately', () => {
-  assert.ok(BUILTIN_SLASH_COMMANDS.length >= 30);
-  const uniqueNames = new Set(BUILTIN_SLASH_COMMANDS.map((c) => c.command.toLowerCase()));
-  assert.equal(uniqueNames.size, BUILTIN_SLASH_COMMANDS.length);
+test('detectTerminalAgent follows programStatus -> foregroundProcesses -> cmdline -> title -> generic waterfall', () => {
+  // 1. programStatus takes highest priority, including antigravity -> agy
+  assert.equal(
+    detectTerminalAgent({
+      programStatus: [{ app: 'antigravity', id: '1', kind: null, msg: '', progress: null, state: 'idle', title: '' }],
+      foregroundProcesses: [{ cmdline: ['bunx', 'mcp-server'], cwd: '/repo', pid: 2 }],
+      title: 'Claude Code',
+    }),
+    'agy',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      programStatus: [{ app: 'claude-code', id: '1', kind: null, msg: '', progress: null, state: 'running', title: '' }],
+    }),
+    'claude',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      programStatus: [{ app: 'gemini-cli', id: '1', kind: null, msg: '', progress: null, state: 'idle', title: '' }],
+    }),
+    'gemini',
+  );
 
+  // 2. Scans ALL foregroundProcesses so MCP bunx/node children do not shadow agy
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [
+        { cmdline: ['bunx', '@modelcontextprotocol/server-filesystem'], cwd: '/repo', pid: 10 },
+        { cmdline: ['node', '/tmp/mcp-helper.js'], cwd: '/repo', pid: 11 },
+        { cmdline: ['/usr/local/bin/agy', '--resume'], cwd: '/repo', pid: 12 },
+      ],
+    }),
+    'agy',
+  );
+
+  // Wrapper executables (node, npx, bunx, python3, uv, env) inspect cmdline[1..2]
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [
+        { cmdline: ['node', '/usr/local/lib/node_modules/@anthropic-ai/claude-code/cli.js'], cwd: '/repo', pid: 20 },
+      ],
+    }),
+    'claude',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [
+        { cmdline: ['npx', '-y', '@google/gemini-cli'], cwd: '/repo', pid: 21 },
+      ],
+    }),
+    'gemini',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [
+        { cmdline: ['python3', '-m', 'aider', '--model', 'sonnet'], cwd: '/repo', pid: 22 },
+      ],
+    }),
+    'aider',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [
+        { cmdline: ['env', 'NODE_ENV=production', 'codex'], cwd: '/repo', pid: 23 },
+      ],
+    }),
+    'codex',
+  );
+
+  // 3. Direct window cmdline fallback
+  assert.equal(
+    detectTerminalAgent({
+      cmdline: ['/opt/homebrew/bin/opencode'],
+    }),
+    'opencode',
+  );
+
+  // 4. Title fallback (e.g. inside ssh/tmux)
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [{ cmdline: ['ssh', 'devbox'], cwd: '/repo', pid: 30 }],
+      title: 'Antigravity CLI · kitty-mobile',
+    }),
+    'agy',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [{ cmdline: ['tmux', 'attach'], cwd: '/repo', pid: 31 }],
+      title: 'Claude Code',
+    }),
+    'claude',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      title: 'Gemini CLI',
+    }),
+    'gemini',
+  );
+
+  // 5. Plain shell -> generic (including path-like titles containing agent names!)
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [{ cmdline: ['zsh'], cwd: '/repo', pid: 40 }],
+      cmdline: ['/bin/zsh'],
+      title: 'stone@dev: ~/repo',
+    }),
+    'generic',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [{ cmdline: ['zsh'], cwd: '/home/stone/Web/gemini-kitty', pid: 41 }],
+      cmdline: ['/bin/zsh'],
+      title: '~/Web/gemini-kitty',
+    }),
+    'generic',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [{ cmdline: ['zsh'], cwd: '/home/stone/projects/claude-hooks', pid: 42 }],
+      cmdline: ['/bin/zsh'],
+      title: '/home/stone/projects/claude-hooks',
+    }),
+    'generic',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      foregroundProcesses: [{ cmdline: ['ssh', 'devbox'], cwd: '/repo', pid: 43 }],
+      title: 'stone@devbox: ~/Web/gemini-kitty',
+    }),
+    'generic',
+  );
+  assert.equal(
+    detectTerminalAgent({
+      title: '~/projects/claude-hooks',
+    }),
+    'generic',
+  );
+
+  assert.equal(isDetectedAiAgent('agy'), true);
+  assert.equal(isDetectedAiAgent('codex'), true);
+  assert.equal(isDetectedAiAgent('generic'), false);
+  assert.equal(SLASH_AGENT_ORDER.length, 7);
+  assert.equal(SLASH_AGENT_LABELS.agy, 'Antigravity');
+});
+
+test('per-agent slash command catalogs are deduplicated, verified, and support aliases and takesArgs', () => {
+  // Every agent catalog has unique commands (case-insensitive)
+  for (const agentId of SLASH_AGENT_ORDER) {
+    const list = getSlashCommandsForAgent(agentId);
+    assert.ok(list.length >= 16, `Expected >=16 commands for ${agentId}`);
+    const unique = new Set(list.map((c) => c.command.toLowerCase()));
+    assert.equal(unique.size, list.length, `Duplicate commands in ${agentId}`);
+  }
+  assert.equal(BUILTIN_SLASH_COMMANDS, AGENT_SLASH_COMMANDS.generic);
+
+  // Antigravity (agy) catalog includes /swarm, /swarm board, /teamwork, /grill-me, /goal, /boost, /btw
+  const agy = getSlashCommandsForAgent('agy');
+  const agySwarm = agy.find((c) => c.command === '/swarm');
+  const agySwarmBoard = agy.find((c) => c.command === '/swarm board');
+  assert.ok(agySwarm);
+  assert.equal(agySwarm.takesArgs, true);
+  assert.ok(agySwarmBoard);
+  assert.equal(agySwarmBoard.takesArgs, undefined);
+  assert.ok(agy.some((c) => c.command === '/teamwork' && c.takesArgs === true));
+  assert.ok(agy.some((c) => c.command === '/goal' && c.takesArgs === true));
+  assert.ok(agy.some((c) => c.command === '/grill-me'));
+  assert.ok(agy.some((c) => c.command === '/credits'));
+
+  // Other agents expose their real tool-specific commands
+  assert.ok(getSlashCommandsForAgent('codex').some((c) => c.command === '/worktree'));
+  assert.ok(getSlashCommandsForAgent('codex').some((c) => c.command === '/setup-default-sandbox'));
+  assert.ok(getSlashCommandsForAgent('claude').some((c) => c.command === '/code-review'));
+  assert.ok(getSlashCommandsForAgent('claude').some((c) => c.command === '/ultrareview'));
+  assert.ok(getSlashCommandsForAgent('gemini').some((c) => c.command === '/compress'));
+  assert.ok(!getSlashCommandsForAgent('gemini').some((c) => c.command === '/compact'));
+  assert.ok(getSlashCommandsForAgent('opencode').some((c) => c.command === '/models'));
+  assert.ok(getSlashCommandsForAgent('aider').some((c) => c.command === '/architect'));
+  assert.ok(getSlashCommandsForAgent('aider').some((c) => c.command === '/add' && c.takesArgs === true));
+
+  // Normalization & custom override + discovered merging
   assert.equal(normalizeSlashCommandInput('deploy prod'), '/deploy-prod');
   assert.equal(normalizeSlashCommandInput(' /teamwork '), '/teamwork');
   assert.equal(normalizeSlashCommandInput('   '), '');
@@ -139,21 +322,41 @@ test('slash commands cover full categories, deduplicate custom overrides, and fi
   ]);
   assert.equal(custom.length, 2);
 
-  const merged = mergeSlashCommands(custom);
-  assert.equal(merged[0].command, '/deploy');
-  assert.equal(merged[1].command, '/compact');
-  assert.equal(merged.filter((item) => item.command === '/compact').length, 1);
+  // Backwards-compatible 1-arg mergeSlashCommands(custom) uses generic catalog
+  const mergedGeneric = mergeSlashCommands(custom);
+  assert.equal(mergedGeneric[0].command, '/deploy');
+  assert.equal(mergedGeneric[1].command, '/compact');
+  assert.equal(mergedGeneric.filter((item) => item.command === '/compact').length, 1);
 
-  const codeOnly = filterSlashCommands(merged, { category: 'code' });
+  // 3-arg mergeSlashCommands(custom, agentId, discovered)
+  const mergedAgy = mergeSlashCommands(custom, 'agy', [
+    { command: '/deep-review', category: 'code', description: 'Discovered skill' },
+    { command: '/compact', category: 'session', description: 'Should not override custom' },
+  ]);
+  assert.equal(mergedAgy[0].command, '/deploy');
+  assert.equal(mergedAgy[1].command, '/compact');
+  assert.equal(mergedAgy[1].description, 'Custom compact note');
+  assert.ok(mergedAgy.some((item) => item.command === '/deep-review'));
+  assert.ok(mergedAgy.some((item) => item.command === '/swarm'));
+
+  // Category & query filtering including alias search
+  const codeOnly = filterSlashCommands(mergedGeneric, { category: 'code' });
   assert.ok(codeOnly.some((item) => item.command === '/diff'));
   assert.ok(codeOnly.every((item) => item.category === 'code'));
 
-  const matchingSlash = filterSlashCommands(merged, { query: '/co' });
-  assert.ok(matchingSlash.some((item) => item.command === '/compact'));
-  assert.ok(matchingSlash.some((item) => item.command === '/context'));
-  assert.ok(matchingSlash.some((item) => item.command === '/commit'));
+  // Alias match: searching /quota or /new on agy finds /usage and /clear
+  const quotaMatches = filterSlashCommands(agy, { query: '/quota' });
+  assert.deepEqual(quotaMatches.map((i) => i.command), ['/usage']);
 
-  const byDesc = filterSlashCommands(merged, {
+  const newMatches = filterSlashCommands(agy, { query: 'new' });
+  assert.ok(newMatches.some((i) => i.command === '/clear'));
+
+  const reviewAliasClaude = filterSlashCommands(getSlashCommandsForAgent('claude'), {
+    query: '/review',
+  });
+  assert.ok(reviewAliasClaude.some((i) => i.command === '/code-review'));
+
+  const byDesc = filterSlashCommands(mergedGeneric, {
     query: 'preview',
     describe: (item) => item.description || '',
   });

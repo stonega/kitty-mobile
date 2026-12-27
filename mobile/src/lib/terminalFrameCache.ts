@@ -1,4 +1,9 @@
-import type { TerminalGraphics, TerminalThemeColors } from '../types/kitty';
+import type {
+  ForegroundProcess,
+  ProgramStatus,
+  TerminalGraphics,
+  TerminalThemeColors,
+} from '../types/kitty';
 
 export interface CachedTerminalFrame {
   ansi: string;
@@ -7,6 +12,11 @@ export interface CachedTerminalFrame {
   title: string;
   cwd: string;
   status: 'running' | 'idle';
+  atPrompt?: boolean;
+  inAlternateScreen?: boolean;
+  foregroundProcesses?: ForegroundProcess[];
+  cmdline?: string[];
+  programStatus?: ProgramStatus[];
   colors: TerminalThemeColors | null;
   graphics: TerminalGraphics | null;
   updatedAt: number;
@@ -39,6 +49,22 @@ export class TerminalFrameCache {
       graphics: patch.graphics !== undefined ? patch.graphics : (prev?.graphics ?? null),
       updatedAt: patch.updatedAt ?? Date.now(),
     };
+    const atPrompt = patch.atPrompt !== undefined ? patch.atPrompt : prev?.atPrompt;
+    if (atPrompt !== undefined) next.atPrompt = atPrompt;
+    const inAlternateScreen =
+      patch.inAlternateScreen !== undefined ? patch.inAlternateScreen : prev?.inAlternateScreen;
+    if (inAlternateScreen !== undefined) next.inAlternateScreen = inAlternateScreen;
+    const foregroundProcesses =
+      patch.foregroundProcesses !== undefined
+        ? patch.foregroundProcesses
+        : prev?.foregroundProcesses;
+    if (foregroundProcesses !== undefined) next.foregroundProcesses = foregroundProcesses;
+    const cmdline = patch.cmdline !== undefined ? patch.cmdline : prev?.cmdline;
+    if (cmdline !== undefined) next.cmdline = cmdline;
+    const programStatus =
+      patch.programStatus !== undefined ? patch.programStatus : prev?.programStatus;
+    if (programStatus !== undefined) next.programStatus = programStatus;
+
     this.entries.delete(sessionKey);
     this.entries.set(sessionKey, next);
     if (this.entries.size > MAX_CACHED_FRAMES) {

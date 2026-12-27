@@ -10,7 +10,12 @@ import {
 import * as Haptics from 'expo-haptics';
 import { Ionicons } from '@expo/vector-icons';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
-import { useI18n, type TranslationKey } from '../lib/i18n';
+import {
+  SLASH_AGENT_LABELS,
+  SLASH_AGENT_ORDER,
+  type SlashAgentId,
+} from '../lib/agentDetect';
+import { useI18n } from '../lib/i18n';
 import {
   filterSlashCommands,
   mergeSlashCommands,
@@ -27,8 +32,11 @@ interface SlashCommandsPanelProps {
   visible: boolean;
   currentText: string;
   disabled?: boolean;
-  onSelect: (command: string) => void;
-  onSend: (command: string) => void;
+  detectedAgent?: SlashAgentId;
+  agentOverride?: SlashAgentId | null;
+  onSelectAgent?: (agent: SlashAgentId | null) => void;
+  onSelect: (item: SlashCommandItem) => void;
+  onSend: (item: SlashCommandItem) => void;
   onClose: () => void;
 }
 
@@ -36,6 +44,9 @@ export function SlashCommandsPanel({
   visible,
   currentText,
   disabled = false,
+  detectedAgent = 'generic',
+  agentOverride = null,
+  onSelectAgent,
   onSelect,
   onSend,
   onClose,
@@ -64,14 +75,28 @@ export function SlashCommandsPanel({
   const describe = useCallback(
     (item: SlashCommandItem) => {
       if (item.descriptionKey) {
-        return t(item.descriptionKey as TranslationKey);
+        return t(item.descriptionKey);
       }
-      return item.description || '';
+      return item.description ?? '';
     },
     [t]
   );
 
-  const allCommands = useMemo(() => mergeSlashCommands(customCommands), [customCommands]);
+  const isAutoAgent = agentOverride === null;
+  const effectiveAgent: SlashAgentId = agentOverride ?? detectedAgent;
+
+  const allCommands = useMemo(
+    () => mergeSlashCommands(customCommands, effectiveAgent),
+    [customCommands, effectiveAgent]
+  );
+
+  const handleChooseAgent = useCallback(
+    (next: SlashAgentId | null) => {
+      Haptics.selectionAsync().catch(() => {});
+      onSelectAgent?.(next);
+    },
+    [onSelectAgent]
+  );
 
   const inlineQuery = useMemo(() => {
     const trimmed = currentText.trim();
@@ -169,6 +194,64 @@ export function SlashCommandsPanel({
             { backgroundColor: palette.bg, borderBottomColor: palette.border },
           ]}
         >
+          <View style={[styles.agentRow, { borderBottomColor: palette.hairline }]}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="always"
+              contentContainerStyle={styles.agentScrollContent}
+            >
+              <TouchableOpacity
+                activeOpacity={0.75}
+                onPress={() => handleChooseAgent(null)}
+                style={[
+                  styles.agentPill,
+                  { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                  isAutoAgent && {
+                    backgroundColor: `${palette.accent}22`,
+                    borderColor: palette.accent,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.agentPillText,
+                    { color: isAutoAgent ? palette.accent : palette.textMuted },
+                  ]}
+                >
+                  {t('slash.agentAuto', { agent: SLASH_AGENT_LABELS[detectedAgent] })}
+                </Text>
+              </TouchableOpacity>
+              {SLASH_AGENT_ORDER.map((agent) => {
+                const active = !isAutoAgent && agentOverride === agent;
+                return (
+                  <TouchableOpacity
+                    key={agent}
+                    activeOpacity={0.75}
+                    onPress={() => handleChooseAgent(agent)}
+                    style={[
+                      styles.agentPill,
+                      { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                      active && {
+                        backgroundColor: `${palette.accent}22`,
+                        borderColor: palette.accent,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.agentPillText,
+                        { color: active ? palette.accent : palette.textMuted },
+                      ]}
+                    >
+                      {SLASH_AGENT_LABELS[agent]}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          </View>
+
           <View style={[styles.catRow, { borderBottomColor: palette.hairline }]}>
             <ScrollView
               horizontal
@@ -256,10 +339,10 @@ export function SlashCommandsPanel({
                     >
                       <TouchableOpacity
                         activeOpacity={0.75}
-                        onPress={() => onSend(item.command)}
-                        onLongPress={() => onSelect(item.command)}
+                        onPress={() => onSend(item)}
+                        onLongPress={() => onSelect(item)}
                         style={styles.gridCardMain}
-                        accessibilityLabel={`Send ${item.command}`}
+                        accessibilityLabel={`${item.takesArgs ? 'Insert' : 'Send'} ${item.command}`}
                       >
                         <Text
                           style={[
@@ -282,7 +365,7 @@ export function SlashCommandsPanel({
                       <TouchableOpacity
                         activeOpacity={0.75}
                         hitSlop={4}
-                        onPress={() => onSelect(item.command)}
+                        onPress={() => onSelect(item)}
                         style={[
                           styles.gridInsertBtn,
                           {
@@ -426,6 +509,62 @@ export function SlashCommandsPanel({
                 keyboardShouldPersistTaps="handled"
                 contentContainerStyle={styles.sheetCatRow}
               >
+                <TouchableOpacity
+                  activeOpacity={0.75}
+                  onPress={() => handleChooseAgent(null)}
+                  style={[
+                    styles.agentPill,
+                    { backgroundColor: palette.bg, borderColor: palette.border },
+                    isAutoAgent && {
+                      backgroundColor: `${palette.accent}22`,
+                      borderColor: palette.accent,
+                    },
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.agentPillText,
+                      { color: isAutoAgent ? palette.accent : palette.textMuted },
+                    ]}
+                  >
+                    {t('slash.agentAuto', { agent: SLASH_AGENT_LABELS[detectedAgent] })}
+                  </Text>
+                </TouchableOpacity>
+                {SLASH_AGENT_ORDER.map((agent) => {
+                  const active = !isAutoAgent && agentOverride === agent;
+                  return (
+                    <TouchableOpacity
+                      key={agent}
+                      activeOpacity={0.75}
+                      onPress={() => handleChooseAgent(agent)}
+                      style={[
+                        styles.agentPill,
+                        { backgroundColor: palette.bg, borderColor: palette.border },
+                        active && {
+                          backgroundColor: `${palette.accent}22`,
+                          borderColor: palette.accent,
+                        },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.agentPillText,
+                          { color: active ? palette.accent : palette.textMuted },
+                        ]}
+                      >
+                        {SLASH_AGENT_LABELS[agent]}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.sheetCatRow}
+              >
                 {categories.map((cat) => {
                   const active = activeCategory === cat.id;
                   return (
@@ -483,7 +622,7 @@ export function SlashCommandsPanel({
                         onPress={() => {
                           setSheetOpen(false);
                           onClose();
-                          onSend(item.command);
+                          onSend(item);
                         }}
                         style={styles.sheetRowMain}
                       >
@@ -502,7 +641,7 @@ export function SlashCommandsPanel({
                           activeOpacity={0.75}
                           onPress={() => {
                             setSheetOpen(false);
-                            onSelect(item.command);
+                            onSelect(item);
                           }}
                           style={[
                             styles.sheetIconBtn,
@@ -544,6 +683,25 @@ export function SlashCommandsPanel({
 const styles = StyleSheet.create({
   panel: {
     borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  agentRow: {
+    borderBottomWidth: StyleSheet.hairlineWidth,
+  },
+  agentScrollContent: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    gap: 5,
+  },
+  agentPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  agentPillText: {
+    fontFamily: MONO_FONT,
+    fontSize: 10,
+    fontWeight: '700',
   },
   catRow: {
     flexDirection: 'row',

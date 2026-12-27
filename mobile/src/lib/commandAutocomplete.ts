@@ -1,5 +1,6 @@
+import type { SlashAgentId } from './agentDetect.ts';
 import type { DirEntry } from './preview/client.ts';
-import type { SlashCommandItem } from './slashCommands.ts';
+import { mergeSlashCommands, type SlashCommandItem } from './slashCommands.ts';
 
 export type AutocompleteKind = 'dir' | 'file' | 'command' | 'subcommand' | 'history' | 'slash';
 
@@ -381,12 +382,12 @@ export function analyzeCommandInput(input: string): AutocompleteAnalysis {
     return empty;
   }
 
-  // Slash commands at the very start of the prompt (before any space).
+  // Slash commands at the very start of the prompt (single word or command + subcommand like "/swarm b").
   const trimmedStart = input.trimStart();
   if (
     trimmedStart.startsWith('/') &&
-    !/\s/.test(trimmedStart) &&
-    trimmedStart.indexOf('/', 1) < 0
+    trimmedStart.indexOf('/', 1) < 0 &&
+    (!/\s/.test(trimmedStart) || /^\/[a-z0-9_-]+\s+[a-z0-9_-]*$/i.test(trimmedStart))
   ) {
     const start = input.length - trimmedStart.length;
     return {
@@ -618,7 +619,9 @@ export function buildLocalSuggestions(
   analysis: AutocompleteAnalysis,
   opts: {
     history: readonly string[];
-    slashCommands: readonly SlashCommandItem[];
+    slashCommands?: readonly SlashCommandItem[];
+    customSlashCommands?: readonly SlashCommandItem[];
+    agentId?: SlashAgentId;
     limit?: number;
   },
 ): AutocompleteItem[] {
@@ -632,17 +635,39 @@ export function buildLocalSuggestions(
   };
 
   if (analysis.mode === 'slash') {
+    const slashCommands =
+      opts.slashCommands ??
+      mergeSlashCommands(opts.customSlashCommands ?? [], opts.agentId);
     const q = analysis.tokenUnquoted.toLowerCase();
-    const matches = opts.slashCommands
-      .filter((item) => item.command.toLowerCase().startsWith(q))
-      .slice(0, limit);
-    for (const item of matches) {
-      add({
-        id: `slash:${item.command}`,
-        kind: 'slash',
-        label: item.command,
-        nextText: replaceSlice(input, analysis.tokenStart, analysis.tokenEnd, item.command),
-      });
+    for (const item of slashCommands) {
+      if (results.length >= limit) break;
+      if (item.command.toLowerCase().startsWith(q)) {
+        const replacement = item.takesArgs ? `${item.command} ` : item.command;
+        add({
+          id: `slash:${item.command}`,
+          kind: 'slash',
+          label: item.command,
+          nextText: replaceSlice(input, analysis.tokenStart, analysis.tokenEnd, replacement),
+          ...(item.takesArgs ? { continues: true } : {}),
+        });
+      }
+    }
+    for (const item of slashCommands) {
+      if (results.length >= limit) break;
+      if (!item.aliases) continue;
+      for (const alias of item.aliases) {
+        if (results.length >= limit) break;
+        if (alias.toLowerCase().startsWith(q)) {
+          const replacement = item.takesArgs ? `${alias} ` : alias;
+          add({
+            id: `slash:alias:${alias}`,
+            kind: 'slash',
+            label: alias,
+            nextText: replaceSlice(input, analysis.tokenStart, analysis.tokenEnd, replacement),
+            ...(item.takesArgs ? { continues: true } : {}),
+          });
+        }
+      }
     }
     return results;
   }

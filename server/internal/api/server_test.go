@@ -41,9 +41,10 @@ type fakeKitty struct {
 	scrollback   string
 	windows      []kitty.Window
 	colorsText   string
-	windowColors map[string]string
-	getTextDelay time.Duration
-	requests     []fakeRCRequest
+	windowColors    map[string]string
+	getTextDelay    time.Duration
+	scrollbackDelay time.Duration
+	requests        []fakeRCRequest
 	nextLaunch   int
 	closedIDs      []int
 	focusedIDs     []int
@@ -178,6 +179,9 @@ func (f *fakeKitty) handle(req fakeRCRequest) map[string]any {
 
 	case "get-text":
 		delay := f.getTextDelay
+		if req.Payload["extent"] == "all" && f.scrollbackDelay > 0 {
+			delay = f.scrollbackDelay
+		}
 		if delay > 0 {
 			f.mu.Unlock()
 			time.Sleep(delay)
@@ -2570,4 +2574,530 @@ func TestSendWindowFile(t *testing.T) {
 			t.Fatalf("long filename not bounded with extension preserved: %q (len %d)", got, len(got))
 		}
 	})
+}
+
+func TestWSScreenMsgMarshalAndMetaSignature(t *testing.T) {
+	t.Run("marshals explicit false booleans and metadata fields, omits nil pointers", func(t *testing.T) {
+		atPromptFalse := false
+		inAltTrue := true
+		msg := wsScreenMsg{
+			Type:              "screen",
+			Socket:            "/tmp/kitty-1",
+			WindowID:          7,
+			ANSI:              "hello",
+			Cols:              100,
+			Rows:              30,
+			Title:             "agy",
+			Cwd:               "/tmp/work",
+			Status:            "running",
+			AtPrompt:          &atPromptFalse,
+			InAlternateScreen: &inAltTrue,
+			ForegroundProcesses: nonNilSlicePtr([]kitty.ForegroundProcess{
+				{Cmdline: []string{"agy", "--model", "pro"}, Cwd: "/tmp/work", PID: 1234},
+			}),
+			Cmdline: nonNilSlicePtr([]string{"-zsh"}),
+			ProgramStatus: nonNilSlicePtr([]kitty.ProgramStatus{
+				{App: "antigravity", State: "working", Title: "Editing"},
+			}),
+			TS: 1700000000000,
+		}
+
+		raw, err := json.Marshal(msg)
+		if err != nil {
+			t.Fatalf("marshal wsScreenMsg: %v", err)
+		}
+		var m map[string]any
+		if err := json.Unmarshal(raw, &m); err != nil {
+			t.Fatalf("unmarshal wsScreenMsg map: %v", err)
+		}
+		if v, ok := m["at_prompt"]; !ok || v != false {
+			t.Fatalf("expected explicit at_prompt=false in JSON, got present=%v val=%v (%s)", ok, v, string(raw))
+		}
+		if v, ok := m["in_alternate_screen"]; !ok || v != true {
+			t.Fatalf("expected explicit in_alternate_screen=true in JSON, got present=%v val=%v (%s)", ok, v, string(raw))
+		}
+		fg, ok := m["foreground_processes"].([]any)
+		if !ok || len(fg) != 1 {
+			t.Fatalf("expected 1 foreground_processes entry, got %#v", m["foreground_processes"])
+		}
+		cmdline, ok := m["cmdline"].([]any)
+		if !ok || len(cmdline) != 1 || cmdline[0] != "-zsh" {
+			t.Fatalf("expected cmdline [-zsh], got %#v", m["cmdline"])
+		}
+		ps, ok := m["program_status"].([]any)
+		if !ok || len(ps) != 1 {
+			t.Fatalf("expected 1 program_status entry, got %#v", m["program_status"])
+		}
+
+		// Explicit empty slices (via nonNilSlicePtr(nil)) must marshal as [] and never be omitted or null.
+		cleared := wsScreenMsg{
+			Type:                "screen",
+			ANSI:                "x",
+			Status:              "idle",
+			AtPrompt:            &atPromptFalse,
+			InAlternateScreen:   &atPromptFalse,
+			ForegroundProcesses: nonNilSlicePtr[kitty.ForegroundProcess](nil),
+			Cmdline:             nonNilSlicePtr[string](nil),
+			ProgramStatus:       nonNilSlicePtr[kitty.ProgramStatus](nil),
+			TS:                  2,
+		}
+		rawCleared, err := json.Marshal(cleared)
+		if err != nil {
+			t.Fatalf("marshal cleared wsScreenMsg: %v", err)
+		}
+		var rawFields map[string]json.RawMessage
+		if err := json.Unmarshal(rawCleared, &rawFields); err != nil {
+			t.Fatalf("unmarshal cleared raw fields: %v", err)
+		}
+		for _, key := range []string{"foreground_processes", "cmdline", "program_status"} {
+			got, exists := rawFields[key]
+			if !exists || string(got) != "[]" {
+				t.Fatalf("expected explicit %q: [] in JSON, got exists=%v raw=%q (%s)", key, exists, string(got), string(rawCleared))
+			}
+		}
+
+		// When pointers are nil (e.g. cachedMeta == nil), optional fields must be omitted.
+		minimal := wsScreenMsg{Type: "screen", ANSI: "x", Status: "idle", TS: 1}
+		rawMin, err := json.Marshal(minimal)
+		if err != nil {
+			t.Fatalf("marshal minimal wsScreenMsg: %v", err)
+		}
+		var mMin map[string]any
+		if err := json.Unmarshal(rawMin, &mMin); err != nil {
+			t.Fatalf("unmarshal minimal wsScreenMsg: %v", err)
+		}
+		for _, omitted := range []string{"at_prompt", "in_alternate_screen", "foreground_processes", "cmdline", "program_status"} {
+			if _, exists := mMin[omitted]; exists {
+				t.Fatalf("expected %q to be omitted when unset, got %s", omitted, string(rawMin))
+			}
+		}
+	})
+
+	t.Run("windowMetaSignature detects changes across all tracked metadata fields", func(t *testing.T) {
+		if got := windowMetaSignature(nil); got != "" {
+			t.Fatalf("windowMetaSignature(nil) = %q, want empty string", got)
+		}
+
+		base := func() *kitty.Window {
+			return &kitty.Window{
+				ID:                7,
+				Title:             "zsh",
+				Cwd:               "/tmp/work",
+				Columns:           100,
+				Lines:             30,
+				AtPrompt:          true,
+				InAlternateScreen: false,
+				Cmdline:           []string{"-zsh"},
+				ForegroundProcesses: []kitty.ForegroundProcess{
+					{Cmdline: []string{"-zsh"}, Cwd: "/tmp/work", PID: 100},
+				},
+				ProgramStatus: []kitty.ProgramStatus{
+					{App: "antigravity", State: "idle", Title: "Ready"},
+				},
+			}
+		}
+
+		baseSig := windowMetaSignature(base())
+		if baseSig == "" {
+			t.Fatal("expected non-empty base signature")
+		}
+		if same := windowMetaSignature(base()); same != baseSig {
+			t.Fatalf("identical metadata produced different signatures: %q vs %q", same, baseSig)
+		}
+
+		mutations := []struct {
+			name   string
+			mutate func(*kitty.Window)
+		}{
+			{"at_prompt", func(w *kitty.Window) { w.AtPrompt = false }},
+			{"in_alternate_screen", func(w *kitty.Window) { w.InAlternateScreen = true }},
+			{"title", func(w *kitty.Window) { w.Title = "agy" }},
+			{"cwd", func(w *kitty.Window) { w.Cwd = "/tmp/other" }},
+			{"cmdline", func(w *kitty.Window) { w.Cmdline = []string{"/bin/bash"} }},
+			{"foreground_processes", func(w *kitty.Window) {
+				w.ForegroundProcesses = []kitty.ForegroundProcess{
+					{Cmdline: []string{"agy"}, Cwd: "/tmp/work", PID: 200},
+				}
+			}},
+			{"program_status", func(w *kitty.Window) {
+				w.ProgramStatus = []kitty.ProgramStatus{
+					{App: "antigravity", State: "working", Title: "Thinking"},
+				}
+			}},
+		}
+
+		for _, tc := range mutations {
+			w := base()
+			tc.mutate(w)
+			if got := windowMetaSignature(w); got == baseSig {
+				t.Fatalf("mutation %q did not change windowMetaSignature (%q)", tc.name, got)
+			}
+		}
+	})
+}
+
+func TestWebSocketMetadataChangePushesFrame(t *testing.T) {
+	prevInterval := wsMetaFetchInterval
+	wsMetaFetchInterval = 40 * time.Millisecond
+	t.Cleanup(func() { wsMetaFetchInterval = prevInterval })
+
+	dir := testTempDir(t)
+	fk := startTestKitty(t, dir, "kitty-meta")
+	fk.mu.Lock()
+	fk.screenText = "static screen output"
+	fk.windows = []kitty.Window{
+		{
+			ID:                7,
+			Title:             "agy",
+			Cwd:               "/tmp/work",
+			Columns:           100,
+			Lines:             30,
+			PID:               555,
+			AtPrompt:          false,
+			InAlternateScreen: true,
+			Cmdline:           []string{"-zsh"},
+			ForegroundProcesses: []kitty.ForegroundProcess{
+				{Cmdline: []string{"agy"}, Cwd: "/tmp/work", PID: 777},
+			},
+			ProgramStatus: []kitty.ProgramStatus{
+				{App: "antigravity", State: "idle", Title: "Ready"},
+			},
+		},
+	}
+	fk.mu.Unlock()
+
+	const tok = "meta-secret"
+	srv := NewServer(Config{
+		Token:        tok,
+		SocketGlob:   filepath.Join(dir, "kitty-*"),
+		PingInterval: 500 * time.Millisecond,
+		PongWait:     2 * time.Second,
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + fmt.Sprintf(
+		"/ws/window?socket=%s&id=7&token=%s",
+		url.QueryEscape(fk.socketPath),
+		url.QueryEscape(tok),
+	)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.Close()
+
+	// 1. Verify initial frame carries explicit false/true booleans and process metadata.
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, initialRaw, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("read initial raw frame: %v", err)
+	}
+	var initialMap map[string]any
+	if err := json.Unmarshal(initialRaw, &initialMap); err != nil {
+		t.Fatalf("unmarshal initial raw map: %v", err)
+	}
+	if v, ok := initialMap["at_prompt"]; !ok || v != false {
+		t.Fatalf("initial frame missing explicit at_prompt=false: %s", string(initialRaw))
+	}
+	if v, ok := initialMap["in_alternate_screen"]; !ok || v != true {
+		t.Fatalf("initial frame missing explicit in_alternate_screen=true: %s", string(initialRaw))
+	}
+
+	var initial wsScreenMsg
+	if err := json.Unmarshal(initialRaw, &initial); err != nil {
+		t.Fatalf("unmarshal initial wsScreenMsg: %v", err)
+	}
+	if initial.AtPrompt == nil || *initial.AtPrompt != false ||
+		initial.InAlternateScreen == nil || *initial.InAlternateScreen != true ||
+		initial.ForegroundProcesses == nil || len(*initial.ForegroundProcesses) != 1 || (*initial.ForegroundProcesses)[0].Cmdline[0] != "agy" ||
+		initial.Cmdline == nil || len(*initial.Cmdline) != 1 || (*initial.Cmdline)[0] != "-zsh" ||
+		initial.ProgramStatus == nil || len(*initial.ProgramStatus) != 1 || (*initial.ProgramStatus)[0].App != "antigravity" {
+		t.Fatalf("unexpected initial metadata frame: %+v", initial)
+	}
+
+	// 2. Flip AtPrompt/InAlternateScreen and clear ProgramStatus WITHOUT changing ANSI screenText.
+	fk.mu.Lock()
+	fk.windows[0].AtPrompt = true
+	fk.windows[0].InAlternateScreen = false
+	fk.windows[0].Title = "zsh"
+	fk.windows[0].ForegroundProcesses = []kitty.ForegroundProcess{
+		{Cmdline: []string{"-zsh"}, Cwd: "/tmp/work", PID: 555},
+	}
+	fk.windows[0].ProgramStatus = nil
+	fk.mu.Unlock()
+
+	var (
+		updated    wsScreenMsg
+		updatedRaw []byte
+	)
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		_ = conn.SetReadDeadline(deadline)
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read metadata update frame: %v", err)
+		}
+		updatedRaw = raw
+		updated = wsScreenMsg{}
+		if err := json.Unmarshal(raw, &updated); err != nil {
+			t.Fatalf("unmarshal metadata update frame: %v", err)
+		}
+		if updated.Type == "screen" &&
+			updated.AtPrompt != nil && *updated.AtPrompt &&
+			updated.InAlternateScreen != nil && !*updated.InAlternateScreen &&
+			updated.Title == "zsh" &&
+			updated.ForegroundProcesses != nil && len(*updated.ForegroundProcesses) == 1 && (*updated.ForegroundProcesses)[0].Cmdline[0] == "-zsh" &&
+			updated.ProgramStatus != nil && len(*updated.ProgramStatus) == 0 {
+			var rawFields map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &rawFields); err != nil {
+				t.Fatalf("unmarshal updated raw fields: %v", err)
+			}
+			psRaw, ok := rawFields["program_status"]
+			if !ok || string(psRaw) != "[]" {
+				t.Fatalf("expected explicit \"program_status\":[] when cleared, got exists=%v raw=%q (%s)", ok, string(psRaw), string(raw))
+			}
+			if _, ok := rawFields["foreground_processes"]; !ok {
+				t.Fatalf("expected explicit \"foreground_processes\" key in updated frame: %s", string(raw))
+			}
+			if _, ok := rawFields["cmdline"]; !ok {
+				t.Fatalf("expected explicit \"cmdline\" key in updated frame: %s", string(raw))
+			}
+			return
+		}
+	}
+	t.Fatalf("timed out waiting for metadata-triggered frame update; last frame: %s", string(updatedRaw))
+}
+
+func TestTailANSILines(t *testing.T) {
+	t.Run("empty input", func(t *testing.T) {
+		got, total, trunc := tailANSILines("", 10)
+		if got != "" || total != 0 || trunc {
+			t.Fatalf("got (%q, %d, %v), want (\"\", 0, false)", got, total, trunc)
+		}
+	})
+
+	t.Run("under and at limit preserves exact text", func(t *testing.T) {
+		in := "line1\nline2\nline3\n"
+		for _, maxLines := range []int{0, 3, 10} {
+			got, total, trunc := tailANSILines(in, maxLines)
+			if got != in || total != 3 || trunc {
+				t.Fatalf("maxLines=%d: got (%q, %d, %v), want (%q, 3, false)", maxLines, got, total, trunc, in)
+			}
+		}
+	})
+
+	t.Run("over limit with and without trailing newline", func(t *testing.T) {
+		got, total, trunc := tailANSILines("l1\nl2\nl3\nl4\n", 2)
+		if got != "l3\nl4\n" || total != 4 || !trunc {
+			t.Fatalf("trailing newline: got (%q, %d, %v), want (\"l3\\nl4\\n\", 4, true)", got, total, trunc)
+		}
+
+		got, total, trunc = tailANSILines("l1\nl2\nl3\nl4", 2)
+		if got != "l3\nl4" || total != 4 || !trunc {
+			t.Fatalf("no trailing newline: got (%q, %d, %v), want (\"l3\\nl4\", 4, true)", got, total, trunc)
+		}
+	})
+
+	t.Run("preserves active SGR across cut boundary and respects resets", func(t *testing.T) {
+		// Bold + 24-bit fg + 256-color bg + reverse active across cut; OSC title ignored.
+		in := "\x1b]0;title\x1b[31m\x07\x1b[1;7;38;2;255;128;0;48;5;235mhead1\nhead2\ntail1\ntail2\x1b[0m\n"
+		got, total, trunc := tailANSILines(in, 2)
+		want := "\x1b[1;7;38;2;255;128;0;48;5;235mtail1\ntail2\x1b[0m\n"
+		if got != want || total != 4 || !trunc {
+			t.Fatalf("SGR preservation: got (%q, %d, %v), want (%q, 4, true)", got, total, trunc, want)
+		}
+
+		// Full reset before cut produces no prefix.
+		resetIn := "\x1b[1;31mhead1\x1b[0m\nhead2\ntail1\n"
+		got, total, trunc = tailANSILines(resetIn, 1)
+		if got != "tail1\n" || total != 3 || !trunc {
+			t.Fatalf("reset before cut: got (%q, %d, %v), want (\"tail1\\n\", 3, true)", got, total, trunc)
+		}
+
+		// Partial reset (fg reset 39 keeps bold 1) and colon-subparam curly underline.
+		partialIn := "\x1b[1;4:3;31mhead1\x1b[39m\ntail1\n"
+		got, total, trunc = tailANSILines(partialIn, 1)
+		wantPartial := "\x1b[1;4:3mtail1\n"
+		if got != wantPartial || total != 2 || !trunc {
+			t.Fatalf("partial reset: got (%q, %d, %v), want (%q, 2, true)", got, total, trunc, wantPartial)
+		}
+	})
+}
+
+func TestHTTPGetWindowTextMaxLines(t *testing.T) {
+	dir := testTempDir(t)
+	fk := startTestKitty(t, dir, "kitty-http-sb")
+	fk.mu.Lock()
+	fk.scrollback = "\x1b[32mline1\nline2\nline3\nline4\x1b[0m\n"
+	fk.mu.Unlock()
+
+	const tok = "http-sb-secret"
+	srv := NewServer(Config{
+		Token:      tok,
+		SocketGlob: filepath.Join(dir, "kitty-*"),
+	})
+
+	doGet := func(rawQuery string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, "/api/window/text?"+rawQuery, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rr := httptest.NewRecorder()
+		srv.ServeHTTP(rr, req)
+		return rr
+	}
+
+	q := url.Values{}
+	q.Set("socket", fk.socketPath)
+	q.Set("id", "7")
+	q.Set("extent", "all")
+	q.Set("max_lines", "2")
+	rr := doGet(q.Encode())
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	var resp struct {
+		Text       string `json:"text"`
+		Truncated  bool   `json:"truncated"`
+		TotalLines int    `json:"total_lines"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	want := "\x1b[32mline3\nline4\x1b[0m\n"
+	if resp.Text != want || !resp.Truncated || resp.TotalLines != 4 {
+		t.Fatalf("unexpected max_lines response: %+v, want text=%q truncated=true total_lines=4", resp, want)
+	}
+
+	// Invalid max_lines -> 400
+	q.Set("max_lines", "-5")
+	rr = doGet(q.Encode())
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("negative max_lines: got %d, want 400", rr.Code)
+	}
+}
+
+func TestWebSocketScrollbackAsyncBoundedAndStaleDrop(t *testing.T) {
+	dir := testTempDir(t)
+	fk := startTestKitty(t, dir, "kitty-ws-sb")
+	fk.mu.Lock()
+	fk.windows = []kitty.Window{
+		{ID: 7, PID: 101, Title: "win-7", Cwd: "/tmp/7", Columns: 100, Lines: 30},
+		{ID: 8, PID: 102, Title: "win-8", Cwd: "/tmp/8", Columns: 100, Lines: 30},
+	}
+	fk.screenText = "live-screen"
+	fk.scrollback = "\x1b[1;34ml1\nl2\nl3\nl4\nl5\x1b[0m\n"
+	fk.scrollbackDelay = 180 * time.Millisecond
+	fk.mu.Unlock()
+
+	const tok = "ws-sb-secret"
+	srv := NewServer(Config{
+		Token:        tok,
+		SocketGlob:   filepath.Join(dir, "kitty-*"),
+		PingInterval: 500 * time.Millisecond,
+		PongWait:     2 * time.Second,
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(ts.URL, "http") + fmt.Sprintf(
+		"/ws/window?socket=%s&id=7&token=%s",
+		url.QueryEscape(fk.socketPath),
+		url.QueryEscape(tok),
+	)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("ws dial: %v", err)
+	}
+	defer conn.Close()
+
+	// Drain initial screen frame.
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var first wsScreenMsg
+	if err := conn.ReadJSON(&first); err != nil {
+		t.Fatalf("read initial frame: %v", err)
+	}
+
+	// 1. Send slow get_scrollback with max_lines=2 immediately followed by ping.
+	//    Verify pong arrives BEFORE scrollback (non-blocking reader loop), and scrollback is sliced with SGR preserved.
+	if err := conn.WriteJSON(wsClientMsg{Type: "get_scrollback", MaxLines: 2}); err != nil {
+		t.Fatalf("write get_scrollback: %v", err)
+	}
+	if err := conn.WriteJSON(wsClientMsg{Type: "ping"}); err != nil {
+		t.Fatalf("write ping: %v", err)
+	}
+
+	var (
+		gotPongBeforeSB bool
+		gotSB           bool
+		sbMsg           wsScrollbackMsg
+	)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) && !gotSB {
+		_ = conn.SetReadDeadline(deadline)
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			t.Fatalf("read ws msg: %v", err)
+		}
+		var header struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw, &header); err != nil {
+			t.Fatalf("unmarshal header: %v", err)
+		}
+		switch header.Type {
+		case "pong":
+			if !gotSB {
+				gotPongBeforeSB = true
+			}
+		case "scrollback":
+			if err := json.Unmarshal(raw, &sbMsg); err != nil {
+				t.Fatalf("unmarshal scrollback: %v", err)
+			}
+			gotSB = true
+		}
+	}
+	if !gotPongBeforeSB {
+		t.Fatal("expected pong to arrive while slow get_scrollback was in flight")
+	}
+	wantANSI := "\x1b[1;34ml4\nl5\x1b[0m\n"
+	if sbMsg.WindowID != 7 || sbMsg.ANSI != wantANSI || !sbMsg.Truncated || sbMsg.TotalLines != 5 || sbMsg.Cols != 100 || sbMsg.Rows != 30 {
+		t.Fatalf("unexpected scrollback msg: %+v, want ansi=%q truncated=true total_lines=5", sbMsg, wantANSI)
+	}
+
+	// 2. Send get_scrollback on window 7, then immediately switch_window to window 8.
+	//    The stale window-7 scrollback must be dropped cleanly.
+	if err := conn.WriteJSON(wsClientMsg{Type: "get_scrollback", MaxLines: 2}); err != nil {
+		t.Fatalf("write second get_scrollback: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if err := conn.WriteJSON(wsClientMsg{Type: "switch_window", Socket: fk.socketPath, ID: 8}); err != nil {
+		t.Fatalf("write switch_window: %v", err)
+	}
+
+	var switchedTo8 bool
+	waitEnd := time.Now().Add(450 * time.Millisecond)
+	for time.Now().Before(waitEnd) {
+		_ = conn.SetReadDeadline(waitEnd)
+		_, raw, err := conn.ReadMessage()
+		if err != nil {
+			// Read deadline expiry is expected once window 8 screen frame arrived and no stale scrollback came.
+			break
+		}
+		var header struct {
+			Type     string `json:"type"`
+			WindowID int    `json:"window_id"`
+		}
+		if err := json.Unmarshal(raw, &header); err != nil {
+			t.Fatalf("unmarshal header: %v", err)
+		}
+		if header.Type == "scrollback" && header.WindowID == 7 {
+			t.Fatalf("received stale scrollback for window 7 after switching to window 8: %s", string(raw))
+		}
+		if header.Type == "screen" && header.WindowID == 8 {
+			switchedTo8 = true
+		}
+	}
+	if !switchedTo8 {
+		t.Fatal("expected screen frame for window 8 after switch_window")
+	}
 }

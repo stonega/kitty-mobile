@@ -152,3 +152,65 @@ test('command, subcommand, git path, slash, and history completions stay relevan
   assert.equal(escapeShellPath('a b', null), 'a\\ b');
   assert.equal(escapeShellPath('a"b', '"'), 'a\\"b');
 });
+
+test('agent-aware slash autocomplete suggests agent-specific commands, subcommands, and aliases', () => {
+  // Antigravity (agy): /sw suggests /swarm (takesArgs -> trailing space), /swarm board, and /switch alias
+  const agySw = analyzeCommandInput('/sw');
+  assert.equal(agySw.mode, 'slash');
+  const agySwItems = buildLocalSuggestions('/sw', agySw, {
+    history: [],
+    agentId: 'agy',
+  });
+  const swarmItem = agySwItems.find((i) => i.label === '/swarm');
+  const swarmBoardItem = agySwItems.find((i) => i.label === '/swarm board');
+  const switchAlias = agySwItems.find((i) => i.label === '/switch');
+  assert.ok(swarmItem, 'expected /swarm in agy autocomplete');
+  assert.equal(swarmItem.nextText, '/swarm ');
+  assert.equal(swarmItem.continues, true);
+  assert.ok(swarmBoardItem, 'expected /swarm board in agy autocomplete');
+  assert.equal(swarmBoardItem.nextText, '/swarm board');
+  assert.ok(switchAlias, 'expected /switch alias for /resume in agy autocomplete');
+
+  // Typing "/swarm b" completes "/swarm board"
+  const agySub = analyzeCommandInput('/swarm b');
+  assert.equal(agySub.mode, 'slash');
+  const agySubItems = buildLocalSuggestions('/swarm b', agySub, {
+    history: [],
+    agentId: 'agy',
+  });
+  assert.deepEqual(
+    agySubItems.map((i) => i.nextText),
+    ['/swarm board'],
+  );
+
+  // Codex: suggests Codex-specific commands and does not leak agy /swarm
+  const codexSw = buildLocalSuggestions('/sw', agySw, {
+    history: [],
+    agentId: 'codex',
+  });
+  assert.equal(codexSw.some((i) => i.label === '/swarm'), false);
+
+  const codexRec = analyzeCommandInput('/rec');
+  assert.equal(codexRec.mode, 'slash');
+  const codexRecItems = buildLocalSuggestions('/rec', codexRec, {
+    history: [],
+    agentId: 'codex',
+  });
+  assert.ok(codexRecItems.some((i) => i.nextText === '/recap'));
+
+  const codexAppr = analyzeCommandInput('/appr');
+  const codexApprItems = buildLocalSuggestions('/appr', codexAppr, {
+    history: [],
+    agentId: 'codex',
+  });
+  assert.ok(codexApprItems.some((i) => i.label === '/approve'));
+  assert.ok(codexApprItems.some((i) => i.label === '/approvals'));
+
+  // Custom slash commands are preserved alongside agent commands
+  const withCustom = buildLocalSuggestions('/dep', analyzeCommandInput('/dep'), {
+    history: [],
+    agentId: 'agy',
+    customSlashCommands: [{ command: '/deploy', category: 'custom', custom: true }],
+  });
+  assert.deepEqual(withCustom.map((i) => i.nextText), ['/deploy']);
+});

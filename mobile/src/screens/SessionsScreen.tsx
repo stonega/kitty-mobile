@@ -37,6 +37,7 @@ import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
 import { getWindowTrackingKey, isWindowRunning } from '../lib/completionMonitor';
+import { detectTerminalAgent, isDetectedAiAgent } from '../lib/agentDetect';
 import { ButtonLoader } from '../components/ButtonLoader';
 import { KittyLoader } from '../components/KittyLoader';
 import { DialogActions } from '../components/DialogActions';
@@ -91,8 +92,6 @@ interface OsWindowTabItem {
 
 type FilterMode = 'all' | 'pinned' | 'ai' | 'running' | 'drafts';
 
-const AI_APPS = new Set(['codex', 'agy', 'claude', 'opencode', 'gemini', 'aider']);
-
 function getWindowKey(socket: string, windowId: number): string {
   return getWindowTrackingKey(socket, windowId);
 }
@@ -100,11 +99,14 @@ function getWindowKey(socket: string, windowId: number): string {
 function getWindowBadge(win: KittyWindow): { label: string; isRunning: boolean; isAI: boolean } {
   const proc = getPrimaryProcessName(win.foreground_processes, win.cmdline);
   const ps = win.program_status?.find((entry) => entry?.app) ?? win.program_status?.[0];
-  const app = ps?.app || proc;
-  const isAI =
-    AI_APPS.has(app.toLowerCase()) ||
-    AI_APPS.has(proc.toLowerCase()) ||
-    Boolean(win.program_status?.some((entry) => entry?.app && AI_APPS.has(entry.app.toLowerCase())));
+  const detected = detectTerminalAgent({
+    programStatus: win.program_status,
+    foregroundProcesses: win.foreground_processes,
+    cmdline: win.cmdline,
+    title: win.title,
+  });
+  const isAI = isDetectedAiAgent(detected);
+  const app = ps?.app || (isAI ? detected : proc);
   const isRunning = isWindowRunning(win);
   return { label: app, isRunning, isAI };
 }

@@ -37,18 +37,27 @@ const html = `<!DOCTYPE html>
 ${safeCss}
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body {
-  width: 100%;
-  height: 100%;
-  background: #0d1117;
-  color: #e6edf3;
-  overflow: auto;
-  -webkit-overflow-scrolling: touch;
-}
-#terminal {
-  padding: 6px 8px;
-  display: inline-block;
   min-width: 100%;
   min-height: 100%;
+  background: #0d1117;
+  color: #e6edf3;
+  -webkit-overflow-scrolling: touch;
+}
+#scroll-spacer {
+  position: relative;
+  display: inline-block;
+  vertical-align: top;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  min-width: 100%;
+  min-height: 100%;
+  overflow: hidden;
+}
+#terminal {
+  display: inline-block;
+  vertical-align: top;
+  min-width: 100%;
+  will-change: transform;
 }
 .xterm-viewport {
   overflow: visible !important;
@@ -56,7 +65,7 @@ html, body {
 </style>
 </head>
 <body>
-<div id="terminal"></div>
+<div id="scroll-spacer"><div id="terminal"></div></div>
 <script>${safeJs}</script>
 <script>
 (function() {
@@ -230,7 +239,9 @@ html, body {
     cursorBlink: false,
     theme: THEMES['github-dark']
   });
-  term.open(document.getElementById('terminal'));
+  const spacerEl = document.getElementById('scroll-spacer');
+  const terminalEl = document.getElementById('terminal');
+  term.open(terminalEl);
 
   // The image is a masked crop of the Kitty pane. Percentage positions
   // follow the xterm grid through font changes and WebView pinch zoom.
@@ -274,7 +285,15 @@ html, body {
   let lastAnsi = '';
   let lastCols = 0;
   let lastRows = 0;
-  let lastScroll = false;
+  let lastInScrollback = false;
+  let lastScrollAnchor = 'live';
+  let lastScrollEpoch = 0;
+  let lastAppliedScrollEpoch = -1;
+  let currentInScrollback = false;
+  let currentScrollEpoch = 0;
+  let currentReportScrollState = false;
+  let lastReportedAtBottom = null;
+  let scrollSyncScheduled = false;
 
   // Kitty omits the color-space field in RGB SGR. Without it xterm.js
   // interprets the red channel as a color-space ID and displays G:B:0.
@@ -283,6 +302,188 @@ html, body {
     return ansi.replace(/\\x1b\\[[0-9:;]*m/g, function(sgr) {
       return sgr.replace(/([\\[;](?:38|48|58):2:)(\\d+:\\d+:\\d+)(?=[;m])/g, '$1:$2');
     });
+  }
+
+  function hasInvalidCellSize() {
+    const core = term && term._core;
+    if (core && core._charSizeService && core._charSizeService.hasValidSize === false) {
+      return true;
+    }
+    const dims = core && core._renderService && core._renderService.dimensions;
+    if (dims && dims.css && dims.css.cell && (dims.css.cell.width <= 0 || dims.css.cell.height <= 0)) {
+      return true;
+    }
+    return false;
+  }
+
+  function measureCellAndCanvas() {
+    const core = term && term._core;
+    const dims = core && core._renderService && core._renderService.dimensions;
+    if (dims && dims.css && dims.css.cell && dims.css.cell.height > 0) {
+      const cellHeight = dims.css.cell.height;
+      const canvasHeight =
+        dims.css.canvas && dims.css.canvas.height > 0
+          ? dims.css.canvas.height
+          : cellHeight * ((term && term.rows) || 40);
+      return { cellHeight: cellHeight, canvasHeight: canvasHeight };
+    }
+    const screen =
+      term && term.element && typeof term.element.querySelector === 'function'
+        ? term.element.querySelector('.xterm-screen')
+        : null;
+    if (screen && typeof screen.getBoundingClientRect === 'function') {
+      const rect = screen.getBoundingClientRect();
+      if (rect && rect.height > 0 && term.rows > 0) {
+        return { cellHeight: rect.height / term.rows, canvasHeight: rect.height };
+      }
+    }
+    const fontSize = (term && term.options && term.options.fontSize) || 11;
+    const lineHeight = (term && term.options && term.options.lineHeight) || 1.15;
+    const cellHeight = fontSize * lineHeight;
+    return { cellHeight: cellHeight, canvasHeight: cellHeight * ((term && term.rows) || 40) };
+  }
+
+  function getScrollMetrics() {
+    const buffer = term && term.buffer && term.buffer.active;
+    const baseY = (buffer && typeof buffer.baseY === 'number' && buffer.baseY > 0) ? buffer.baseY : 0;
+    const viewportY = (buffer && typeof buffer.viewportY === 'number' && buffer.viewportY > 0) ? buffer.viewportY : 0;
+    const rows = (term && typeof term.rows === 'number' && term.rows > 0) ? term.rows : 0;
+    const totalLines = (buffer && typeof buffer.length === 'number') ? buffer.length : baseY + rows;
+    const measured = measureCellAndCanvas();
+    const cellHeight = measured.cellHeight > 0 ? measured.cellHeight : 14;
+    const canvasHeight = measured.canvasHeight > 0 ? measured.canvasHeight : cellHeight * (rows || 40);
+    const verticalPadding = 12; // #scroll-spacer padding: 6px top + 6px bottom (border-box)
+    const paddedCanvasHeight = canvasHeight + verticalPadding;
+    const innerHeight = (typeof window.innerHeight === 'number' && window.innerHeight > 0) ? window.innerHeight : 0;
+    const spacerHeight = baseY > 0 ? baseY * cellHeight + Math.max(paddedCanvasHeight, innerHeight) : 0;
+    const maxScrollTop = baseY > 0
+      ? baseY * cellHeight + Math.max(0, paddedCanvasHeight - innerHeight)
+      : Math.max(0, paddedCanvasHeight - innerHeight);
+    return {
+      baseY: baseY,
+      viewportY: viewportY,
+      rows: rows,
+      totalLines: totalLines,
+      cellHeight: cellHeight,
+      canvasHeight: canvasHeight,
+      innerHeight: innerHeight,
+      spacerHeight: spacerHeight,
+      maxScrollTop: maxScrollTop
+    };
+  }
+
+  function setTerminalOffset(px) {
+    if (terminalEl && terminalEl.style) {
+      terminalEl.style.transform = 'translate3d(0, ' + px + 'px, 0)';
+    }
+  }
+
+  function resetSpacer() {
+    if (spacerEl && spacerEl.style) {
+      spacerEl.style.height = '';
+    }
+    if (terminalEl && terminalEl.style) {
+      terminalEl.style.transform = 'translate3d(0, 0, 0)';
+    }
+  }
+
+  function applySpacer(metrics) {
+    if (metrics.baseY > 0) {
+      if (spacerEl && spacerEl.style) {
+        spacerEl.style.height = metrics.spacerHeight + 'px';
+      }
+    } else {
+      resetSpacer();
+    }
+  }
+
+  function postScrollState(baseY, viewportY, totalLines, atBottom, rows, epoch) {
+    if (window.ReactNativeWebView) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({
+        type: 'scrollState',
+        baseY: baseY,
+        viewportY: viewportY,
+        totalLines: totalLines,
+        atBottom: atBottom,
+        rows: rows,
+        epoch: epoch
+      }));
+    }
+  }
+
+  function getScrollY() {
+    return Math.max(
+      0,
+      window.scrollY ||
+        (document.documentElement && document.documentElement.scrollTop) ||
+        (document.body && document.body.scrollTop) ||
+        0
+    );
+  }
+
+  function syncViewportToScroll() {
+    scrollSyncScheduled = false;
+    if (!currentInScrollback) return;
+    const metrics = getScrollMetrics();
+    if (metrics.baseY <= 0) {
+      resetSpacer();
+      return;
+    }
+    const scrollY = getScrollY();
+    const targetViewportY = Math.max(
+      0,
+      Math.min(metrics.baseY, Math.floor(scrollY / metrics.cellHeight))
+    );
+    if (typeof term.scrollToLine === 'function' && metrics.viewportY !== targetViewportY) {
+      term.scrollToLine(targetViewportY);
+    }
+    setTerminalOffset(targetViewportY * metrics.cellHeight);
+
+    const atBottom =
+      targetViewportY >= metrics.baseY &&
+      scrollY >= metrics.maxScrollTop - Math.max(2, metrics.cellHeight);
+    if (currentReportScrollState && atBottom !== lastReportedAtBottom) {
+      lastReportedAtBottom = atBottom;
+      postScrollState(
+        metrics.baseY,
+        targetViewportY,
+        metrics.totalLines,
+        atBottom,
+        metrics.rows,
+        currentScrollEpoch
+      );
+    }
+  }
+
+  function scheduleScrollSync() {
+    if (!currentInScrollback || scrollSyncScheduled) return;
+    scrollSyncScheduled = true;
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(syncViewportToScroll);
+    } else {
+      syncViewportToScroll();
+    }
+  }
+
+  function refreshTerminal() {
+    try {
+      if (hasInvalidCellSize() && typeof term.resize === 'function' && term.cols > 0 && term.rows > 0) {
+        term.resize(term.cols, term.rows);
+      }
+      if (typeof term.refresh === 'function' && term.rows > 0) {
+        term.refresh(0, term.rows - 1);
+      }
+    } catch (err) {
+      // ignore refresh errors
+    }
+  }
+
+  function handleViewportResize() {
+    refreshTerminal();
+    if (currentInScrollback) {
+      applySpacer(getScrollMetrics());
+      syncViewportToScroll();
+    }
   }
 
   function handleMessage(raw) {
@@ -294,49 +495,174 @@ html, body {
         // One Kitty Unicode placeholder plus its row/column marks occupies
         // one cell. Keep subsequent text in its original column.
         const ansi = (msg.ansi || '').replace(/\\u{10eeee}\\p{M}*/gu, ' ');
-        const scrollToBottom = !!msg.scrollToBottom;
+        const rawAnchor = msg.scrollAnchor;
+        const scrollAnchor =
+          rawAnchor === 'live' ||
+          rawAnchor === 'bottom' ||
+          rawAnchor === 'above-live' ||
+          rawAnchor === 'preserve'
+            ? rawAnchor
+            : (msg.scrollToBottom ? 'bottom' : 'live');
+        const inScrollback = scrollAnchor !== 'live';
+        const hasExplicitScrollMeta =
+          typeof msg.scrollAnchor === 'string' || typeof msg.scrollEpoch === 'number';
+        const scrollEpoch =
+          typeof msg.scrollEpoch === 'number' && Number.isFinite(msg.scrollEpoch)
+            ? msg.scrollEpoch
+            : 0;
+        const pullDeltaY =
+          typeof msg.pullDeltaY === 'number' && Number.isFinite(msg.pullDeltaY)
+            ? msg.pullDeltaY
+            : 0;
         const sessionKey = typeof msg.sessionKey === 'string' ? msg.sessionKey : '';
         const sessionChanged = !!sessionKey && sessionKey !== lastSessionKey;
+        const force = !!msg.force;
 
         if (
+          !force &&
           !sessionChanged &&
           ansi === lastAnsi &&
           cols === lastCols &&
           rows === lastRows &&
-          scrollToBottom === lastScroll
+          inScrollback === lastInScrollback &&
+          scrollAnchor === lastScrollAnchor &&
+          scrollEpoch === lastScrollEpoch
         ) {
           return;
         }
+        const wasInScrollback = currentInScrollback && !sessionChanged;
+        const prevAppliedEpoch = sessionChanged ? -1 : lastAppliedScrollEpoch;
+        const savedScrollY = getScrollY();
+
         if (sessionChanged) {
           lastSessionKey = sessionKey;
           setGraphics(null);
-          if (!scrollToBottom) {
+          if (!inScrollback && typeof window.scrollTo === 'function') {
             window.scrollTo(0, 0);
           }
         }
         lastAnsi = ansi;
         lastCols = cols;
         lastRows = rows;
-        lastScroll = scrollToBottom;
+        lastInScrollback = inScrollback;
+        lastScrollAnchor = scrollAnchor;
+        lastScrollEpoch = scrollEpoch;
+        currentInScrollback = inScrollback;
+        currentScrollEpoch = scrollEpoch;
+        currentReportScrollState = inScrollback && hasExplicitScrollMeta;
 
         if (term.cols !== cols || term.rows !== rows) {
+          term.resize(cols, rows);
+        } else if (force && hasInvalidCellSize() && typeof term.resize === 'function') {
           term.resize(cols, rows);
         }
 
         // Atomic DEC 2026 synchronized update: never call term.reset() before write,
         // so xterm.js paints the updated frame in one tear-free pass without flashing black.
-        const body = normalizeKittyColors(scrollToBottom ? ansi : ansi.replace(/\\r?\\n$/, ''));
-        const frame = scrollToBottom
-          ? '\\x1b[?2026h\\x1b[0m\\x1b[3J\\x1b[2J\\x1b[H' + body + '\\x1b[?2026l'
-          : '\\x1b[?2026h\\x1b[0m\\x1b[H\\x1b[2J' + body + '\\x1b[?2026l';
+        // Include \\x1b[3J in both modes so exiting scrollback cleanly clears stale history,
+        // and strip a single trailing newline so no phantom blank row is appended.
+        const body = normalizeKittyColors(ansi.replace(/\\r?\\n$/, ''));
+        const frame = '\\x1b[?2026h\\x1b[0m\\x1b[3J\\x1b[2J\\x1b[H' + body + '\\x1b[?2026l';
 
         links?.begin();
         term.write(frame, function() {
           // Kitty appends the cursor visibility and position to live snapshots.
-          links?.commit(!scrollToBottom && ansi.includes('\\x1b[?25h'));
-          if (scrollToBottom) {
-            term.scrollToBottom();
-            window.scrollTo(window.scrollX, document.body.scrollHeight);
+          links?.commit(!inScrollback && ansi.includes('\\x1b[?25h'));
+
+          if (!inScrollback) {
+            lastAppliedScrollEpoch = -1;
+            lastReportedAtBottom = null;
+            resetSpacer();
+            if (wasInScrollback && typeof window.scrollTo === 'function') {
+              window.scrollTo(window.scrollX || 0, 0);
+            }
+          } else {
+            const metrics = getScrollMetrics();
+            applySpacer(metrics);
+
+            const shouldPreserve =
+              scrollAnchor === 'preserve' ||
+              (wasInScrollback && hasExplicitScrollMeta && scrollEpoch === prevAppliedEpoch);
+            let targetScrollTop = 0;
+            let targetViewportY = metrics.baseY;
+            let atBottom = true;
+
+            if (metrics.baseY <= 0) {
+              targetScrollTop = 0;
+              targetViewportY = 0;
+              atBottom = true;
+              resetSpacer();
+              if (!shouldPreserve && typeof window.scrollTo === 'function') {
+                window.scrollTo(window.scrollX || 0, 0);
+              }
+            } else if (shouldPreserve) {
+              targetScrollTop = Math.max(0, Math.min(metrics.maxScrollTop, savedScrollY));
+              targetViewportY = Math.max(
+                0,
+                Math.min(metrics.baseY, Math.floor(targetScrollTop / metrics.cellHeight))
+              );
+              if (typeof term.scrollToLine === 'function') {
+                term.scrollToLine(targetViewportY);
+              }
+              setTerminalOffset(targetViewportY * metrics.cellHeight);
+              if (targetScrollTop !== savedScrollY && typeof window.scrollTo === 'function') {
+                window.scrollTo(window.scrollX || 0, targetScrollTop);
+              }
+              atBottom =
+                targetViewportY >= metrics.baseY &&
+                targetScrollTop >= metrics.maxScrollTop - Math.max(2, metrics.cellHeight);
+            } else if (scrollAnchor === 'above-live') {
+              const revealPx = Math.min(
+                pullDeltaY > 0 ? pullDeltaY : 120,
+                6 * metrics.cellHeight
+              );
+              targetScrollTop = Math.max(0, metrics.baseY * metrics.cellHeight - revealPx);
+              targetViewportY = Math.max(
+                0,
+                Math.min(metrics.baseY, Math.floor(targetScrollTop / metrics.cellHeight))
+              );
+              if (typeof term.scrollToLine === 'function') {
+                term.scrollToLine(targetViewportY);
+              }
+              setTerminalOffset(targetViewportY * metrics.cellHeight);
+              if (typeof window.scrollTo === 'function') {
+                window.scrollTo(window.scrollX || 0, targetScrollTop);
+              }
+              atBottom =
+                targetViewportY >= metrics.baseY &&
+                targetScrollTop >= metrics.maxScrollTop - Math.max(2, metrics.cellHeight);
+            } else {
+              // 'bottom'
+              targetScrollTop = metrics.maxScrollTop;
+              targetViewportY = metrics.baseY;
+              if (typeof term.scrollToBottom === 'function') {
+                term.scrollToBottom();
+              } else if (typeof term.scrollToLine === 'function') {
+                term.scrollToLine(metrics.baseY);
+              }
+              setTerminalOffset(metrics.baseY * metrics.cellHeight);
+              if (typeof window.scrollTo === 'function') {
+                window.scrollTo(window.scrollX || 0, targetScrollTop);
+              }
+              atBottom = true;
+            }
+
+            lastAppliedScrollEpoch = scrollEpoch;
+            lastReportedAtBottom = atBottom;
+            if (hasExplicitScrollMeta) {
+              postScrollState(
+                metrics.baseY,
+                targetViewportY,
+                metrics.totalLines,
+                atBottom,
+                metrics.rows,
+                scrollEpoch
+              );
+            }
+          }
+
+          if (force) {
+            refreshTerminal();
           }
         });
       } else if (msg.type === 'links') {
@@ -347,6 +673,10 @@ html, body {
         const clamped = Math.max(7, Math.min(18, Math.round(msg.size)));
         if (term.options.fontSize !== clamped) {
           term.options.fontSize = clamped;
+          if (currentInScrollback) {
+            applySpacer(getScrollMetrics());
+            syncViewportToScroll();
+          }
         }
       } else if (msg.type === 'theme' && msg.name && THEMES[msg.name]) {
         const nextTheme = THEMES[msg.name];
@@ -370,10 +700,15 @@ html, body {
     }
   }
 
-  // Two-finger pinch-to-zoom for crisp xterm.js font size scaling
+  // Two-finger pinch-to-zoom and single-finger pull-up-at-top scrollback trigger
   let pinchStartDist = 0;
   let pinchStartSize = 10;
   let pinchLastEmitted = 10;
+  let pullTracking = false;
+  let pullAtTop = false;
+  let pullFired = false;
+  let pullAnchorX = 0;
+  let pullAnchorY = 0;
 
   function touchDistance(touches) {
     const dx = touches[0].clientX - touches[1].clientX;
@@ -381,16 +716,45 @@ html, body {
     return Math.hypot(dx, dy);
   }
 
+  function hasActiveSelection() {
+    if (typeof term.hasSelection === 'function' && term.hasSelection()) {
+      return true;
+    }
+    if (typeof window.getSelection === 'function') {
+      const sel = window.getSelection();
+      if (sel && typeof sel.toString === 'function' && sel.toString().length > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   document.addEventListener('touchstart', function(e) {
-    if (e.touches && e.touches.length === 2) {
+    const count = e.touches ? e.touches.length : 0;
+    if (count === 2) {
+      pullTracking = false;
+      pullAtTop = false;
       pinchStartDist = touchDistance(e.touches);
       pinchStartSize = term.options.fontSize || 10;
       pinchLastEmitted = pinchStartSize;
+    } else if (count === 1 && !currentInScrollback && !hasActiveSelection()) {
+      const t = e.touches[0];
+      pullTracking = true;
+      pullFired = false;
+      pullAtTop = getScrollY() <= 1;
+      pullAnchorX = t.clientX;
+      pullAnchorY = t.clientY;
+    } else {
+      pullTracking = false;
+      pullAtTop = false;
     }
   }, { passive: true });
 
   document.addEventListener('touchmove', function(e) {
-    if (e.touches && e.touches.length === 2 && pinchStartDist > 0) {
+    const count = e.touches ? e.touches.length : 0;
+    if (count === 2 && pinchStartDist > 0) {
+      pullTracking = false;
+      pullAtTop = false;
       e.preventDefault();
       const dist = touchDistance(e.touches);
       const ratio = dist / pinchStartDist;
@@ -398,28 +762,103 @@ html, body {
       if (next !== pinchLastEmitted) {
         pinchLastEmitted = next;
         term.options.fontSize = next;
+        if (currentInScrollback) {
+          applySpacer(getScrollMetrics());
+          syncViewportToScroll();
+        }
         if (window.ReactNativeWebView) {
           window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'fontSizeChange', size: next }));
         }
+      }
+      return;
+    }
+    if (count !== 1) {
+      pullTracking = false;
+      pullAtTop = false;
+      return;
+    }
+    if (!pullTracking || pullFired || currentInScrollback) return;
+    if (hasActiveSelection()) {
+      pullTracking = false;
+      pullAtTop = false;
+      return;
+    }
+    const t = e.touches[0];
+    const scrollY = getScrollY();
+    if (!pullAtTop) {
+      if (scrollY <= 1) {
+        pullAtTop = true;
+        pullAnchorX = t.clientX;
+        pullAnchorY = t.clientY;
+      }
+      return;
+    }
+    if (scrollY > 1) {
+      pullAtTop = false;
+      return;
+    }
+    const dx = t.clientX - pullAnchorX;
+    const dy = t.clientY - pullAnchorY;
+    if (dy > 28 && dy > Math.abs(dx) * 1.25) {
+      pullFired = true;
+      if (window.ReactNativeWebView) {
+        window.ReactNativeWebView.postMessage(JSON.stringify({
+          type: 'requestScrollback',
+          trigger: 'pull',
+          deltaY: Math.round(dy)
+        }));
       }
     }
   }, { passive: false });
 
   function endPinch(e) {
-    if (!e.touches || e.touches.length < 2) {
+    const count = e.touches ? e.touches.length : 0;
+    if (count < 2) {
       pinchStartDist = 0;
+    }
+    if (count === 0) {
+      pullTracking = false;
+      pullAtTop = false;
+      pullFired = false;
     }
   }
   document.addEventListener('touchend', endPinch, { passive: true });
   document.addEventListener('touchcancel', endPinch, { passive: true });
 
+  const bootId =
+    Date.now().toString(36) +
+    '-' +
+    Math.random().toString(36).slice(2, 10) +
+    '-' +
+    Math.random().toString(36).slice(2, 10);
+
+  window.__kittyPing = function() {
+    if (window.ReactNativeWebView) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ready', bootId: bootId }));
+    }
+  };
+
   document.addEventListener('message', function(e) { handleMessage(e.data); });
   window.addEventListener('message', function(e) { handleMessage(e.data); });
+  window.addEventListener('scroll', scheduleScrollSync, { passive: true });
+  window.addEventListener('resize', handleViewportResize);
+  window.addEventListener('load', function() {
+    window.__kittyPing();
+  });
+  window.addEventListener('pageshow', function(e) {
+    if (e && e.persisted) {
+      window.__kittyPing();
+    }
+    refreshTerminal();
+  });
+  document.addEventListener('visibilitychange', function() {
+    if (document.visibilityState !== 'hidden') {
+      refreshTerminal();
+    }
+  });
   window.__kittyRender = handleMessage;
 
-  if (window.ReactNativeWebView) {
-    window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'ready' }));
-  }
+  window.__kittyPing();
 })();
 </script>
 </body>

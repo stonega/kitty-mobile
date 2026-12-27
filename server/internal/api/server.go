@@ -42,7 +42,10 @@ const (
 	imageUploadMaxAge          = 24 * time.Hour
 )
 
-var maxFileUploadBytes int64 = 50 << 20 // 50 MiB
+var (
+	maxFileUploadBytes  int64 = 50 << 20 // 50 MiB
+	wsMetaFetchInterval       = 1200 * time.Millisecond
+)
 
 var ansiEscapeRe = regexp.MustCompile(
 	`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)` + // OSC sequences
@@ -322,8 +325,21 @@ func (s *Server) handleGetWindowText(w http.ResponseWriter, r *http.Request) {
 	}
 	ansi := r.URL.Query().Get("ansi") != "false"
 	cursor := r.URL.Query().Get("cursor") != "false"
+	var maxLines int
+	if rawMaxLines := strings.TrimSpace(r.URL.Query().Get("max_lines")); rawMaxLines != "" {
+		v, err := strconv.Atoi(rawMaxLines)
+		if err != nil || v < 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid max_lines"})
+			return
+		}
+		maxLines = v
+	}
 
-	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	timeout := 4 * time.Second
+	if extent == "all" {
+		timeout = 8 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
 	text, err := kitty.GetText(ctx, socketPath, id, extent, ansi, cursor)
@@ -331,9 +347,20 @@ func (s *Server) handleGetWindowText(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
+	var (
+		totalLines int
+		truncated  bool
+	)
+	if maxLines > 0 {
+		text, totalLines, truncated = tailANSILines(text, maxLines)
+	}
 	meta, _ := kitty.GetWindowMeta(ctx, socketPath, id)
 	resp := map[string]any{
 		"text": text,
+	}
+	if maxLines > 0 {
+		resp["truncated"] = truncated
+		resp["total_lines"] = totalLines
 	}
 	if meta != nil {
 		resp["cols"] = meta.Columns
@@ -1352,22 +1379,79 @@ type wsClientMsg struct {
 	Submit         bool     `json:"submit,omitempty"`
 	BracketedPaste string   `json:"bracketed_paste,omitempty"`
 	Keys           []string `json:"keys,omitempty"`
+	MaxLines       int      `json:"max_lines,omitempty"`
+}
+
+type wsScrollbackMsg struct {
+	Type       string `json:"type"`
+	Socket     string `json:"socket,omitempty"`
+	WindowID   int    `json:"window_id,omitempty"`
+	ANSI       string `json:"ansi"`
+	Cols       int    `json:"cols"`
+	Rows       int    `json:"rows"`
+	Truncated  bool   `json:"truncated,omitempty"`
+	TotalLines int    `json:"total_lines,omitempty"`
+	TS         int64  `json:"ts"`
 }
 
 type wsScreenMsg struct {
-	Type          string                `json:"type"`
-	Socket        string                `json:"socket,omitempty"`
-	WindowID      int                   `json:"window_id,omitempty"`
-	CanSwitch     bool                  `json:"can_switch,omitempty"`
-	ANSI          string                `json:"ansi"`
-	Cols          int                   `json:"cols"`
-	Rows          int                   `json:"rows"`
-	Title         string                `json:"title"`
-	Cwd           string                `json:"cwd"`
-	Status        string                `json:"status"` // "running" | "idle"
-	ProgramStatus []kitty.ProgramStatus `json:"program_status,omitempty"`
-	Colors        *kitty.ThemeColors    `json:"colors,omitempty"`
-	TS            int64                 `json:"ts"`
+	Type                string                     `json:"type"`
+	Socket              string                     `json:"socket,omitempty"`
+	WindowID            int                        `json:"window_id,omitempty"`
+	CanSwitch           bool                       `json:"can_switch,omitempty"`
+	ANSI                string                     `json:"ansi"`
+	Cols                int                        `json:"cols"`
+	Rows                int                        `json:"rows"`
+	Title               string                     `json:"title"`
+	Cwd                 string                     `json:"cwd"`
+	Status              string                     `json:"status"` // "running" | "idle"
+	AtPrompt            *bool                      `json:"at_prompt,omitempty"`
+	InAlternateScreen   *bool                      `json:"in_alternate_screen,omitempty"`
+	ForegroundProcesses *[]kitty.ForegroundProcess `json:"foreground_processes,omitempty"`
+	Cmdline             *[]string                  `json:"cmdline,omitempty"`
+	ProgramStatus       *[]kitty.ProgramStatus     `json:"program_status,omitempty"`
+	Colors              *kitty.ThemeColors         `json:"colors,omitempty"`
+	TS                  int64                      `json:"ts"`
+}
+
+func nonNilSlicePtr[T any](s []T) *[]T {
+	if len(s) == 0 {
+		empty := []T{}
+		return &empty
+	}
+	copied := make([]T, len(s))
+	copy(copied, s)
+	return &copied
+}
+
+type wsMetaSignaturePayload struct {
+	AtPrompt            bool                      `json:"at_prompt"`
+	InAlternateScreen   bool                      `json:"in_alternate_screen"`
+	Title               string                    `json:"title"`
+	Cwd                 string                    `json:"cwd"`
+	ProgramStatus       []kitty.ProgramStatus     `json:"program_status,omitempty"`
+	ForegroundProcesses []kitty.ForegroundProcess `json:"foreground_processes,omitempty"`
+	Cmdline             []string                  `json:"cmdline,omitempty"`
+}
+
+func windowMetaSignature(meta *kitty.Window) string {
+	if meta == nil {
+		return ""
+	}
+	raw, err := json.Marshal(wsMetaSignaturePayload{
+		AtPrompt:            meta.AtPrompt,
+		InAlternateScreen:   meta.InAlternateScreen,
+		Title:               meta.Title,
+		Cwd:                 meta.Cwd,
+		ProgramStatus:       meta.ProgramStatus,
+		ForegroundProcesses: meta.ForegroundProcesses,
+		Cmdline:             meta.Cmdline,
+	})
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *Server) handleGetTheme(w http.ResponseWriter, r *http.Request) {
@@ -1498,7 +1582,32 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 	})
 
 	ctx, cancel := context.WithCancel(r.Context())
-	var graphics sync.WaitGroup
+	var (
+		graphics         sync.WaitGroup
+		scrollbackWG     sync.WaitGroup
+		scrollbackMu     sync.Mutex
+		scrollbackCancel context.CancelFunc
+		scrollbackSeq    uint64
+		scrollbackClosed bool
+	)
+	cancelScrollback := func() {
+		scrollbackMu.Lock()
+		if scrollbackCancel != nil {
+			scrollbackCancel()
+			scrollbackCancel = nil
+		}
+		scrollbackMu.Unlock()
+	}
+	defer func() {
+		scrollbackMu.Lock()
+		scrollbackClosed = true
+		if scrollbackCancel != nil {
+			scrollbackCancel()
+			scrollbackCancel = nil
+		}
+		scrollbackMu.Unlock()
+		scrollbackWG.Wait()
+	}()
 	defer graphics.Wait()
 	defer cancel()
 
@@ -1538,60 +1647,115 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 			if err := conn.ReadJSON(&msg); err != nil {
 				return
 			}
-			cmdCtx, cmdCancel := context.WithTimeout(ctx, 4*time.Second)
 			switch msg.Type {
 			case "switch_window":
 				if err := s.validateSocketAndID(msg.Socket, msg.ID); err != nil {
 					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
 				} else {
+					switched := false
 					targetMu.Lock()
 					if curSocket != msg.Socket || curID != msg.ID {
 						curSocket = msg.Socket
 						curID = msg.ID
 						targetGen++
+						switched = true
 					}
 					targetMu.Unlock()
+					if switched {
+						cancelScrollback()
+					}
 					notifySwitch()
 				}
 			case "send_text":
+				cmdCtx, cmdCancel := context.WithTimeout(ctx, 4*time.Second)
 				sock, winID, _ := getTarget()
 				if err := sendTextWithOptionalSubmit(cmdCtx, sock, winID, msg.Text, msg.BracketedPaste, msg.Submit); err != nil {
 					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
 				} else {
 					wake()
 				}
+				cmdCancel()
 			case "send_key":
+				cmdCtx, cmdCancel := context.WithTimeout(ctx, 4*time.Second)
 				sock, winID, _ := getTarget()
 				if err := kitty.SendKey(cmdCtx, sock, winID, msg.Keys); err != nil {
 					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
 				} else {
 					wake()
 				}
+				cmdCancel()
 			case "get_scrollback":
-				sock, winID, _ := getTarget()
-				text, err := kitty.GetText(cmdCtx, sock, winID, "all", true, false)
-				if err != nil {
-					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
-				} else {
-					meta, _ := kitty.GetWindowMeta(cmdCtx, sock, winID)
+				sock, winID, gen := getTarget()
+				maxLines := msg.MaxLines
+				if maxLines < 0 {
+					maxLines = 0
+				}
+
+				scrollbackMu.Lock()
+				if scrollbackClosed {
+					scrollbackMu.Unlock()
+					continue
+				}
+				if scrollbackCancel != nil {
+					scrollbackCancel()
+				}
+				sbCtx, sbCancel := context.WithTimeout(ctx, 8*time.Second)
+				scrollbackCancel = sbCancel
+				scrollbackSeq++
+				mySeq := scrollbackSeq
+				scrollbackWG.Add(1)
+				scrollbackMu.Unlock()
+				go func() {
+					defer scrollbackWG.Done()
+					defer sbCancel()
+
+					isStale := func() bool {
+						if sbCtx.Err() != nil {
+							return true
+						}
+						if _, _, latestGen := getTarget(); latestGen != gen {
+							return true
+						}
+						scrollbackMu.Lock()
+						stale := mySeq != scrollbackSeq
+						scrollbackMu.Unlock()
+						return stale
+					}
+
+					text, err := kitty.GetText(sbCtx, sock, winID, "all", true, false)
+					if isStale() {
+						return
+					}
+					if err != nil {
+						_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
+						return
+					}
+
+					meta, _ := kitty.GetWindowMeta(sbCtx, sock, winID)
+					if isStale() {
+						return
+					}
+
 					cols, rows := 0, 0
 					if meta != nil {
 						cols, rows = meta.Columns, meta.Lines
 					}
-					_ = writeWS(map[string]any{
-						"type":      "scrollback",
-						"socket":    sock,
-						"window_id": winID,
-						"ansi":      text,
-						"cols":      cols,
-						"rows":      rows,
-						"ts":        time.Now().UnixMilli(),
+					sliced, totalLines, truncated := tailANSILines(text, maxLines)
+					_ = writeWS(wsScrollbackMsg{
+						Type:       "scrollback",
+						Socket:     sock,
+						WindowID:   winID,
+						ANSI:       sliced,
+						Cols:       cols,
+						Rows:       rows,
+						Truncated:  truncated,
+						TotalLines: totalLines,
+						TS:         time.Now().UnixMilli(),
 					})
-				}
+				}()
 			case "ping":
 				_ = writeWS(map[string]any{"type": "pong", "ts": time.Now().UnixMilli()})
 			}
-			cmdCancel()
 		}
 	}()
 
@@ -1603,6 +1767,8 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		lastMetaFetch   time.Time
 		lastColorsFetch time.Time
 		cachedMeta      *kitty.Window
+		cachedMetaSig   string
+		lastMetaSig     string
 		cachedColors    *kitty.ThemeColors
 		lastColorsJSON  string
 		lastStatus      string
@@ -1653,6 +1819,8 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		lastMetaFetch = time.Time{}
 		lastColorsFetch = time.Time{}
 		cachedMeta = nil
+		cachedMetaSig = ""
+		lastMetaSig = ""
 		cachedColors = nil
 		lastColorsJSON = ""
 		lastStatus = ""
@@ -1668,7 +1836,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		pollCtx, pollCancel := context.WithTimeout(ctx, 2*time.Second)
 		defer pollCancel()
 
-		needMeta := cachedMeta == nil || time.Since(lastMetaFetch) >= 1200*time.Millisecond
+		needMeta := cachedMeta == nil || time.Since(lastMetaFetch) >= wsMetaFetchInterval
 		needColors := lastColorsFetch.IsZero() || time.Since(lastColorsFetch) >= 8*time.Second
 
 		var (
@@ -1705,6 +1873,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		if needMeta && metaErr == nil && fetchedMeta != nil {
 			sizeChanged = cachedMeta == nil || fetchedMeta.Columns != cachedMeta.Columns || fetchedMeta.Lines != cachedMeta.Lines
 			cachedMeta = fetchedMeta
+			cachedMetaSig = windowMetaSignature(fetchedMeta)
 			lastMetaFetch = time.Now()
 		}
 
@@ -1736,9 +1905,11 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 			lastChangeAt = now
 		}
 
+		metaChanged := cachedMetaSig != lastMetaSig
 		status := deriveStatus(cachedMeta, now.Sub(lastChangeAt))
-		if changed || sizeChanged || status != lastStatus || colorsChanged {
+		if changed || sizeChanged || metaChanged || status != lastStatus || colorsChanged {
 			lastStatus = status
+			lastMetaSig = cachedMetaSig
 			hasSentOnce = true
 
 			msg := wsScreenMsg{
@@ -1758,7 +1929,13 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 				msg.Rows = cachedMeta.Lines
 				msg.Title = cachedMeta.Title
 				msg.Cwd = cachedMeta.Cwd
-				msg.ProgramStatus = cachedMeta.ProgramStatus
+				atPrompt := cachedMeta.AtPrompt
+				msg.AtPrompt = &atPrompt
+				inAlternateScreen := cachedMeta.InAlternateScreen
+				msg.InAlternateScreen = &inAlternateScreen
+				msg.ForegroundProcesses = nonNilSlicePtr(cachedMeta.ForegroundProcesses)
+				msg.Cmdline = nonNilSlicePtr(cachedMeta.Cmdline)
+				msg.ProgramStatus = nonNilSlicePtr(cachedMeta.ProgramStatus)
 			}
 			if err := writeWS(msg); err != nil {
 				cancel()
@@ -1898,4 +2075,258 @@ func deriveStatus(meta *kitty.Window, idleFor time.Duration) string {
 		return "running"
 	}
 	return "idle"
+}
+
+type sgrState struct {
+	bold      bool
+	dim       bool
+	italic    bool
+	underline string
+	blink     int
+	reverse   bool
+	hidden    bool
+	strike    bool
+	overline  bool
+	fg        string
+	bg        string
+	ulColor   string
+}
+
+func (s *sgrState) reset() {
+	*s = sgrState{}
+}
+
+func (s *sgrState) encode() string {
+	var parts []string
+	if s.bold {
+		parts = append(parts, "1")
+	}
+	if s.dim {
+		parts = append(parts, "2")
+	}
+	if s.italic {
+		parts = append(parts, "3")
+	}
+	if s.underline != "" {
+		parts = append(parts, s.underline)
+	}
+	if s.blink != 0 {
+		parts = append(parts, strconv.Itoa(s.blink))
+	}
+	if s.reverse {
+		parts = append(parts, "7")
+	}
+	if s.hidden {
+		parts = append(parts, "8")
+	}
+	if s.strike {
+		parts = append(parts, "9")
+	}
+	if s.overline {
+		parts = append(parts, "53")
+	}
+	if s.fg != "" {
+		parts = append(parts, s.fg)
+	}
+	if s.bg != "" {
+		parts = append(parts, s.bg)
+	}
+	if s.ulColor != "" {
+		parts = append(parts, s.ulColor)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "\x1b[" + strings.Join(parts, ";") + "m"
+}
+
+func applySGR(st *sgrState, paramStr string) {
+	if paramStr == "" {
+		st.reset()
+		return
+	}
+	tokens := strings.Split(paramStr, ";")
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if tok == "" {
+			st.reset()
+			continue
+		}
+		if strings.ContainsRune(tok, ':') {
+			switch {
+			case strings.HasPrefix(tok, "4:"):
+				if tok == "4:0" {
+					st.underline = ""
+				} else {
+					st.underline = tok
+				}
+			case strings.HasPrefix(tok, "38:"):
+				st.fg = tok
+			case strings.HasPrefix(tok, "48:"):
+				st.bg = tok
+			case strings.HasPrefix(tok, "58:"):
+				st.ulColor = tok
+			}
+			continue
+		}
+		code, err := strconv.Atoi(tok)
+		if err != nil {
+			continue
+		}
+		switch {
+		case code == 0:
+			st.reset()
+		case code == 1:
+			st.bold = true
+		case code == 2:
+			st.dim = true
+		case code == 3:
+			st.italic = true
+		case code == 4:
+			st.underline = "4"
+		case code == 5 || code == 6:
+			st.blink = code
+		case code == 7:
+			st.reverse = true
+		case code == 8:
+			st.hidden = true
+		case code == 9:
+			st.strike = true
+		case code == 21:
+			st.underline = "4:2"
+		case code == 22:
+			st.bold = false
+			st.dim = false
+		case code == 23:
+			st.italic = false
+		case code == 24:
+			st.underline = ""
+		case code == 25:
+			st.blink = 0
+		case code == 27:
+			st.reverse = false
+		case code == 28:
+			st.hidden = false
+		case code == 29:
+			st.strike = false
+		case (code >= 30 && code <= 37) || (code >= 90 && code <= 97):
+			st.fg = tok
+		case code == 39:
+			st.fg = ""
+		case (code >= 40 && code <= 47) || (code >= 100 && code <= 107):
+			st.bg = tok
+		case code == 49:
+			st.bg = ""
+		case code == 53:
+			st.overline = true
+		case code == 55:
+			st.overline = false
+		case code == 59:
+			st.ulColor = ""
+		case code == 38 || code == 48 || code == 58:
+			if i+1 >= len(tokens) {
+				continue
+			}
+			var ext string
+			switch tokens[i+1] {
+			case "5":
+				if i+2 < len(tokens) {
+					ext = tok + ";5;" + tokens[i+2]
+					i += 2
+				}
+			case "2":
+				if i+4 < len(tokens) {
+					ext = tok + ";2;" + tokens[i+2] + ";" + tokens[i+3] + ";" + tokens[i+4]
+					i += 4
+				}
+			}
+			if ext != "" {
+				switch code {
+				case 38:
+					st.fg = ext
+				case 48:
+					st.bg = ext
+				case 58:
+					st.ulColor = ext
+				}
+			}
+		}
+	}
+}
+
+func scanSGRState(prefix string) sgrState {
+	var st sgrState
+	n := len(prefix)
+	for i := 0; i < n; i++ {
+		if prefix[i] != 0x1b || i+1 >= n {
+			continue
+		}
+		switch prefix[i+1] {
+		case '[':
+			j := i + 2
+			paramStart := j
+			for j < n && prefix[j] >= 0x30 && prefix[j] <= 0x3f {
+				j++
+			}
+			paramEnd := j
+			for j < n && prefix[j] >= 0x20 && prefix[j] <= 0x2f {
+				j++
+			}
+			if j < n && prefix[j] >= 0x40 && prefix[j] <= 0x7e {
+				if prefix[j] == 'm' && paramEnd == j {
+					applySGR(&st, prefix[paramStart:paramEnd])
+				}
+				i = j
+			}
+		case ']':
+			j := i + 2
+			for j < n {
+				if prefix[j] == 0x07 {
+					break
+				}
+				if prefix[j] == 0x1b && j+1 < n && prefix[j+1] == '\\' {
+					j++
+					break
+				}
+				j++
+			}
+			i = j
+		case 'P', 'X', '^', '_':
+			j := i + 2
+			for j < n {
+				if prefix[j] == 0x1b && j+1 < n && prefix[j+1] == '\\' {
+					j++
+					break
+				}
+				j++
+			}
+			i = j
+		}
+	}
+	return st
+}
+
+// tailANSILines slices ANSI text to the last maxLines lines when maxLines > 0,
+// preserving any active SGR styling across the cut boundary.
+func tailANSILines(text string, maxLines int) (sliced string, totalLines int, truncated bool) {
+	if text == "" {
+		return "", 0, false
+	}
+	lineStarts := []int{0}
+	limit := len(text)
+	if text[limit-1] == '\n' {
+		limit--
+	}
+	for i := 0; i < limit; i++ {
+		if text[i] == '\n' {
+			lineStarts = append(lineStarts, i+1)
+		}
+	}
+	totalLines = len(lineStarts)
+	if maxLines <= 0 || totalLines <= maxLines {
+		return text, totalLines, false
+	}
+	cutOffset := lineStarts[totalLines-maxLines]
+	st := scanSGRState(text[:cutOffset])
+	return st.encode() + text[cutOffset:], totalLines, true
 }

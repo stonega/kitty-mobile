@@ -12,6 +12,7 @@ import {
   getWindowTrackingKey,
   type CompletionAlert,
 } from './src/lib/completionMonitor';
+import { flattenSessionWindows } from './src/lib/siblingSwitch';
 import { notificationProfile, type NotificationTarget } from './src/lib/notificationTarget';
 import { refreshPairedProfiles } from './src/lib/deviceRoutes';
 import { draftKey, promptDrafts } from './src/lib/promptDrafts';
@@ -106,6 +107,7 @@ export default function App() {
   const [editingProfile, setEditingProfile] = useState(false);
   const [tap, setTap] = useState<NotificationTarget | null>(null);
   const [selected, setSelected] = useState<SelectedWindow | null>(null);
+  const [sessionWindows, setSessionWindows] = useState<SelectedWindow[]>([]);
   const [pendingInitialCommand, setPendingInitialCommand] = useState<{
     key: string;
     command: string;
@@ -346,6 +348,7 @@ export default function App() {
 
   useEffect(() => {
     prevRunningRef.current = null;
+    setSessionWindows([]);
     setPendingInitialCommand(null);
     dismissCompletionAlert();
   }, [currentProfileId, dismissCompletionAlert]);
@@ -359,6 +362,7 @@ export default function App() {
   const ingestSessionsSnapshot = useCallback(
     (profileId: string, instances: KittyInstance[]) => {
       if (!profileId || profileId !== activeProfileIdRef.current) return;
+      setSessionWindows(flattenSessionWindows(instances));
       const { nextRunning, completed } = detectCompletedWindows(
         prevRunningRef.current,
         instances,
@@ -727,6 +731,7 @@ export default function App() {
               terminalLan={terminalLan}
               onRouteResolved={handleRouteResolved}
               selected={selected}
+              sessionWindows={sessionWindows}
               terminalTheme={terminalTheme}
               fontSize={terminalFontSize}
               voiceFirst={voiceFirst}
