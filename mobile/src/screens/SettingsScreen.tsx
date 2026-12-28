@@ -983,7 +983,9 @@ export function SettingsScreen({
                   ]}
                 >
                   <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>Version</Text>
-                  <Text style={[styles.diagStatValue, { color: palette.text }]}>v{metrics.version}</Text>
+                  <Text style={[styles.diagStatValue, { color: palette.text }]}>
+                    {metrics.version ? `v${metrics.version.replace(/^v+/i, '')}` : '—'}
+                  </Text>
                 </View>
                 <View
                   style={[
