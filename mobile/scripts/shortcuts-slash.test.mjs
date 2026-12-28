@@ -33,6 +33,13 @@ test('default shortcuts include the numpad special category and survive normaliz
   assert.equal(numpad.group, 'primary');
   assert.equal(numpad.enabled, true);
 
+  const esc = DEFAULT_SHORTCUTS.find((item) => item.id === 'builtin-esc');
+  const ctrlC = DEFAULT_SHORTCUTS.find((item) => item.id === 'builtin-ctrl-c');
+  assert.ok(esc);
+  assert.ok(ctrlC);
+  assert.equal(esc.accent, 'danger');
+  assert.equal(esc.accent, ctrlC.accent);
+
   assert.deepEqual(normalizeShortcuts(null), cloneDefaultShortcuts());
   assert.deepEqual(normalizeShortcuts([]), cloneDefaultShortcuts());
 

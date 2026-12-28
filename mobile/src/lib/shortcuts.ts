@@ -37,7 +37,7 @@ export const COMMON_KEYS: { label: string; spec: string }[] = [
 
 export const DEFAULT_SHORTCUTS: ShortcutItem[] = [
   { id: 'builtin-enter', label: 'Enter', type: 'key', keySpec: 'enter', accent: 'primary', group: 'primary', enabled: true, builtIn: true },
-  { id: 'builtin-esc', label: 'Esc', type: 'key', keySpec: 'escape', group: 'primary', enabled: true, builtIn: true },
+  { id: 'builtin-esc', label: 'Esc', type: 'key', keySpec: 'escape', accent: 'danger', group: 'primary', enabled: true, builtIn: true },
   { id: 'builtin-ctrl-c', label: 'Ctrl+C', type: 'key', keySpec: 'ctrl+c', accent: 'danger', group: 'primary', enabled: true, builtIn: true },
   { id: 'builtin-numpad', label: '123', type: 'numpad', accent: 'primary', group: 'primary', enabled: true, builtIn: true },
   { id: 'builtin-tab', label: 'Tab', type: 'key', keySpec: 'tab', group: 'primary', enabled: true, builtIn: true },

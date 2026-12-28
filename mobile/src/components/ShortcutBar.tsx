@@ -35,7 +35,7 @@ const NUMPAD_ROWS: NumpadButton[][] = [
     { kind: 'digit', label: '7', value: '7' },
     { kind: 'digit', label: '8', value: '8' },
     { kind: 'digit', label: '9', value: '9' },
-    { kind: 'key', label: 'Esc', keySpec: 'escape' },
+    { kind: 'key', label: 'Esc', keySpec: 'escape', tone: 'danger' },
   ],
   [
     { kind: 'digit', label: '-', value: '-' },
