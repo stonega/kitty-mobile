@@ -32,7 +32,20 @@ import {
 } from '../lib/api';
 import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
 import { isTailnet } from '../lib/serverProfiles';
-import { findLaunchedWindow, getLaunchTarget, LAUNCH_MODES, type LaunchMode } from '../lib/sessionLaunch';
+import {
+  filterLaunchCommandHistory,
+  findLaunchedWindow,
+  getLaunchTarget,
+  LAUNCH_MODES,
+  pushLaunchCommandHistory,
+  removeLaunchCommandHistory,
+  type LaunchMode,
+} from '../lib/sessionLaunch';
+import {
+  loadLaunchCommandHistory,
+  recordLaunchCommandHistory,
+  removeLaunchCommandHistoryItem,
+} from '../lib/promptStore';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
@@ -41,10 +54,12 @@ import { detectTerminalAgent, isDetectedAiAgent } from '../lib/agentDetect';
 import { ButtonLoader } from '../components/ButtonLoader';
 import { KittyLoader } from '../components/KittyLoader';
 import { DialogActions } from '../components/DialogActions';
+import { DirectoryPicker } from '../components/DirectoryPicker';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ServerCard } from '../components/ServerCard';
 import { StatusLed } from '../components/StatusLed';
 import { RackAlertBanner } from '../components/RackAlertBanner';
+import type { Context as PreviewContext } from '../lib/preview/client';
 import type {
   HomeLayoutMode,
   KittyInstance,
@@ -189,10 +204,27 @@ export function SessionsScreen({
   const [launchTarget, setLaunchTarget] = useState<ReturnType<typeof getLaunchTarget> | null>(null);
   const [launchMode, setLaunchMode] = useState<LaunchMode>('tab');
   const [launchTitle, setLaunchTitle] = useState('');
-  const [customCwd, setCustomCwd] = useState<string | null>(null);
-  const launchCwd = customCwd ?? (launchMode === 'tab' ? launchTarget?.cwd ?? '' : '');
+  const [launchCwd, setLaunchCwd] = useState('');
   const [launchCommand, setLaunchCommand] = useState('');
+  const [launchCommandHistory, setLaunchCommandHistory] = useState<string[]>([]);
   const [launching, setLaunching] = useState(false);
+
+  const launchCommandCandidates = useMemo(
+    () => filterLaunchCommandHistory(launchCommandHistory, launchCommand),
+    [launchCommandHistory, launchCommand]
+  );
+
+  const launchPreviewCtx = useMemo<PreviewContext | null>(() => {
+    if (!config || !launchTarget?.sourceWindowId || !launchTarget.sourceWindowPid) return null;
+    return {
+      base: config.url.replace(/\/+$/, ''),
+      token: config.token,
+      socket: launchTarget.socket,
+      id: launchTarget.sourceWindowId,
+      pid: launchTarget.sourceWindowPid,
+      cwd: launchTarget.cwd,
+    };
+  }, [config, launchTarget]);
 
   // Rename Window modal state
   const [renameTarget, setRenameTarget] = useState<{
@@ -250,6 +282,9 @@ export function SessionsScreen({
   useEffect(() => {
     loadPinnedWindows()
       .then((keys) => setPinnedKeys(keys))
+      .catch(() => {});
+    loadLaunchCommandHistory()
+      .then((items) => setLaunchCommandHistory(items))
       .catch(() => {});
   }, []);
 
@@ -843,7 +878,7 @@ export function SessionsScreen({
     setLaunchTarget(getLaunchTarget(original, selected));
     setLaunchMode('tab');
     setLaunchTitle('');
-    setCustomCwd(null);
+    setLaunchCwd('');
     setLaunchCommand('');
   };
 
@@ -861,6 +896,12 @@ export function SessionsScreen({
         title: launchTitle.trim() || undefined,
         cwd: launchCwd.trim() || undefined,
       });
+      if (initialCmd) {
+        if (mountedRef.current) {
+          setLaunchCommandHistory((prev) => pushLaunchCommandHistory(prev, initialCmd));
+        }
+        void recordLaunchCommandHistory(initialCmd).catch(() => {});
+      }
       if (!mountedRef.current) return;
       // Get the real shell PID for drafts without waiting for every pane's preview.
       const sessions = id > 0
@@ -2560,7 +2601,7 @@ export function SessionsScreen({
           <View
             style={[
               styles.modalCard,
-              { backgroundColor: palette.surface, borderColor: palette.border },
+              { backgroundColor: palette.surface, borderColor: palette.border, maxHeight: '88%' },
             ]}
           >
             <View style={styles.modalHeader}>
@@ -2576,83 +2617,182 @@ export function SessionsScreen({
               </TouchableOpacity>
             </View>
 
-            <View style={styles.modalField}>
-              <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchMode')}</Text>
-              <View style={styles.segmentedRow}>
-                {LAUNCH_MODES.map((m) => {
-                  const selected = launchMode === m.id;
-                  return (
-                    <TouchableOpacity
-                      key={m.id}
-                      onPress={() => setLaunchMode(m.id)}
-                      style={[
-                        styles.segmentedBtn,
-                        { backgroundColor: palette.bg, borderColor: palette.border },
-                        selected && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
-                      ]}
-                    >
-                      <Text
+            <ScrollView
+              style={styles.launchScroll}
+              contentContainerStyle={styles.launchScrollContent}
+              nestedScrollEnabled
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              <View style={styles.modalField}>
+                <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchMode')}</Text>
+                <View style={styles.segmentedRow}>
+                  {LAUNCH_MODES.map((m) => {
+                    const selected = launchMode === m.id;
+                    return (
+                      <TouchableOpacity
+                        key={m.id}
+                        onPress={() => setLaunchMode(m.id)}
                         style={[
-                          styles.segmentedText,
-                          { color: selected ? palette.accent : palette.textMuted },
+                          styles.segmentedBtn,
+                          { backgroundColor: palette.bg, borderColor: palette.border },
+                          selected && { backgroundColor: `${palette.accent}22`, borderColor: palette.accent },
                         ]}
                       >
-                        {m.label}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
+                        <Text
+                          style={[
+                            styles.segmentedText,
+                            { color: selected ? palette.accent : palette.textMuted },
+                          ]}
+                        >
+                          {m.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
               </View>
-            </View>
 
-            <View style={styles.modalField}>
-              <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchNameLabel')}</Text>
-              <TextInput
-                value={launchTitle}
-                onChangeText={setLaunchTitle}
-                placeholder={t('sessions.launchNamePlaceholder')}
-                placeholderTextColor={palette.textMuted}
-                style={[
-                  styles.modalInput,
-                  { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                ]}
-              />
-            </View>
+              <View style={styles.modalField}>
+                <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchNameLabel')}</Text>
+                <TextInput
+                  value={launchTitle}
+                  onChangeText={setLaunchTitle}
+                  placeholder={t('sessions.launchNamePlaceholder')}
+                  placeholderTextColor={palette.textMuted}
+                  style={[
+                    styles.modalInput,
+                    { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
+                  ]}
+                />
+              </View>
 
-            <View style={styles.modalField}>
-              <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchCwdLabel')}</Text>
-              <TextInput
-                value={launchCwd}
-                onChangeText={setCustomCwd}
-                placeholder={t('sessions.launchCwdPlaceholder')}
-                placeholderTextColor={palette.textMuted}
-                autoCapitalize="none"
-                autoCorrect={false}
-                style={[
-                  styles.modalInput,
-                  { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                ]}
-              />
-            </View>
+              {launchTarget !== null && (
+                <DirectoryPicker
+                  ctx={launchPreviewCtx}
+                  value={launchCwd}
+                  onChange={setLaunchCwd}
+                  paneCwd={launchTarget.cwd}
+                />
+              )}
 
-            <View style={styles.modalField}>
-              <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchCmdLabel')}</Text>
-              <TextInput
-                value={launchCommand}
-                onChangeText={setLaunchCommand}
-                placeholder={t('sessions.launchCmdPlaceholder')}
-                placeholderTextColor={palette.textMuted}
-                autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
-                returnKeyType="go"
-                onSubmitEditing={() => void handleConfirmLaunch()}
-                style={[
-                  styles.modalInput,
-                  { backgroundColor: palette.bg, borderColor: palette.border, color: palette.text },
-                ]}
-              />
-            </View>
+              <View style={styles.modalField}>
+                <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchCmdLabel')}</Text>
+                <View
+                  style={[
+                    styles.modalInputRow,
+                    { backgroundColor: palette.bg, borderColor: palette.border },
+                  ]}
+                >
+                  <TextInput
+                    value={launchCommand}
+                    onChangeText={setLaunchCommand}
+                    placeholder={t('sessions.launchCmdPlaceholder')}
+                    placeholderTextColor={palette.textMuted}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    spellCheck={false}
+                    returnKeyType="go"
+                    onSubmitEditing={() => void handleConfirmLaunch()}
+                    style={[styles.modalInputInner, { color: palette.text }]}
+                  />
+                  {launchCommand.length > 0 && (
+                    <TouchableOpacity
+                      onPress={() => setLaunchCommand('')}
+                      hitSlop={8}
+                      accessibilityLabel="Clear"
+                    >
+                      <Ionicons name="close-circle" size={16} color={palette.textMuted} />
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {launchCommandCandidates.length > 0 && (
+                  <View
+                    style={[
+                      styles.cmdCandidateBox,
+                      { backgroundColor: palette.bg, borderColor: palette.border },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.cmdCandidateHeader,
+                        { backgroundColor: palette.surfaceElevated, borderBottomColor: palette.border },
+                      ]}
+                    >
+                      <Ionicons name="time-outline" size={12} color={palette.textMuted} />
+                      <Text style={[styles.cmdCandidateHeaderText, { color: palette.textMuted }]}>
+                        {t('sessions.launchCmdHistory')}
+                      </Text>
+                    </View>
+                    <ScrollView
+                      style={styles.cmdCandidateList}
+                      nestedScrollEnabled
+                      keyboardShouldPersistTaps="handled"
+                      showsVerticalScrollIndicator
+                    >
+                      {launchCommandCandidates.map((cmd, idx) => {
+                        const isSelected = launchCommand.trim() === cmd;
+                        return (
+                          <View
+                            key={cmd}
+                            style={[
+                              styles.cmdCandidateRow,
+                              idx < launchCommandCandidates.length - 1 && {
+                                borderBottomWidth: StyleSheet.hairlineWidth,
+                                borderBottomColor: palette.border,
+                              },
+                              isSelected && { backgroundColor: `${palette.accent}18` },
+                            ]}
+                          >
+                            <TouchableOpacity
+                              activeOpacity={0.7}
+                              onPress={() => {
+                                if (Platform.OS !== 'web') {
+                                  Haptics.selectionAsync().catch(() => {});
+                                }
+                                setLaunchCommand(cmd);
+                              }}
+                              style={styles.cmdCandidateSelectBtn}
+                            >
+                              <Ionicons
+                                name={isSelected ? 'checkmark-circle' : 'terminal-outline'}
+                                size={14}
+                                color={isSelected ? palette.accent : palette.textMuted}
+                              />
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  styles.cmdCandidateText,
+                                  { color: isSelected ? palette.accent : palette.text },
+                                ]}
+                              >
+                                {cmd}
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              activeOpacity={0.7}
+                              hitSlop={8}
+                              onPress={() => {
+                                if (Platform.OS !== 'web') {
+                                  Haptics.selectionAsync().catch(() => {});
+                                }
+                                setLaunchCommandHistory((prev) => removeLaunchCommandHistory(prev, cmd));
+                                void removeLaunchCommandHistoryItem(cmd).catch(() => {});
+                              }}
+                              style={styles.cmdCandidateRemoveBtn}
+                              accessibilityLabel={t('common.delete')}
+                            >
+                              <Ionicons name="close" size={14} color={palette.textMuted} />
+                            </TouchableOpacity>
+                          </View>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                )}
+              </View>
+            </ScrollView>
 
             <DialogActions
               confirmText={t('common.launch')}
@@ -3658,6 +3798,12 @@ const styles = StyleSheet.create({
   switcherList: {
     gap: 8,
   },
+  launchScroll: {
+    flexShrink: 1,
+  },
+  launchScrollContent: {
+    gap: 14,
+  },
   modalLinkBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3691,6 +3837,62 @@ const styles = StyleSheet.create({
     borderColor: '#30363d',
     color: '#e6edf3',
     fontSize: 14,
+  },
+  modalInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    borderWidth: 1,
+    gap: 8,
+  },
+  modalInputInner: {
+    flex: 1,
+    paddingVertical: 10,
+    fontSize: 14,
+  },
+  cmdCandidateBox: {
+    borderRadius: 10,
+    borderWidth: 1,
+    overflow: 'hidden',
+  },
+  cmdCandidateHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderBottomWidth: 1,
+  },
+  cmdCandidateHeaderText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  cmdCandidateList: {
+    maxHeight: 128,
+  },
+  cmdCandidateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingLeft: 10,
+    paddingRight: 6,
+  },
+  cmdCandidateSelectBtn: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingVertical: 8,
+  },
+  cmdCandidateText: {
+    flex: 1,
+    fontFamily: MONO_FONT,
+    fontSize: 12,
+  },
+  cmdCandidateRemoveBtn: {
+    padding: 6,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   segmentedRow: {
     flexDirection: 'row',

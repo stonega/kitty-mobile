@@ -2,6 +2,11 @@ import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { secureCollections } from './secureCollections';
 import { cloneDefaultShortcuts, normalizeShortcuts, type ShortcutItem } from './shortcuts';
+import {
+  normalizeLaunchCommandHistory,
+  pushLaunchCommandHistory,
+  removeLaunchCommandHistory,
+} from './sessionLaunch';
 import { normalizeCustomSlashCommands, type SlashCommandItem } from './slashCommands';
 
 export interface PromptTemplate {
@@ -74,6 +79,7 @@ export const DEFAULT_PROMPT_TEMPLATES: PromptTemplate[] = [
 
 const KEY_CUSTOM_TEMPLATES = 'kitty_mobile_prompt_templates';
 const KEY_COMMAND_HISTORY = 'kitty_mobile_command_history';
+const KEY_LAUNCH_COMMAND_HISTORY = 'kitty_mobile_launch_command_history';
 const KEY_SHORTCUTS = 'kitty_mobile_shortcuts';
 const KEY_CUSTOM_SLASH_COMMANDS = 'kitty_mobile_custom_slash_commands';
 const KEY_TERMINAL_THEME = 'kitty_mobile_terminal_theme';
@@ -93,6 +99,7 @@ const collections = secureCollections(SecureStore);
 const collectionKeys = new Set([
   KEY_CUSTOM_TEMPLATES,
   KEY_COMMAND_HISTORY,
+  KEY_LAUNCH_COMMAND_HISTORY,
   KEY_SHORTCUTS,
   KEY_CUSTOM_SLASH_COMMANDS,
 ]);
@@ -238,6 +245,36 @@ export async function recordCommandHistory(text: string): Promise<CommandHistory
 
 export async function clearCommandHistory(): Promise<void> {
   await deleteItem(KEY_COMMAND_HISTORY);
+}
+
+export async function loadLaunchCommandHistory(): Promise<string[]> {
+  const raw = await getItem(KEY_LAUNCH_COMMAND_HISTORY);
+  if (!raw) return [];
+  try {
+    return normalizeLaunchCommandHistory(JSON.parse(raw));
+  } catch {
+    return [];
+  }
+}
+
+export async function recordLaunchCommandHistory(command: string): Promise<string[]> {
+  const trimmed = command.trim();
+  const existing = await loadLaunchCommandHistory();
+  if (!trimmed) return existing;
+  const next = pushLaunchCommandHistory(existing, trimmed);
+  await setItem(KEY_LAUNCH_COMMAND_HISTORY, JSON.stringify(next));
+  return next;
+}
+
+export async function removeLaunchCommandHistoryItem(command: string): Promise<string[]> {
+  const existing = await loadLaunchCommandHistory();
+  const next = removeLaunchCommandHistory(existing, command);
+  if (next.length === 0) {
+    await deleteItem(KEY_LAUNCH_COMMAND_HISTORY);
+  } else {
+    await setItem(KEY_LAUNCH_COMMAND_HISTORY, JSON.stringify(next));
+  }
+  return next;
 }
 
 export async function loadTerminalTheme(): Promise<TerminalThemeId> {

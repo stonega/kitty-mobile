@@ -34,6 +34,7 @@ export function getLaunchTarget(instance: KittyInstance, selected?: KittyOSWindo
     socket: instance.socket,
     name: instance.name,
     sourceWindowId: pane?.id,
+    sourceWindowPid: pane?.pid,
     cwd: pane?.cwd ?? '',
   };
 }
@@ -52,4 +53,50 @@ export function findLaunchedWindow(
     }
   }
   return null;
+}
+
+export const MAX_LAUNCH_COMMAND_HISTORY = 20;
+
+export function normalizeLaunchCommandHistory(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') continue;
+    const trimmed = item.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+    if (result.length >= MAX_LAUNCH_COMMAND_HISTORY) break;
+  }
+  return result;
+}
+
+export function pushLaunchCommandHistory(history: string[], command: string): string[] {
+  const trimmed = command.trim();
+  if (!trimmed) return history;
+  return [trimmed, ...history.filter((entry) => entry !== trimmed)].slice(
+    0,
+    MAX_LAUNCH_COMMAND_HISTORY
+  );
+}
+
+export function removeLaunchCommandHistory(history: string[], command: string): string[] {
+  return history.filter((entry) => entry !== command);
+}
+
+export function filterLaunchCommandHistory(history: string[], query: string): string[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return history;
+  const prefix: string[] = [];
+  const contains: string[] = [];
+  for (const item of history) {
+    const lower = item.toLowerCase();
+    if (lower.startsWith(q)) {
+      prefix.push(item);
+    } else if (lower.includes(q)) {
+      contains.push(item);
+    }
+  }
+  return [...prefix, ...contains];
 }
