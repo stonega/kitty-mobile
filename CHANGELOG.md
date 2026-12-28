@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-28
+
+### Added
+
+- Added live coding-agent detection and verified per-tool slash command catalogs (Antigravity including `/new` and `/swarm`, Codex, Claude, Gemini, OpenCode, and Aider) with a manual switcher in Kitty Mobile.
+- Added async bounded server scrollback in `kitty-bridge` with bidirectional compatibility and native virtual-spacer mobile scrollback with a pull-up-at-top history trigger.
+
+### Fixed
+
+- Fixed bottom left/right terminal window swipe switching after launching new windows, across iOS `TextInput` drags, and on fast flicks.
+- Fixed intermittent black terminal screens on entry with a `bootId` ready handshake, watchdog, and renderer-crash recovery.
+- Tightened Yes/No approval prompt detection with `at_prompt` suppression, TUI footer filtering, debounce, and stable dismiss keys.
+
 ## [0.22.0] - 2026-12-24
 
 ### Added
