@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Alert, Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAppTheme } from '../lib/appTheme';
+import { showToast } from '../lib/feedback';
 import { useI18n } from '../lib/i18n';
 import type { openSourceCredits as OpenSourceCreditsType } from '../lib/preview/generated/openSourceCredits';
 
@@ -38,7 +39,14 @@ export function OpenSourceCredits({ selected, onSelect }: Props) {
   const projects = credits.filter(c => normalize(c.name + ' ' + c.license + ' ' + c.url).includes(query));
 
   function open(url: string) {
-    void Linking.openURL(url).catch(() => Alert.alert(t('common.linkError'), url));
+    void Linking.openURL(url).catch(() =>
+      showToast({
+        tone: 'danger',
+        code: 'ERR',
+        title: t('common.linkError'),
+        detail: url,
+      })
+    );
   }
 
   function select(credit: Credit) {

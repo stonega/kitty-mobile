@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -14,6 +13,7 @@ import {
 import * as Haptics from 'expo-haptics';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAppTheme } from '../../lib/appTheme';
+import { showDialog, showToast } from '../../lib/feedback';
 import {
   type Context,
   type FileInfo,
@@ -165,17 +165,33 @@ export function TextFileEditor({
       } catch (e) {
         if (signal.aborted) return;
         if (e instanceof Error && e.message === 'changed' && !force) {
-          Alert.alert(labels.conflictTitle, labels.conflictBody, [
-            { text: labels.keepEditing, style: 'cancel' },
-            { text: labels.reloadDisk, onPress: onReloadRequest },
-            {
-              text: labels.overwrite,
-              style: 'destructive',
-              onPress: () => void performSave(true),
-            },
-          ]);
+          showDialog({
+            title: labels.conflictTitle,
+            message: labels.conflictBody,
+            actions: [
+              {
+                label: labels.reloadDisk,
+                tone: 'primary',
+                onPress: onReloadRequest,
+              },
+              {
+                label: labels.overwrite,
+                tone: 'danger',
+                onPress: () => void performSave(true),
+              },
+              {
+                label: labels.keepEditing,
+                tone: 'default',
+              },
+            ],
+          });
         } else {
-          Alert.alert(labels.saveFile, errorLabel(labels, e));
+          showToast({
+            tone: 'danger',
+            code: 'ERR',
+            title: labels.saveFile,
+            detail: errorLabel(labels, e),
+          });
         }
       } finally {
         savingRef.current = false;

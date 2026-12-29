@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAppTheme } from '../lib/appTheme';
+import { confirmDialog } from '../lib/feedback';
 import { useI18n, type TranslationKey } from '../lib/i18n';
 import { androidDev as androidModule } from '../lib/devNative';
 import { ensureNotificationPermission } from '../lib/notifications';
@@ -67,11 +68,17 @@ export function DeviceControls({ config, missing }: { config: ServerConfig; miss
         setStatus(androidDev.status());
       } catch { setError(t('dev.wifi')); }
     };
-    Alert.alert(t('dev.adb'), config.url + '\n\n' + t('dev.consent') +
-      (config.url.startsWith('http:') ? '\n\n' + t('dev.lan') : ''), [
-      { text: t('common.cancel'), style: 'cancel' },
-      { text: t(pair ? 'dev.pair' : 'dev.connect'), onPress: () => void begin() },
-    ]);
+    const confirmed = await confirmDialog({
+      title: t('dev.adb'),
+      message:
+        config.url +
+        '\n\n' +
+        t('dev.consent') +
+        (config.url.startsWith('http:') ? '\n\n' + t('dev.lan') : ''),
+      cancelLabel: t('common.cancel'),
+      confirmLabel: t(pair ? 'dev.pair' : 'dev.connect'),
+    });
+    if (confirmed) void begin();
   };
   const button = (title: string, action: () => void, color = p.accent) => (
     <Pressable accessibilityRole="button" onPress={action}

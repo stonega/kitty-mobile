@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Alert,
   BackHandler,
   Linking,
   Modal,
@@ -42,6 +41,7 @@ import { AppSheet, SheetFooter } from '../components/AppSheet';
 import type { Credit } from '../components/OpenSourceCredits';
 import { TailscaleGuide } from '../components/TailscaleGuide';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { confirmDialog, dismissActiveFeedback, showToast } from '../lib/feedback';
 import { VoiceInputIcon } from '../components/VoiceInputIcon';
 import { useI18n } from '../lib/i18n';
 import { dictation } from '../lib/speechModels';
@@ -205,6 +205,7 @@ export function SettingsScreen({
   const [manualInputOpen, setManualInputOpen] = useState(profiles.length > 0);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
+  const [cameraPermissionOpen, setCameraPermissionOpen] = useState(false);
   const scanRef = useRef<{ received: boolean } | null>(null);
   const [autoCapture, setAutoCapture] = useState(false);
 
@@ -213,6 +214,7 @@ export function SettingsScreen({
     onEditingChange(true);
     return () => {
       scanRef.current = null;
+      setCameraPermissionOpen(false);
       onEditingChange(false);
     };
   }, [editorOpen, onEditingChange]);
@@ -226,10 +228,13 @@ export function SettingsScreen({
 
   const toggleAutoCapture = async (enabled: boolean) => {
     if (enabled && !(await getCaptureImages().hasPhotoAccess(true).catch(() => false))) {
-      Alert.alert(t('settings.autoCapture'), t('settings.capturePermission'), [
-        { text: t('common.cancel'), style: 'cancel' },
-        { text: t('sessions.openSettings'), onPress: () => void Linking.openSettings().catch(() => {}) },
-      ]);
+      const openSettings = await confirmDialog({
+        title: t('settings.autoCapture'),
+        message: t('settings.capturePermission'),
+        cancelLabel: t('common.cancel'),
+        confirmLabel: t('sessions.openSettings'),
+      });
+      if (openSettings) void Linking.openSettings().catch(() => {});
       return;
     }
     setAutoCapture(enabled);
@@ -242,14 +247,28 @@ export function SettingsScreen({
   }, [credits, onBack]);
 
   function openGitHub() {
-    void Linking.openURL(PROJECT_URL).catch(() => Alert.alert(t('common.linkError'), PROJECT_URL));
+    void Linking.openURL(PROJECT_URL).catch(() =>
+      showToast({
+        tone: 'danger',
+        code: 'ERR',
+        title: t('common.linkError'),
+        detail: PROJECT_URL,
+      })
+    );
   }
 
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (dismissActiveFeedback()) {
+        return true;
+      }
       if (privacyOpen) {
         setPrivacyOpen(false);
+        return true;
+      }
+      if (cameraPermissionOpen) {
+        setCameraPermissionOpen(false);
         return true;
       }
       if (scannerOpen) {
@@ -264,7 +283,7 @@ export function SettingsScreen({
       return true;
     });
     return () => sub.remove();
-  }, [privacyOpen, scannerOpen, editorOpen, goBack]);
+  }, [privacyOpen, cameraPermissionOpen, scannerOpen, editorOpen, goBack]);
 
   const [metricsRevision, setMetricsRevision] = useState(0);
   const [diagnostics, setDiagnostics] = useState<{
@@ -382,10 +401,7 @@ export function SettingsScreen({
       if (scanRef.current !== scan) return;
       if (!res?.granted) {
         if (res?.canAskAgain === false) {
-          Alert.alert(t('settings.scanQr'), t('settings.cameraRequired'), [
-            { text: t('common.cancel'), style: 'cancel' },
-            { text: t('sessions.openSettings'), onPress: () => void Linking.openSettings().catch(() => {}) },
-          ]);
+          setCameraPermissionOpen(true);
         } else {
           setStatusMsg({ ok: false, text: t('settings.cameraRequired') });
         }
@@ -1447,6 +1463,19 @@ export function SettingsScreen({
           </Modal>
           );
         })()}
+
+        <ConfirmDialog
+          visible={cameraPermissionOpen}
+          title={t('settings.scanQr')}
+          message={t('settings.cameraRequired')}
+          cancelText={t('common.cancel')}
+          confirmText={t('sessions.openSettings')}
+          onCancel={() => setCameraPermissionOpen(false)}
+          onConfirm={() => {
+            setCameraPermissionOpen(false);
+            void Linking.openSettings().catch(() => {});
+          }}
+        />
       </AppSheet>
 
       <ConfirmDialog

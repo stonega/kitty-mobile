@@ -82,6 +82,7 @@ import type { Context as PreviewContext } from '../lib/preview/client';
 import { previewLabels } from '../lib/preview/labels';
 import { ButtonLoader } from '../components/ButtonLoader';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { dismissActiveFeedback } from '../lib/feedback';
 import { DialogActions } from '../components/DialogActions';
 import { KittyLoader } from '../components/KittyLoader';
 import { ShortcutBar } from '../components/ShortcutBar';
@@ -558,6 +559,9 @@ export function TerminalScreen({
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (dismissActiveFeedback()) {
+        return true;
+      }
       if (closeConfirmOpen) {
         if (!closingWindow) setCloseConfirmOpen(false);
         return true;

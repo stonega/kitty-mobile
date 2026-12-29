@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { Alert, Linking, Pressable, ScrollView, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Linking, Pressable, ScrollView, Share, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { AppSheet } from './AppSheet';
 import { useAppTheme } from '../lib/appTheme';
+import { showToast } from '../lib/feedback';
 import { useI18n } from '../lib/i18n';
 import { desktopLink } from '../lib/development';
 import { parseTerminalTarget, type LinkRequest, type PreviewTarget, type TerminalLink } from '../lib/fileLinks';
@@ -40,13 +41,28 @@ export function TerminalLinksSheet({ request, cwd, services, onOpenFile, onClose
     else if (local) {
       if (service) service.openPath(local.path);
     } else {
-      void Linking.openURL(target.url).catch(() => Alert.alert(labels.linkError, target.url));
+      void Linking.openURL(target.url).catch(() =>
+        showToast({
+          tone: 'danger',
+          code: 'ERR',
+          title: labels.linkError,
+          detail: target.url,
+        })
+      );
     }
   }
 
   function copy(value: string) {
     void Clipboard.setStringAsync(value)
-      .then(() => { onClose(); Alert.alert(labels.copied, value); })
+      .then(() => {
+        onClose();
+        showToast({
+          tone: 'success',
+          code: 'COPY',
+          title: labels.copied,
+          detail: value,
+        });
+      })
       .catch(() => {});
   }
 

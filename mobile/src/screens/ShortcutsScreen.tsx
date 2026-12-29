@@ -33,6 +33,7 @@ import {
 } from '../lib/shortcuts';
 import { AppSheet, SheetFooter } from '../components/AppSheet';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { dismissActiveFeedback } from '../lib/feedback';
 
 const ITEM_HEIGHT = 60;
 const ITEM_GAP = 8;
@@ -283,6 +284,9 @@ export function ShortcutsScreen({
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (dismissActiveFeedback()) {
+        return true;
+      }
       if (resetConfirmOpen) {
         setResetConfirmOpen(false);
         return true;
