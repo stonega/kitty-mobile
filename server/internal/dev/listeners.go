@@ -14,7 +14,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/stonega/kitty-mobile/server/internal/kitty"
+	"github.com/stonega/kitty-mobile/server/internal/backend"
 )
 
 type owner struct {
@@ -62,7 +62,7 @@ func tree(ctx context.Context) (map[int]process, error) {
 	return ps, nil
 }
 
-func windowRoots(instances []kitty.Instance) map[int]owner {
+func windowRoots(instances []backend.Instance) map[int]owner {
 	roots := map[int]owner{}
 	for _, inst := range instances {
 		for _, osw := range inst.OSWindows {

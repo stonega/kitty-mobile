@@ -411,11 +411,23 @@ func (p *setupPrompt) options() (string, []setupOption) {
 		if p.kitty.overrides != "" {
 			detail = t("Review override before applying", "下一步确认是否覆盖现有设置")
 		}
-		return t("Kitty remote control", "Kitty 远程控制"), []setupOption{
+		opts := []setupOption{
 			{key: "allow", name: t("Allow and continue", "允许并继续"), detail: detail, color: accent},
-			{key: "lang", name: t("Language", "语言"), detail: t("Switch to 中文", "切换为 English"), color: strong},
-			{key: "quit", name: t("Cancel setup", "取消设置"), detail: t("Exit without changes", "退出且不做更改"), color: dim},
 		}
+		if p.kitty.ghostty.hasTmux {
+			skipName := t("Continue with tmux", "仅使用 tmux 继续")
+			skipDetail := t("Skip Kitty setup and use tmux sessions", "跳过 Kitty 配置，直接连接 tmux 会话")
+			if p.kitty.ghostty.hasGhostty {
+				skipName = t("Continue with Ghostty + tmux", "使用 Ghostty + tmux 继续")
+				skipDetail = t("Skip Kitty setup and use Ghostty inside tmux", "跳过 Kitty 配置，连接 Ghostty 中的 tmux 会话")
+			}
+			opts = append(opts, setupOption{key: "skip-kitty", name: skipName, detail: skipDetail, color: blue})
+		}
+		opts = append(opts,
+			setupOption{key: "lang", name: t("Language", "语言"), detail: t("Switch to 中文", "切换为 English"), color: strong},
+			setupOption{key: "quit", name: t("Cancel setup", "取消设置"), detail: t("Exit without changes", "退出且不做更改"), color: dim},
+		)
+		return t("Kitty remote control", "Kitty 远程控制"), opts
 
 	case disableMenu:
 		return t("Review & Apply", "确认并应用"), []setupOption{

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/stonega/kitty-mobile/server/internal/backend"
 	"golang.org/x/image/draw"
 )
 
@@ -39,13 +40,7 @@ func isTransientGraphicsError(err error) bool {
 }
 
 // Graphics is a transparent overlay positioned in fractional terminal cells.
-type Graphics struct {
-	X      float64 `json:"x"`
-	Y      float64 `json:"y"`
-	Width  float64 `json:"width"`
-	Height float64 `json:"height"`
-	PNG    []byte  `json:"png"`
-}
+type Graphics = backend.Graphics
 
 type graphicsLayout struct {
 	Cols, Rows int

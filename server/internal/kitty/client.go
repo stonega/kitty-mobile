@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -17,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/stonega/kitty-mobile/server/internal/backend"
 )
 
 const (
@@ -26,66 +27,12 @@ const (
 
 var rcVersion = []int{0, 51, 0}
 
-type ForegroundProcess struct {
-	Cmdline []string `json:"cmdline"`
-	Cwd     string   `json:"cwd"`
-	PID     int      `json:"pid"`
-}
-
-type ProgramStatus struct {
-	App      string `json:"app"`
-	ID       string `json:"id"`
-	Kind     any    `json:"kind"`
-	Msg      string `json:"msg"`
-	Progress any    `json:"progress"`
-	State    string `json:"state"`
-	Title    string `json:"title"`
-}
-
-type Window struct {
-	ID                     int                 `json:"id"`
-	Title                  string              `json:"title"`
-	Cwd                    string              `json:"cwd"`
-	Columns                int                 `json:"columns"`
-	Lines                  int                 `json:"lines"`
-	PID                    int                 `json:"pid"`
-	Cmdline                []string            `json:"cmdline"`
-	ForegroundProcesses    []ForegroundProcess `json:"foreground_processes"`
-	ProgramStatus          []ProgramStatus     `json:"program_status"`
-	IsActive               bool                `json:"is_active"`
-	IsFocused              bool                `json:"is_focused"`
-	IsSelf                 bool                `json:"is_self"`
-	AtPrompt               bool                `json:"at_prompt"`
-	InAlternateScreen      bool                `json:"in_alternate_screen"`
-	NeedsAttention         bool                `json:"needs_attention"`
-	HasActivitySinceFocus  bool                `json:"has_activity_since_last_focus"`
-	LastReportedCmdline    string              `json:"last_reported_cmdline"`
-	SessionName            string              `json:"session_name"`
-	PreviewLine            string              `json:"preview_line,omitempty"`
-	Status                 string              `json:"status,omitempty"`
-}
-
-type Tab struct {
-	ID        int      `json:"id"`
-	Title     string   `json:"title"`
-	IsActive  bool     `json:"is_active"`
-	IsFocused bool     `json:"is_focused"`
-	Layout    string   `json:"layout"`
-	Windows   []Window `json:"windows"`
-}
-
-type OSWindow struct {
-	ID        int   `json:"id"`
-	IsActive  bool  `json:"is_active"`
-	IsFocused bool  `json:"is_focused"`
-	Tabs      []Tab `json:"tabs"`
-}
-
-type Instance struct {
-	Socket    string     `json:"socket"`
-	Name      string     `json:"name"`
-	OSWindows []OSWindow `json:"os_windows"`
-}
+type ForegroundProcess = backend.ForegroundProcess
+type ProgramStatus = backend.ProgramStatus
+type Window = backend.Window
+type Tab = backend.Tab
+type OSWindow = backend.OSWindow
+type Instance = backend.Instance
 
 type rcRequest struct {
 	Cmd        string         `json:"cmd"`
@@ -278,10 +225,13 @@ func ListInstances(ctx context.Context, globPattern string) ([]Instance, error) 
 			// Skip stale/unresponsive sockets
 			continue
 		}
+		caps := backend.KittyCapabilities()
 		instances = append(instances, Instance{
-			Socket:    sock,
-			Name:      filepath.Base(sock),
-			OSWindows: osWins,
+			Socket:       sock,
+			Name:         filepath.Base(sock),
+			Backend:      "kitty",
+			Capabilities: &caps,
+			OSWindows:    osWins,
 		})
 	}
 	return instances, nil
@@ -374,13 +324,7 @@ func FocusWindow(ctx context.Context, socketPath string, windowID int) error {
 	return err
 }
 
-type LaunchOptions struct {
-	SourceWindowID int    `json:"source_window_id,omitempty"`
-	Cwd            string `json:"cwd,omitempty"`
-	Title          string `json:"title,omitempty"`
-	Type           string `json:"type,omitempty"`
-	Location       string `json:"location,omitempty"`
-}
+type LaunchOptions = backend.LaunchOptions
 
 // LaunchWindow starts a terminal in a pane, tab, or OS window and returns its pane ID.
 func LaunchWindow(ctx context.Context, socketPath string, opts LaunchOptions) (int, error) {
@@ -464,32 +408,7 @@ func SetWindowTitle(ctx context.Context, socketPath string, windowID int, title 
 }
 
 // ThemeColors maps Kitty's live color table to xterm.js ITheme JSON keys.
-type ThemeColors struct {
-	Background          string `json:"background,omitempty"`
-	Foreground          string `json:"foreground,omitempty"`
-	Cursor              string `json:"cursor,omitempty"`
-	SelectionBackground string `json:"selectionBackground,omitempty"`
-	SelectionForeground string `json:"selectionForeground,omitempty"`
-	ActiveTabBackground string `json:"activeTabBackground,omitempty"`
-	ActiveTabForeground string `json:"activeTabForeground,omitempty"`
-	ActiveBorderColor   string `json:"activeBorderColor,omitempty"`
-	Black               string `json:"black,omitempty"`
-	Red                 string `json:"red,omitempty"`
-	Green               string `json:"green,omitempty"`
-	Yellow              string `json:"yellow,omitempty"`
-	Blue                string `json:"blue,omitempty"`
-	Magenta             string `json:"magenta,omitempty"`
-	Cyan                string `json:"cyan,omitempty"`
-	White               string `json:"white,omitempty"`
-	BrightBlack         string `json:"brightBlack,omitempty"`
-	BrightRed           string `json:"brightRed,omitempty"`
-	BrightGreen         string `json:"brightGreen,omitempty"`
-	BrightYellow        string `json:"brightYellow,omitempty"`
-	BrightBlue          string `json:"brightBlue,omitempty"`
-	BrightMagenta       string `json:"brightMagenta,omitempty"`
-	BrightCyan          string `json:"brightCyan,omitempty"`
-	BrightWhite         string `json:"brightWhite,omitempty"`
-}
+type ThemeColors = backend.ThemeColors
 
 // ParseKittyColors parses key-value color output returned by `kitty @ get-colors`.
 func ParseKittyColors(raw string) *ThemeColors {
@@ -584,71 +503,7 @@ func GetColors(ctx context.Context, socketPath string, windowID int) (*ThemeColo
 // NormalizeScrollAmount converts a scroll shortcut or integer line delta into
 // Kitty's scroll-window RC `amount` payload format.
 func NormalizeScrollAmount(amount any) ([]any, error) {
-	if amount == nil {
-		return nil, errors.New("scroll amount is required")
-	}
-	switch v := amount.(type) {
-	case string:
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "page_up":
-			return []any{"page_up"}, nil
-		case "page_down":
-			return []any{"page_down"}, nil
-		case "home", "start":
-			return []any{"start"}, nil
-		case "end":
-			return []any{"end"}, nil
-		default:
-			return nil, fmt.Errorf("invalid scroll amount %q", v)
-		}
-	case int:
-		return []any{v, "v"}, nil
-	case int8:
-		return []any{int(v), "v"}, nil
-	case int16:
-		return []any{int(v), "v"}, nil
-	case int32:
-		return []any{int(v), "v"}, nil
-	case int64:
-		return []any{int(v), "v"}, nil
-	case uint:
-		return []any{int(v), "v"}, nil
-	case uint8:
-		return []any{int(v), "v"}, nil
-	case uint16:
-		return []any{int(v), "v"}, nil
-	case uint32:
-		return []any{int(v), "v"}, nil
-	case uint64:
-		return []any{int(v), "v"}, nil
-	case float64:
-		if math.IsNaN(v) || math.IsInf(v, 0) || math.Trunc(v) != v {
-			return nil, errors.New("invalid scroll amount: must be an integer")
-		}
-		return []any{int(v), "v"}, nil
-	case json.Number:
-		n, err := v.Int64()
-		if err != nil {
-			return nil, errors.New("invalid scroll amount: must be an integer")
-		}
-		return []any{int(n), "v"}, nil
-	case []any:
-		if len(v) == 0 {
-			return nil, errors.New("invalid scroll amount: empty slice")
-		}
-		return v, nil
-	case []string:
-		if len(v) == 0 {
-			return nil, errors.New("invalid scroll amount: empty slice")
-		}
-		out := make([]any, len(v))
-		for i, s := range v {
-			out[i] = s
-		}
-		return out, nil
-	default:
-		return nil, fmt.Errorf("invalid scroll amount type %T", amount)
-	}
+	return backend.NormalizeScrollAmount(amount)
 }
 
 // ScrollWindow scrolls a Kitty window by a shortcut ("page_up", "page_down", "home", "end")

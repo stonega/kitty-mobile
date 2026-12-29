@@ -146,15 +146,22 @@ func (m *uiModel) displayRows() []displayedRow {
 
 func (m *uiModel) kittySummary() (string, lg.Style) {
 	t := m.t
+	suffix := ""
+	switch {
+	case m.kitty.kittyWindows > 0 && m.kitty.tmuxWindows > 0:
+		suffix = " (Kitty + tmux)"
+	case m.kitty.tmuxWindows > 0:
+		suffix = " (tmux)"
+	}
 	switch {
 	case m.kitty.windows > 0 && m.kitty.tabs > 1 && m.kitty.tabs != m.kitty.windows:
-		return fmt.Sprintf(t("%d windows · %d tabs ready", "%d 个窗口 · %d 个标签页已就绪"), m.kitty.windows, m.kitty.tabs), accent
+		return fmt.Sprintf(t("%d windows · %d tabs ready", "%d 个窗口 · %d 个标签页已就绪"), m.kitty.windows, m.kitty.tabs) + suffix, accent
 	case m.kitty.windows == 1:
-		return t("1 window ready", "1 个窗口已就绪"), accent
+		return t("1 window ready", "1 个窗口已就绪") + suffix, accent
 	case m.kitty.windows > 1:
-		return fmt.Sprintf(t("%d windows ready", "%d 个窗口已就绪"), m.kitty.windows), accent
+		return fmt.Sprintf(t("%d windows ready", "%d 个窗口已就绪"), m.kitty.windows) + suffix, accent
 	default:
-		return t("No windows detected — restart Kitty", "未检测到窗口 — 请重启 Kitty"), warn
+		return t("No windows detected — restart Kitty or start tmux", "未检测到窗口 — 请重启 Kitty 或启动 tmux"), warn
 	}
 }
 

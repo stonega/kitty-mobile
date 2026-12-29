@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -20,6 +21,51 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+type ghosttyTmuxStatus struct {
+	ghosttyConfig string
+	hasGhostty    bool
+	hasTmux       bool
+}
+
+func ghosttyConfigPaths() []string {
+	var paths []string
+	home, err := os.UserHomeDir()
+	if base := os.Getenv("XDG_CONFIG_HOME"); base != "" {
+		paths = append(paths, filepath.Join(base, "ghostty", "config"))
+	} else if err == nil && home != "" {
+		paths = append(paths, filepath.Join(home, ".config", "ghostty", "config"))
+	}
+	if err == nil && home != "" {
+		paths = append(paths, filepath.Join(home, "Library", "Application Support", "com.mitchellh.ghostty", "config"))
+	}
+	return paths
+}
+
+func inspectGhosttyTmux() ghosttyTmuxStatus {
+	var st ghosttyTmuxStatus
+	for _, p := range ghosttyConfigPaths() {
+		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+			st.ghosttyConfig = p
+			st.hasGhostty = true
+			break
+		}
+	}
+	if !st.hasGhostty {
+		if _, err := exec.LookPath("ghostty"); err == nil {
+			st.hasGhostty = true
+		}
+	}
+	if _, err := exec.LookPath("tmux"); err == nil {
+		st.hasTmux = true
+	}
+	return st
+}
+
+func kittyBinaryInstalled() bool {
+	_, err := exec.LookPath("kitty")
+	return err == nil
+}
+
 // Keep the reviewed contents in memory. Never display arbitrary kitty.conf
 // lines, which may contain passwords, commands or terminal control characters.
 type setupPlan struct {
@@ -28,6 +74,7 @@ type setupPlan struct {
 	exists          bool
 	conflict        string
 	overrides       string // Proposed lines that require a second confirmation.
+	ghostty         ghosttyTmuxStatus
 	err             error
 }
 
@@ -52,7 +99,7 @@ func kittyConfigPath() (string, error) {
 
 func inspectSetup(glob string) setupPlan {
 	path, err := kittyConfigPath()
-	p := setupPlan{path: path, err: err}
+	p := setupPlan{path: path, ghostty: inspectGhosttyTmux(), err: err}
 	if err != nil {
 		return p
 	}
@@ -194,7 +241,28 @@ func (p setupPlan) apply() (string, error) {
 }
 
 func setupReport(zh bool, glob string) string {
-	m := uiModel{zh: zh, kitty: inspectKittyStatus(context.Background(), glob)}
+	return setupReportForBackend(zh, glob, "auto")
+}
+
+func setupReportForBackend(zh bool, glob, backendMode string) string {
+	prov, err := buildBackend(backendMode, glob)
+	if err != nil {
+		prov = nil
+	}
+	m := uiModel{zh: zh, kitty: inspectTerminalStatus(context.Background(), prov)}
+	if strings.EqualFold(strings.TrimSpace(backendMode), "tmux") {
+		gt := inspectGhosttyTmux()
+		lines := []string{m.t("Step 1/4 · Terminal backend (Ghostty + tmux)", "步骤 1/4 · 终端后端（Ghostty + tmux）")}
+		if gt.hasGhostty && gt.ghosttyConfig != "" {
+			lines = append(lines, fmt.Sprintf("  Ghostty: %q", gt.ghosttyConfig))
+		}
+		if gt.hasTmux {
+			lines = append(lines, "  "+m.t("tmux detected and ready. Start sessions inside tmux from Ghostty.", "已检测到 tmux 并就绪。请在 Ghostty 中通过 tmux 启动会话。"))
+		} else {
+			lines = append(lines, "  "+m.t("tmux not found in PATH. Install tmux to use Ghostty with kitty-bridge.", "未在 PATH 中找到 tmux。请先安装 tmux 以在 Ghostty 中使用 kitty-bridge。"))
+		}
+		return strings.Join(lines, "\n") + "\n" + m.t("Dry run. Nothing changed.", "仅预览，未做任何更改。")
+	}
 	body := m.setupPanel(inspectSetup(glob))
 	return body + "\n" + m.t("Dry run. Nothing changed.", "仅预览，未做任何更改。")
 }
@@ -231,6 +299,15 @@ func (m *uiModel) kittyDetails(p setupPlan) string {
 			lines = append(lines, t("Restart Kitty so the updated settings take effect.", "请重启 Kitty 使设置生效。"))
 		}
 	}
+	if p.ghostty.hasGhostty {
+		if p.ghostty.hasTmux {
+			lines = append(lines, t("Ghostty + tmux detected: you can also connect to Ghostty sessions running inside tmux.", "已检测到 Ghostty + tmux：也可以直接连接在 tmux 中运行的 Ghostty 会话。"))
+		} else {
+			lines = append(lines, t("Ghostty detected: install tmux to connect Ghostty sessions without Kitty.", "已检测到 Ghostty：安装 tmux 即可在无 Kitty 时连接 Ghostty 会话。"))
+		}
+	} else if p.ghostty.hasTmux {
+		lines = append(lines, t("tmux detected: sessions inside tmux are supported automatically.", "已检测到 tmux：自动支持 tmux 中的终端会话。"))
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -238,6 +315,7 @@ func (m *uiModel) kittyDetails(p setupPlan) string {
 // into the View UI.
 type setupWizard struct {
 	*uiModel
+	backendMode      string
 	plan             connectionPlan
 	connectionCursor int
 	returnToView     bool
@@ -267,15 +345,43 @@ func (w *setupWizard) milestone(step int, text string) {
 	fmt.Fprintln(w.out, prefix+text)
 }
 
-// Step 1 of 4: Review and update Kitty remote control settings.
+// Step 1 of 4: Review and update terminal backend settings (Kitty and/or Ghostty + tmux).
 func (w *setupWizard) stepKitty() bool {
 	t := w.t
+	mode := strings.ToLower(strings.TrimSpace(w.backendMode))
+	if mode == "tmux" {
+		gt := inspectGhosttyTmux()
+		if gt.hasTmux {
+			if gt.hasGhostty {
+				w.milestone(1, t("Ghostty + tmux ready", "Ghostty + tmux 已就绪"))
+			} else {
+				w.milestone(1, t("tmux backend ready", "tmux 后端已就绪"))
+			}
+			if w.kitty.tmuxWindows == 0 {
+				fmt.Fprintln(w.out, "  "+t("Run `tmux` inside Ghostty so the bridge can detect your panes.", "请在 Ghostty 中运行 `tmux`，以便桥接检测到会话。"))
+			}
+			return true
+		}
+		fmt.Fprintln(w.out, t("tmux not found in PATH. Install tmux (e.g. `brew install tmux`) and run setup again.", "未在 PATH 中找到 tmux。请先安装 tmux（如 `brew install tmux`）后重试。"))
+		return false
+	}
+
 	for {
 		plan := inspectSetup(w.base.SocketGlob)
 		if plan.err == nil && plan.conflict == "" && plan.additions == "" {
 			w.milestone(1, t("Kitty settings ready", "Kitty 设置已就绪")+fmt.Sprintf(" (%q)", plan.path))
+			if plan.ghostty.hasGhostty && plan.ghostty.hasTmux {
+				fmt.Fprintln(w.out, "  "+t("Ghostty + tmux also detected and enabled.", "同时检测到 Ghostty + tmux 并已启用。"))
+			}
 			if w.kitty.windows == 0 {
 				fmt.Fprintln(w.out, "  "+t("Restart Kitty so the bridge can detect your windows.", "请重启 Kitty，以便桥接检测到窗口。"))
+			}
+			return true
+		}
+		if mode != "kitty" && !plan.exists && !kittyBinaryInstalled() && plan.ghostty.hasGhostty && plan.ghostty.hasTmux {
+			w.milestone(1, t("Ghostty + tmux ready", "Ghostty + tmux 已就绪"))
+			if w.kitty.tmuxWindows == 0 {
+				fmt.Fprintln(w.out, "  "+t("Run `tmux` inside Ghostty so the bridge can detect your panes.", "请在 Ghostty 中运行 `tmux`，以便桥接检测到会话。"))
 			}
 			return true
 		}
@@ -284,6 +390,13 @@ func (w *setupWizard) stepKitty() bool {
 			return false
 		case "lang":
 			w.zh = !w.zh
+		case "skip-kitty":
+			if plan.ghostty.hasGhostty {
+				w.milestone(1, t("Using Ghostty + tmux (Kitty skipped)", "使用 Ghostty + tmux（已跳过 Kitty 配置）"))
+			} else {
+				w.milestone(1, t("Using tmux backend (Kitty skipped)", "使用 tmux 后端（已跳过 Kitty 配置）"))
+			}
+			return true
 		case "allow":
 			if plan.overrides != "" {
 				if w.runPrompt(&setupPrompt{menu: confirmKittyMenu, kitty: plan}) != "allow" {
@@ -615,13 +728,22 @@ func (w *setupWizard) applyPlan(menu setupMenu, start bool) error {
 }
 
 func runSetup(base api.Config, in io.Reader, out io.Writer, zh bool) error {
-	return runSetupFlow(base, in, out, &zh, false)
+	return runSetupFlowWithBackend(base, "auto", in, out, &zh, false)
+}
+
+func runSetupWithBackend(base api.Config, backendMode string, in io.Reader, out io.Writer, zh bool) error {
+	return runSetupFlowWithBackend(base, backendMode, in, out, &zh, false)
 }
 
 func runSetupFlow(base api.Config, in io.Reader, out io.Writer, zh *bool, returnToView bool) error {
+	return runSetupFlowWithBackend(base, "auto", in, out, zh, returnToView)
+}
+
+func runSetupFlowWithBackend(base api.Config, backendMode string, in io.Reader, out io.Writer, zh *bool, returnToView bool) error {
 	tty, _ := in.(*os.File)
 	w := setupWizard{
 		uiModel:      &uiModel{base: base, port: "8787", zh: *zh},
+		backendMode:  backendMode,
 		returnToView: returnToView,
 		input:        bufio.NewScanner(in),
 		tty:          tty,
@@ -629,7 +751,7 @@ func runSetupFlow(base api.Config, in io.Reader, out io.Writer, zh *bool, return
 	}
 	defer func() { *zh = w.zh }()
 	t := w.t
-	w.kitty = inspectKittyStatus(context.Background(), base.SocketGlob)
+	w.kitty = inspectTerminalStatus(context.Background(), w.statusProvider())
 
 	// Step 1/4: Kitty configuration
 	if !w.stepKitty() {

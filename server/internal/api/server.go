@@ -26,6 +26,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
+	"github.com/stonega/kitty-mobile/server/internal/backend"
 	"github.com/stonega/kitty-mobile/server/internal/dev"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
 	"github.com/stonega/kitty-mobile/server/internal/preview"
@@ -61,6 +62,7 @@ type Config struct {
 	PreviewRoots []string // nil for default previews, empty to disable, otherwise a directory allowlist
 	Token        string
 	SocketGlob   string
+	Backend      backend.Backend
 	Version      string
 	PingInterval time.Duration
 	PongWait     time.Duration
@@ -69,6 +71,7 @@ type Config struct {
 type Server struct {
 	files           *preview.Store
 	cfg             Config
+	backend         backend.Backend
 	upgrader        websocket.Upgrader
 	mux             *http.ServeMux
 	startedAt       time.Time
@@ -83,6 +86,9 @@ func NewServer(cfg Config) *Server {
 	if cfg.SocketGlob == "" {
 		cfg.SocketGlob = "/tmp/kitty-*"
 	}
+	if cfg.Backend == nil {
+		cfg.Backend = kitty.NewBackend(cfg.SocketGlob)
+	}
 	if cfg.Version == "" {
 		cfg.Version = "0.10.0"
 	}
@@ -94,7 +100,8 @@ func NewServer(cfg Config) *Server {
 	}
 	s := &Server{
 		cfg:         cfg,
-		development: dev.Discovery{SocketGlob: cfg.SocketGlob},
+		backend:     cfg.Backend,
+		development: dev.Discovery{SocketGlob: cfg.SocketGlob, Backend: cfg.Backend},
 		devStreams:  make(chan struct{}, 64),
 		upgrader: websocket.Upgrader{
 			ReadBufferSize:  4096,
@@ -200,34 +207,62 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+func (s *Server) enabledBackends() []string {
+	if p, ok := s.backend.(backend.EnabledBackendsProvider); ok {
+		return p.EnabledNames()
+	}
+	if s.backend != nil && s.backend.Name() != "" {
+		return []string{s.backend.Name()}
+	}
+	return nil
+}
+
+func (s *Server) targetCapabilities(socket string) backend.Capabilities {
+	if p, ok := s.backend.(backend.TargetCapabilitiesProvider); ok {
+		return p.CapabilitiesFor(socket)
+	}
+	if s.backend != nil {
+		return s.backend.Capabilities()
+	}
+	return backend.Capabilities{}
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ok":      true,
 		"version": s.cfg.Version,
 		"time":    time.Now().UnixMilli(),
-	})
+	}
+	if backends := s.enabledBackends(); len(backends) > 0 {
+		resp["backends"] = backends
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
-	sockets, err := kitty.DiscoverSockets(s.cfg.SocketGlob)
+	sockets, err := s.backend.Discover(r.Context())
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"version":            s.cfg.Version,
 		"uptime_sec":         int64(time.Since(s.startedAt).Seconds()),
 		"active_ws_clients":  s.activeWSClients.Load(),
 		"discovered_sockets": len(sockets),
 		"timestamp":          time.Now().UnixMilli(),
-	})
+	}
+	if backends := s.enabledBackends(); len(backends) > 0 {
+		resp["backends"] = backends
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	instances, err := kitty.ListInstances(ctx, s.cfg.SocketGlob)
+	instances, err := s.backend.ListInstances(ctx)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -235,7 +270,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 
 	type windowRef struct {
 		socket string
-		win    *kitty.Window
+		win    *backend.Window
 	}
 	var refs []windowRef
 	for ii := range instances {
@@ -269,7 +304,7 @@ func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
 				}
 				winCtx, winCancel := context.WithTimeout(ctx, previewFetchTimeout)
 				defer winCancel()
-				text, err := kitty.GetText(winCtx, r.socket, r.win.ID, "screen", false, false)
+				text, err := s.backend.GetText(winCtx, r.socket, r.win.ID, "screen", false, false)
 				if err != nil {
 					return
 				}
@@ -291,7 +326,7 @@ func (s *Server) validateSocketAndID(socketPath string, id int) error {
 	if id <= 0 {
 		return fmt.Errorf("invalid window id")
 	}
-	if !kitty.IsAllowedSocket(s.cfg.SocketGlob, socketPath) {
+	if !s.backend.ValidateTarget(socketPath) {
 		return fmt.Errorf("socket not found or not allowed")
 	}
 	return nil
@@ -301,7 +336,7 @@ func (s *Server) validateSocketAndTabID(socketPath string, id int) error {
 	if id <= 0 {
 		return fmt.Errorf("invalid tab id")
 	}
-	if !kitty.IsAllowedSocket(s.cfg.SocketGlob, socketPath) {
+	if !s.backend.ValidateTarget(socketPath) {
 		return fmt.Errorf("socket not found or not allowed")
 	}
 	return nil
@@ -342,7 +377,7 @@ func (s *Server) handleGetWindowText(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 
-	text, err := kitty.GetText(ctx, socketPath, id, extent, ansi, cursor)
+	text, err := s.backend.GetText(ctx, socketPath, id, extent, ansi, cursor)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -354,7 +389,7 @@ func (s *Server) handleGetWindowText(w http.ResponseWriter, r *http.Request) {
 	if maxLines > 0 {
 		text, totalLines, truncated = tailANSILines(text, maxLines)
 	}
-	meta, _ := kitty.GetWindowMeta(ctx, socketPath, id)
+	meta, _ := s.backend.GetWindowMeta(ctx, socketPath, id)
 	resp := map[string]any{
 		"text": text,
 	}
@@ -395,13 +430,13 @@ func (s *Server) handleGetWindowPlain(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	raw, err := kitty.GetText(ctx, socketPath, id, extent, false, false)
+	raw, err := s.backend.GetText(ctx, socketPath, id, extent, false, false)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
 	text, lines := sanitizePlainText(raw)
-	meta, _ := kitty.GetWindowMeta(ctx, socketPath, id)
+	meta, _ := s.backend.GetWindowMeta(ctx, socketPath, id)
 	resp := map[string]any{
 		"text":  text,
 		"lines": lines,
@@ -443,13 +478,13 @@ func (s *Server) handleExportWindow(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 8*time.Second)
 	defer cancel()
 
-	raw, err := kitty.GetText(ctx, socketPath, id, "all", false, false)
+	raw, err := s.backend.GetText(ctx, socketPath, id, "all", false, false)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
 	text, _ := sanitizePlainText(raw)
-	meta, _ := kitty.GetWindowMeta(ctx, socketPath, id)
+	meta, _ := s.backend.GetWindowMeta(ctx, socketPath, id)
 
 	filename := fmt.Sprintf("kitty-window-%d.%s", id, format)
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
@@ -529,7 +564,7 @@ func (s *Server) handleSendText(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := sendTextWithOptionalSubmit(ctx, req.Socket, req.ID, req.Text, req.BracketedPaste, req.Submit); err != nil {
+	if err := s.sendTextWithOptionalSubmit(ctx, req.Socket, req.ID, req.Text, req.BracketedPaste, req.Submit); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -618,7 +653,7 @@ func (s *Server) handleSendWindowImage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := sendTextWithOptionalSubmit(ctx, req.Socket, req.ID, textToSend, "auto", req.Submit); err != nil {
+	if err := s.sendTextWithOptionalSubmit(ctx, req.Socket, req.ID, textToSend, "auto", req.Submit); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -827,7 +862,7 @@ func (s *Server) handleSendWindowFile(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := sendTextWithOptionalSubmit(ctx, socket, id, textToSend, "auto", submit); err != nil {
+	if err := s.sendTextWithOptionalSubmit(ctx, socket, id, textToSend, "auto", submit); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1014,7 +1049,7 @@ func (s *Server) handleSendKey(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := kitty.SendKey(ctx, req.Socket, req.ID, req.Keys); err != nil {
+	if err := s.backend.SendKey(ctx, req.Socket, req.ID, req.Keys); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1039,7 +1074,7 @@ func (s *Server) handleFocusWindow(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := kitty.FocusWindow(ctx, req.Socket, req.ID); err != nil {
+	if err := s.backend.FocusWindow(ctx, req.Socket, req.ID); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1065,7 +1100,7 @@ func (s *Server) handleSetWindowTitle(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := kitty.SetWindowTitle(ctx, req.Socket, req.ID, req.Title); err != nil {
+	if err := s.backend.SetWindowTitle(ctx, req.Socket, req.ID, req.Title); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1074,7 +1109,7 @@ func (s *Server) handleSetWindowTitle(w http.ResponseWriter, r *http.Request) {
 
 type launchWindowRequest struct {
 	Socket string `json:"socket"`
-	kitty.LaunchOptions
+	backend.LaunchOptions
 }
 
 func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
@@ -1083,7 +1118,7 @@ func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid json"})
 		return
 	}
-	if !kitty.IsAllowedSocket(s.cfg.SocketGlob, req.Socket) {
+	if !s.backend.ValidateTarget(req.Socket) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "socket not found or not allowed"})
 		return
 	}
@@ -1107,7 +1142,7 @@ func (s *Server) handleLaunchWindow(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	id, err := kitty.LaunchWindow(ctx, req.Socket, req.LaunchOptions)
+	id, err := s.backend.LaunchWindow(ctx, req.Socket, req.LaunchOptions)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
@@ -1134,7 +1169,7 @@ func (s *Server) handleCloseWindow(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := kitty.CloseWindow(ctx, req.Socket, req.ID); err != nil {
+	if err := s.backend.CloseWindow(ctx, req.Socket, req.ID); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1160,7 +1195,7 @@ func (s *Server) handleFocusTab(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := kitty.FocusTab(ctx, req.Socket, req.ID); err != nil {
+	if err := s.backend.FocusTab(ctx, req.Socket, req.ID); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1181,7 +1216,7 @@ func (s *Server) handleCloseTab(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := kitty.CloseTab(ctx, req.Socket, req.ID); err != nil {
+	if err := s.backend.CloseTab(ctx, req.Socket, req.ID); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1207,7 +1242,7 @@ func (s *Server) handleClearWindow(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := kitty.SendKey(ctx, req.Socket, req.ID, []string{"ctrl+l"}); err != nil {
+	if err := s.backend.SendKey(ctx, req.Socket, req.ID, []string{"ctrl+l"}); err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1233,7 +1268,7 @@ func (s *Server) handleScrollWindow(w http.ResponseWriter, r *http.Request) {
 	// HTTP API only accepts shortcut strings or integer line deltas (not arbitrary JSON arrays).
 	switch req.Amount.(type) {
 	case string, float64, int, int64, json.Number:
-		if _, err := kitty.NormalizeScrollAmount(req.Amount); err != nil {
+		if _, err := backend.NormalizeScrollAmount(req.Amount); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 			return
 		}
@@ -1245,7 +1280,11 @@ func (s *Server) handleScrollWindow(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	if err := kitty.ScrollWindow(ctx, req.Socket, req.ID, req.Amount); err != nil {
+	if err := s.backend.ScrollWindow(ctx, req.Socket, req.ID, req.Amount); err != nil {
+		if errors.Is(err, backend.ErrUnsupported) {
+			writeJSON(w, http.StatusNotImplemented, map[string]any{"error": err.Error()})
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1323,14 +1362,14 @@ func (s *Server) handleBroadcast(w http.ResponseWriter, r *http.Request) {
 			defer tCancel()
 
 			if req.Text != "" || req.Submit {
-				if err := sendTextWithOptionalSubmit(tCtx, target.Socket, target.ID, req.Text, req.BracketedPaste, req.Submit); err != nil {
+				if err := s.sendTextWithOptionalSubmit(tCtx, target.Socket, target.ID, req.Text, req.BracketedPaste, req.Submit); err != nil {
 					res.Error = err.Error()
 					results[idx] = res
 					return
 				}
 			}
 			if len(req.Keys) > 0 {
-				if err := kitty.SendKey(tCtx, target.Socket, target.ID, req.Keys); err != nil {
+				if err := s.backend.SendKey(tCtx, target.Socket, target.ID, req.Keys); err != nil {
 					res.Error = err.Error()
 					results[idx] = res
 					return
@@ -1349,13 +1388,13 @@ func (s *Server) handleBroadcast(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func sendTextWithOptionalSubmit(ctx context.Context, socketPath string, windowID int, text, bracketedPaste string, submit bool) error {
+func (s *Server) sendTextWithOptionalSubmit(ctx context.Context, socketPath string, windowID int, text, bracketedPaste string, submit bool) error {
 	if text != "" {
 		bp := bracketedPaste
 		if bp == "" && strings.Contains(text, "\n") {
 			bp = "auto"
 		}
-		if err := kitty.SendText(ctx, socketPath, windowID, text, bp); err != nil {
+		if err := s.backend.SendText(ctx, socketPath, windowID, text, bp); err != nil {
 			return err
 		}
 	}
@@ -1364,7 +1403,7 @@ func sendTextWithOptionalSubmit(ctx context.Context, socketPath string, windowID
 			// Give TUI frameworks (Ink/Ratatui) a brief moment to ingest pasted text before Enter.
 			time.Sleep(40 * time.Millisecond)
 		}
-		if err := kitty.SendKey(ctx, socketPath, windowID, []string{"enter"}); err != nil {
+		if err := s.backend.SendKey(ctx, socketPath, windowID, []string{"enter"}); err != nil {
 			return err
 		}
 	}
@@ -1407,11 +1446,11 @@ type wsScreenMsg struct {
 	Status              string                     `json:"status"` // "running" | "idle"
 	AtPrompt            *bool                      `json:"at_prompt,omitempty"`
 	InAlternateScreen   *bool                      `json:"in_alternate_screen,omitempty"`
-	ForegroundProcesses *[]kitty.ForegroundProcess `json:"foreground_processes,omitempty"`
-	Cmdline             *[]string                  `json:"cmdline,omitempty"`
-	ProgramStatus       *[]kitty.ProgramStatus     `json:"program_status,omitempty"`
-	Colors              *kitty.ThemeColors         `json:"colors,omitempty"`
-	TS                  int64                      `json:"ts"`
+	ForegroundProcesses *[]backend.ForegroundProcess `json:"foreground_processes,omitempty"`
+	Cmdline             *[]string                    `json:"cmdline,omitempty"`
+	ProgramStatus       *[]backend.ProgramStatus     `json:"program_status,omitempty"`
+	Colors              *backend.ThemeColors         `json:"colors,omitempty"`
+	TS                  int64                        `json:"ts"`
 }
 
 func nonNilSlicePtr[T any](s []T) *[]T {
@@ -1425,16 +1464,16 @@ func nonNilSlicePtr[T any](s []T) *[]T {
 }
 
 type wsMetaSignaturePayload struct {
-	AtPrompt            bool                      `json:"at_prompt"`
-	InAlternateScreen   bool                      `json:"in_alternate_screen"`
-	Title               string                    `json:"title"`
-	Cwd                 string                    `json:"cwd"`
-	ProgramStatus       []kitty.ProgramStatus     `json:"program_status,omitempty"`
-	ForegroundProcesses []kitty.ForegroundProcess `json:"foreground_processes,omitempty"`
-	Cmdline             []string                  `json:"cmdline,omitempty"`
+	AtPrompt            bool                        `json:"at_prompt"`
+	InAlternateScreen   bool                        `json:"in_alternate_screen"`
+	Title               string                      `json:"title"`
+	Cwd                 string                      `json:"cwd"`
+	ProgramStatus       []backend.ProgramStatus     `json:"program_status,omitempty"`
+	ForegroundProcesses []backend.ForegroundProcess `json:"foreground_processes,omitempty"`
+	Cmdline             []string                    `json:"cmdline,omitempty"`
 }
 
-func windowMetaSignature(meta *kitty.Window) string {
+func windowMetaSignature(meta *backend.Window) string {
 	if meta == nil {
 		return ""
 	}
@@ -1458,7 +1497,7 @@ func (s *Server) handleGetTheme(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 
-	instances, err := kitty.ListInstances(ctx, s.cfg.SocketGlob)
+	instances, err := s.backend.ListInstances(ctx)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
 		return
@@ -1473,6 +1512,12 @@ func (s *Server) handleGetTheme(w http.ResponseWriter, r *http.Request) {
 		firstID     int
 	)
 	for _, inst := range instances {
+		if inst.Capabilities != nil && !inst.Capabilities.Colors {
+			continue
+		}
+		if !s.targetCapabilities(inst.Socket).Colors {
+			continue
+		}
 		for _, osw := range inst.OSWindows {
 			for _, tab := range osw.Tabs {
 				for _, win := range tab.Windows {
@@ -1505,8 +1550,12 @@ func (s *Server) handleGetTheme(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	colors, err := kitty.GetColors(ctx, sock, winID)
+	colors, err := s.backend.GetColors(ctx, sock, winID)
 	if err != nil {
+		if errors.Is(err, backend.ErrUnsupported) {
+			writeJSON(w, http.StatusOK, map[string]any{"colors": nil})
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1528,12 +1577,20 @@ func (s *Server) handleGetWindowColors(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
+	if !s.targetCapabilities(socketPath).Colors {
+		writeJSON(w, http.StatusOK, map[string]any{"colors": nil})
+		return
+	}
 
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
 
-	colors, err := kitty.GetColors(ctx, socketPath, id)
+	colors, err := s.backend.GetColors(ctx, socketPath, id)
 	if err != nil {
+		if errors.Is(err, backend.ErrUnsupported) {
+			writeJSON(w, http.StatusOK, map[string]any{"colors": nil})
+			return
+		}
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": err.Error()})
 		return
 	}
@@ -1669,7 +1726,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 			case "send_text":
 				cmdCtx, cmdCancel := context.WithTimeout(ctx, 4*time.Second)
 				sock, winID, _ := getTarget()
-				if err := sendTextWithOptionalSubmit(cmdCtx, sock, winID, msg.Text, msg.BracketedPaste, msg.Submit); err != nil {
+				if err := s.sendTextWithOptionalSubmit(cmdCtx, sock, winID, msg.Text, msg.BracketedPaste, msg.Submit); err != nil {
 					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
 				} else {
 					wake()
@@ -1678,7 +1735,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 			case "send_key":
 				cmdCtx, cmdCancel := context.WithTimeout(ctx, 4*time.Second)
 				sock, winID, _ := getTarget()
-				if err := kitty.SendKey(cmdCtx, sock, winID, msg.Keys); err != nil {
+				if err := s.backend.SendKey(cmdCtx, sock, winID, msg.Keys); err != nil {
 					_ = writeWS(map[string]any{"type": "error", "error": err.Error()})
 				} else {
 					wake()
@@ -1722,7 +1779,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 						return stale
 					}
 
-					text, err := kitty.GetText(sbCtx, sock, winID, "all", true, false)
+					text, err := s.backend.GetText(sbCtx, sock, winID, "all", true, false)
 					if isStale() {
 						return
 					}
@@ -1731,7 +1788,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 						return
 					}
 
-					meta, _ := kitty.GetWindowMeta(sbCtx, sock, winID)
+					meta, _ := s.backend.GetWindowMeta(sbCtx, sock, winID)
 					if isStale() {
 						return
 					}
@@ -1766,10 +1823,10 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		lastChangeAt    = time.Now()
 		lastMetaFetch   time.Time
 		lastColorsFetch time.Time
-		cachedMeta      *kitty.Window
+		cachedMeta      *backend.Window
 		cachedMetaSig   string
 		lastMetaSig     string
-		cachedColors    *kitty.ThemeColors
+		cachedColors    *backend.ThemeColors
 		lastColorsJSON  string
 		lastStatus      string
 		polledGen       uint64
@@ -1781,13 +1838,13 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 			graphicsCancel()
 			graphicsCancel = nil
 		}
-		if !graphicsEnabled {
+		if !graphicsEnabled || !s.targetCapabilities(sock).Graphics {
 			return
 		}
 		gCtx, gCancel := context.WithCancel(ctx)
 		graphicsCancel = gCancel
 		graphics.Go(func() {
-			kitty.WatchGraphics(gCtx, sock, winID, func(image *kitty.Graphics) error {
+			s.backend.WatchGraphics(gCtx, sock, winID, func(image *backend.Graphics) error {
 				_, _, currentGen := getTarget()
 				if gCtx.Err() != nil || currentGen != gen {
 					return gCtx.Err()
@@ -1837,31 +1894,31 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 		defer pollCancel()
 
 		needMeta := cachedMeta == nil || time.Since(lastMetaFetch) >= wsMetaFetchInterval
-		needColors := lastColorsFetch.IsZero() || time.Since(lastColorsFetch) >= 8*time.Second
+		needColors := s.targetCapabilities(sock).Colors && (lastColorsFetch.IsZero() || time.Since(lastColorsFetch) >= 8*time.Second)
 
 		var (
 			wg            sync.WaitGroup
-			fetchedMeta   *kitty.Window
+			fetchedMeta   *backend.Window
 			metaErr       error
-			fetchedColors *kitty.ThemeColors
+			fetchedColors *backend.ThemeColors
 			colorsErr     error
 		)
 		if needMeta {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				fetchedMeta, metaErr = kitty.GetWindowMeta(pollCtx, sock, winID)
+				fetchedMeta, metaErr = s.backend.GetWindowMeta(pollCtx, sock, winID)
 			}()
 		}
 		if needColors {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				fetchedColors, colorsErr = kitty.GetColors(pollCtx, sock, winID)
+				fetchedColors, colorsErr = s.backend.GetColors(pollCtx, sock, winID)
 			}()
 		}
 
-		ansi, err := kitty.GetText(pollCtx, sock, winID, "screen", true, true)
+		ansi, err := s.backend.GetText(pollCtx, sock, winID, "screen", true, true)
 		wg.Wait()
 
 		// Discard stale results if the client switched windows while polling.
@@ -1996,7 +2053,7 @@ func (s *Server) handleWindowWS(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func isProgramStatusActive(meta *kitty.Window) bool {
+func isProgramStatusActive(meta *backend.Window) bool {
 	if meta == nil {
 		return false
 	}
@@ -2009,7 +2066,7 @@ func isProgramStatusActive(meta *kitty.Window) bool {
 	return false
 }
 
-func deriveSessionWindowStatus(meta *kitty.Window) string {
+func deriveSessionWindowStatus(meta *backend.Window) string {
 	if meta == nil {
 		return "idle"
 	}
@@ -2067,7 +2124,7 @@ func extractPreviewLine(raw string) string {
 	return ""
 }
 
-func deriveStatus(meta *kitty.Window, idleFor time.Duration) string {
+func deriveStatus(meta *backend.Window, idleFor time.Duration) string {
 	if isProgramStatusActive(meta) {
 		return "running"
 	}

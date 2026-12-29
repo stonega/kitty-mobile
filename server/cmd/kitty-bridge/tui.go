@@ -13,6 +13,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	lg "charm.land/lipgloss/v2"
 	"github.com/stonega/kitty-mobile/server/internal/api"
+	"github.com/stonega/kitty-mobile/server/internal/backend"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
 	"github.com/stonega/kitty-mobile/server/internal/service"
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
@@ -93,28 +94,44 @@ type pulse time.Time
 type exitRequest struct{}
 
 type kittyStatus struct {
-	sockets int
-	tabs    int
-	windows int
+	sockets      int
+	tabs         int
+	windows      int
+	kittyWindows int
+	tmuxWindows  int
 }
 
 func inspectKittyStatus(parent context.Context, glob string) kittyStatus {
+	return inspectTerminalStatus(parent, kitty.NewBackend(glob))
+}
+
+func inspectTerminalStatus(parent context.Context, prov backend.Backend) kittyStatus {
 	if parent == nil {
 		parent = context.Background()
 	}
+	if prov == nil {
+		return kittyStatus{}
+	}
 	ctx, cancel := context.WithTimeout(parent, 500*time.Millisecond)
 	defer cancel()
-	instances, err := kitty.ListInstances(ctx, glob)
+	instances, err := prov.ListInstances(ctx)
 	if err != nil {
 		return kittyStatus{}
 	}
 	st := kittyStatus{sockets: len(instances)}
 	for _, inst := range instances {
+		winCount := 0
 		for _, osw := range inst.OSWindows {
 			st.tabs += len(osw.Tabs)
 			for _, tab := range osw.Tabs {
-				st.windows += len(tab.Windows)
+				winCount += len(tab.Windows)
 			}
+		}
+		st.windows += winCount
+		if inst.Backend == "tmux" || strings.HasPrefix(inst.Socket, backend.TmuxPrefix) {
+			st.tmuxWindows += winCount
+		} else {
+			st.kittyWindows += winCount
 		}
 	}
 	return st
@@ -171,6 +188,13 @@ func runTUI(ctx context.Context, base api.Config, version string, zh bool) (*uiM
 	return model, err
 }
 
+func (m *uiModel) statusProvider() backend.Backend {
+	if m.base.Backend != nil {
+		return m.base.Backend
+	}
+	return kitty.NewBackend(m.base.SocketGlob)
+}
+
 func (m *uiModel) check() {
 	_, err := tunnel.FindCloudflared()
 	m.hasCF = err == nil
@@ -183,7 +207,7 @@ func (m *uiModel) check() {
 	tsPort := m.port
 	m.tsStatus = tunnel.InspectTailscale(tsPort)
 	m.hasTS = m.tsStatus.Installed
-	m.kitty = inspectKittyStatus(m.ctx, m.base.SocketGlob)
+	m.kitty = inspectTerminalStatus(m.ctx, m.statusProvider())
 }
 
 func (m *uiModel) refresh() {
@@ -196,7 +220,7 @@ func (m *uiModel) refresh() {
 		m.saved = nil
 	}
 	m.svcState = service.Inspect(service.Config{})
-	m.kitty = inspectKittyStatus(m.ctx, m.base.SocketGlob)
+	m.kitty = inspectTerminalStatus(m.ctx, m.statusProvider())
 
 	if len(m.routes) == 0 || m.routes[0].url == "" {
 		m.info = bridgeInfo{}
