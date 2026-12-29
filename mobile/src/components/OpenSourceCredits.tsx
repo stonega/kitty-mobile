@@ -1,13 +1,19 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Alert, Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAppTheme } from '../lib/appTheme';
 import { useI18n } from '../lib/i18n';
-import { openSourceCredits } from '../lib/preview/generated/openSourceCredits';
+import type { openSourceCredits as OpenSourceCreditsType } from '../lib/preview/generated/openSourceCredits';
 
-export type Credit = (typeof openSourceCredits)[number];
+export type Credit = (typeof OpenSourceCreditsType)[number];
+
+function loadOpenSourceCredits(): typeof OpenSourceCreditsType {
+  return (
+    require('../lib/preview/generated/openSourceCredits') as typeof import('../lib/preview/generated/openSourceCredits')
+  ).openSourceCredits;
+}
 
 interface Props {
   selected: Credit | null;
@@ -26,9 +32,10 @@ export function OpenSourceCredits({ selected, onSelect }: Props) {
   const p = useAppTheme();
   const { t } = useI18n();
   const [search, setSearch] = useState('');
+  const credits = useMemo(() => loadOpenSourceCredits(), []);
   const query = normalize(search);
   const showKitty = normalize('kitty ' + t('settings.creditsKitty')).includes(query);
-  const projects = openSourceCredits.filter(c => normalize(c.name + ' ' + c.license + ' ' + c.url).includes(query));
+  const projects = credits.filter(c => normalize(c.name + ' ' + c.license + ' ' + c.url).includes(query));
 
   function open(url: string) {
     void Linking.openURL(url).catch(() => Alert.alert(t('common.linkError'), url));

@@ -14,7 +14,7 @@ import {
   type Context,
   type Document,
 } from '../../lib/preview/client';
-import { previewPage } from '../../lib/preview/page';
+import { getCachedPreviewPage, loadPreviewPage } from '../../lib/preview/page';
 import { type Labels, errorLabel } from '../../lib/preview/labels';
 import { parseTarget, type PreviewTarget } from '../../lib/fileLinks';
 
@@ -49,7 +49,35 @@ function Page({
     file.kind === 'mermaid' ||
     (['markdown', 'notebook'].includes(file.kind) && data.text.includes('mermaid'));
   const database = file.kind === 'sqlite';
-  const source = useMemo(() => ({ html: previewPage(p, diagram, database) }), [p, diagram, database]);
+  const [html, setHtml] = useState<string | null>(() => getCachedPreviewPage(p, diagram, database));
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    const cached = getCachedPreviewPage(p, diagram, database);
+    if (cached !== null) {
+      setHtml((prev) => {
+        if (prev !== cached) setLoaded(false);
+        return cached;
+      });
+      return;
+    }
+    let cancelled = false;
+    setLoaded(false);
+    setHtml(null);
+    void loadPreviewPage(p, diagram, database)
+      .then((nextHtml) => {
+        if (!cancelled) setHtml(nextHtml);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBusy(false);
+          setFailed(true);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [p, diagram, database]);
+  const source = useMemo(() => (html ? { html } : null), [html]);
   useEffect(() => {
     const active = new AbortController();
     controller.current = active;
@@ -61,7 +89,6 @@ function Page({
       .replace(/\u2029/g, '\\u2029');
     browser.current?.injectJavaScript('window.' + name + '(...' + json + ');true;');
   }, []);
-  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     if (!loaded) return;
     const ext = file.path.split('.').pop()?.toLowerCase();
@@ -110,27 +137,29 @@ function Page({
     }
   }
   return (
-    <View style={{ flex: 1 }}>
-      <Browser
-        ref={browser}
-        source={source}
-        originWhitelist={['*']}
-        onMessage={message}
-        onError={() => {
-          setBusy(false);
-          setFailed(true);
-        }}
-        javaScriptEnabled
-        allowFileAccess={false}
-        allowFileAccessFromFileURLs={false}
-        allowUniversalAccessFromFileURLs={false}
-        domStorageEnabled={false}
-        incognito
-        javaScriptCanOpenWindowsAutomatically={false}
-        onOpenWindow={() => {}}
-        onShouldStartLoadWithRequest={(req) => req.url === 'about:blank' || req.url === 'about:srcdoc'}
-        style={{ backgroundColor: p.bg, flex: 1 }}
-      />
+    <View style={{ flex: 1, backgroundColor: p.bg }}>
+      {source && (
+        <Browser
+          ref={browser}
+          source={source}
+          originWhitelist={['*']}
+          onMessage={message}
+          onError={() => {
+            setBusy(false);
+            setFailed(true);
+          }}
+          javaScriptEnabled
+          allowFileAccess={false}
+          allowFileAccessFromFileURLs={false}
+          allowUniversalAccessFromFileURLs={false}
+          domStorageEnabled={false}
+          incognito
+          javaScriptCanOpenWindowsAutomatically={false}
+          onOpenWindow={() => {}}
+          onShouldStartLoadWithRequest={(req) => req.url === 'about:blank' || req.url === 'about:srcdoc'}
+          style={{ backgroundColor: p.bg, flex: 1 }}
+        />
+      )}
       {busy && (
         <ActivityIndicator style={{ position: 'absolute', top: 52, alignSelf: 'center' }} color={p.accent} />
       )}

@@ -9,7 +9,7 @@ import {
 import { AppSheet } from './AppSheet';
 import { useAppTheme, type AppPalette } from '../lib/appTheme';
 import * as Haptics from 'expo-haptics';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { ButtonLoader } from './ButtonLoader';
 import { KittyLoader } from './KittyLoader';
 import { fetchSessions, formatCwd, getPrimaryProcessName } from '../lib/api';

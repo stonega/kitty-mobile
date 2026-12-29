@@ -1,6 +1,6 @@
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
-import { FontAwesome6, Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { useI18n } from '../lib/i18n';
 import { serverConnections, type ServerConnection } from '../lib/serverProfiles';
@@ -22,7 +22,7 @@ function ProviderIcon({ provider }: Pick<ServerConnection, 'provider'>) {
           ))}
         </View>
       ) : cloudflare ? (
-        <FontAwesome6 brand name="cloudflare" size={17} color={color} />
+        <Ionicons name="cloud-outline" size={18} color={color} />
       ) : (
         <Ionicons name={provider === 'lan' ? 'wifi' : 'globe-outline'} size={18} color={color} />
       )}

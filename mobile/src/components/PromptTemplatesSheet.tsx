@@ -11,7 +11,7 @@ import {
 import { AppSheet, SheetFooter } from './AppSheet';
 import { useAppTheme, type AppPalette } from '../lib/appTheme';
 import * as Haptics from 'expo-haptics';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import {
   addCustomTemplate,
   DEFAULT_PROMPT_TEMPLATES,

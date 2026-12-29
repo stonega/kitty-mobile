@@ -13,7 +13,7 @@ import { Image } from 'expo-image';
 import { useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { useVideoPlayer, VideoView } from 'expo-video';
 import { useEvent } from 'expo';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAppTheme } from '../../lib/appTheme';
 import type { Labels } from '../../lib/preview/labels';
 import type { source } from '../../lib/preview/client';

@@ -1,19 +1,33 @@
 // Compile the offline document viewer on install. Heavy optional scripts are
-// separate so opening a log doesn't send the diagram or SQL engines to WebView.
+// written as static raw assets so they stay out of the Hermes JS bundle and are
+// loaded on demand only when opening a document preview.
 import { buildSync } from 'esbuild';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { buildCredits } from './build-credits.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const output = root + 'src/lib/preview/generated/';
-fs.mkdirSync(output, { recursive: true });
-function write(name, value) {
+const tsOutput = root + 'src/lib/preview/generated/';
+const assetOutput = root + 'assets/generated/';
+fs.mkdirSync(tsOutput, { recursive: true });
+fs.mkdirSync(assetOutput, { recursive: true });
+
+function writeTs(name, value) {
   const data = typeof value === 'string' ? value.replace(/<\/script/gi, '<\\/script') : value;
   const source = 'export const ' + name + ' = ' + JSON.stringify(data) + ';\n';
-  const path = output + name + '.ts';
+  const path = tsOutput + name + '.ts';
   if (!fs.existsSync(path) || fs.readFileSync(path, 'utf8') !== source) fs.writeFileSync(path, source);
 }
+
+function writeAsset(name, value) {
+  const data = value.replace(/<\/script/gi, '<\\/script');
+  const path = assetOutput + name + '.txt';
+  if (!fs.existsSync(path) || fs.readFileSync(path, 'utf8') !== data) fs.writeFileSync(path, data, 'utf8');
+  // Remove legacy generated TS module if present from an older install.
+  const legacyTs = tsOutput + name + '.ts';
+  if (fs.existsSync(legacyTs)) fs.unlinkSync(legacyTs);
+}
+
 const viewer = buildSync({
   absWorkingDir: root,
   entryPoints: ['scripts/preview/reader.js'],
@@ -24,10 +38,10 @@ const viewer = buildSync({
   target: 'es2020',
   format: 'iife',
 });
-write('reader', viewer.outputFiles[0].text);
+writeAsset('reader', viewer.outputFiles[0].text);
 // Keep both Settings pages available before pairing, even without a network.
-write('privacyPolicy', fs.readFileSync(root + 'PRIVACY.md', 'utf8').trim());
-write('openSourceCredits', buildCredits(root));
-write('style', fs.readFileSync(root + 'scripts/preview/reader.css', 'utf8'));
-write('diagrams', fs.readFileSync(root + 'node_modules/mermaid/dist/mermaid.min.js', 'utf8'));
-write('sqlite', fs.readFileSync(root + 'node_modules/sql.js/dist/sql-asm.js', 'utf8'));
+writeTs('privacyPolicy', fs.readFileSync(root + 'PRIVACY.md', 'utf8').trim());
+writeTs('openSourceCredits', buildCredits(root));
+writeAsset('style', fs.readFileSync(root + 'scripts/preview/reader.css', 'utf8'));
+writeAsset('diagrams', fs.readFileSync(root + 'node_modules/mermaid/dist/mermaid.min.js', 'utf8'));
+writeAsset('sqlite', fs.readFileSync(root + 'node_modules/sql.js/dist/sql-asm.js', 'utf8'));

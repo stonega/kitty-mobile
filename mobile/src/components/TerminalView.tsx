@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
-import { XTERM_HTML } from '../lib/xtermHtml';
+import { getCachedXtermHtml, loadXtermHtml } from '../lib/xtermHtml';
 import {
   createInitialTerminalViewState,
   handleLoadError,
@@ -19,7 +19,6 @@ const TypedWebView = WebView as unknown as React.ComponentType<
   WebViewProps & { ref?: React.Ref<WebView> }
 >;
 
-const XTERM_SOURCE = { html: XTERM_HTML };
 const PING_PROBE_SCRIPT = 'window.__kittyPing && window.__kittyPing(); true;';
 
 const WATCHDOG_FIRST_PING_MS = 400;
@@ -78,6 +77,18 @@ interface TerminalViewProps {
   customTheme?: TerminalThemeColors | null;
 }
 
+interface SentRenderSnapshot {
+  token: string;
+  sessionKey: string | undefined;
+  ansi: string;
+  cols: number;
+  rows: number;
+  isScrollback: boolean;
+  effectiveScrollAnchor: TerminalScrollAnchor;
+  scrollEpoch: number;
+  pullDeltaY: number | undefined;
+}
+
 export function TerminalView({
   sessionKey,
   ansi,
@@ -100,15 +111,78 @@ export function TerminalView({
   listLinksRef,
 }: TerminalViewProps) {
   const webViewRef = useRef<WebView>(null);
+  const [xtermHtml, setXtermHtml] = useState<string | null>(getCachedXtermHtml);
   const [viewState, setViewState] = useState<TerminalViewState>(
     createInitialTerminalViewState,
   );
   const { readyGen, webviewKey } = viewState;
   const isReady = readyGen > 0;
-  const lastRenderedTokenRef = useRef('');
   const effectiveScrollAnchor: TerminalScrollAnchor =
     scrollAnchor ?? (scrollToBottom ? 'bottom' : 'live');
   const isScrollback = effectiveScrollAnchor !== 'live';
+
+  useEffect(() => {
+    if (xtermHtml !== null) return;
+    let cancelled = false;
+    void loadXtermHtml()
+      .then((html) => {
+        if (!cancelled) setXtermHtml(html);
+      })
+      .catch(() => {
+        // Leave xtermHtml null on unexpected asset load failure.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [xtermHtml]);
+
+  const xtermSource = useMemo(
+    () => (xtermHtml ? { html: xtermHtml } : null),
+    [xtermHtml],
+  );
+
+  const lastInitTokenRef = useRef('');
+  const lastSentFontSizeRef = useRef<{ token: string; fontSize: number } | null>(null);
+  const lastSentThemeRef = useRef<{
+    token: string;
+    theme: string | undefined;
+    customTheme: TerminalThemeColors | null | undefined;
+  } | null>(null);
+  const lastSentRenderRef = useRef<SentRenderSnapshot | null>(null);
+  const lastSentGraphicsRef = useRef<{
+    token: string;
+    sessionKey: string | undefined;
+    graphics: TerminalGraphics | null;
+  } | null>(null);
+
+  const latestPropsRef = useRef({
+    sessionKey,
+    ansi,
+    graphics: graphics ?? null,
+    cols,
+    rows,
+    fontSize,
+    isScrollback,
+    effectiveScrollAnchor,
+    scrollEpoch,
+    pullDeltaY,
+    theme,
+    customTheme,
+  });
+  latestPropsRef.current = {
+    sessionKey,
+    ansi,
+    graphics: graphics ?? null,
+    cols,
+    rows,
+    fontSize,
+    isScrollback,
+    effectiveScrollAnchor,
+    scrollEpoch,
+    pullDeltaY,
+    theme,
+    customTheme,
+  };
 
   const latestCallbacksRef = useRef({
     isScrollback,
@@ -219,9 +293,9 @@ export function TerminalView({
     };
   }, []);
 
-  // Watchdog while unready: re-probe twice, then escalate to a bounded remount.
+  // Watchdog while unready (once WebView source is mounted): re-probe twice, then escalate to a bounded remount.
   useEffect(() => {
-    if (readyGen > 0) return;
+    if (!xtermSource || readyGen > 0) return;
 
     const firstPing = setTimeout(injectPingProbe, WATCHDOG_FIRST_PING_MS);
     const secondPing = setTimeout(injectPingProbe, WATCHDOG_SECOND_PING_MS);
@@ -234,7 +308,7 @@ export function TerminalView({
       clearTimeout(secondPing);
       clearTimeout(escalate);
     };
-  }, [readyGen, webviewKey, injectPingProbe]);
+  }, [xtermSource, readyGen, webviewKey, injectPingProbe]);
 
   useEffect(() => {
     if (readyGen === 0) {
@@ -247,13 +321,88 @@ export function TerminalView({
     };
   }, [readyGen, webviewKey, listLinksRef, sendPayload]);
 
+  // Batch initial fontSize, theme, render, and graphics into a single JS-bridge
+  // roundtrip when the WebView becomes ready.
+  useEffect(() => {
+    if (readyGen === 0) {
+      lastInitTokenRef.current = '';
+      lastSentFontSizeRef.current = null;
+      lastSentThemeRef.current = null;
+      lastSentRenderRef.current = null;
+      lastSentGraphicsRef.current = null;
+      return;
+    }
+    const token = `${webviewKey}:${readyGen}`;
+    if (lastInitTokenRef.current === token) return;
+
+    const cur = latestPropsRef.current;
+    const initPayload: Record<string, unknown> = {
+      type: 'init',
+      fontSize: cur.fontSize,
+      render: {
+        sessionKey: cur.sessionKey,
+        ansi: cur.ansi,
+        cols: cur.cols,
+        rows: cur.rows,
+        scrollToBottom: cur.isScrollback,
+        scrollAnchor: cur.effectiveScrollAnchor,
+        scrollEpoch: cur.scrollEpoch,
+        ...(typeof cur.pullDeltaY === 'number' ? { pullDeltaY: cur.pullDeltaY } : {}),
+        force: true,
+      },
+      graphics: cur.graphics,
+    };
+
+    if (cur.theme === 'kitty-sync' && cur.customTheme) {
+      initPayload.customTheme = cur.customTheme;
+    } else if (cur.theme === 'kitty-sync') {
+      initPayload.customTheme = DEFAULT_DARK_THEME;
+    } else if (cur.theme && cur.theme !== 'kitty-sync') {
+      initPayload.theme = cur.theme;
+    }
+
+    lastInitTokenRef.current = token;
+    lastSentFontSizeRef.current = { token, fontSize: cur.fontSize };
+    lastSentThemeRef.current = { token, theme: cur.theme, customTheme: cur.customTheme };
+    lastSentRenderRef.current = {
+      token,
+      sessionKey: cur.sessionKey,
+      ansi: cur.ansi,
+      cols: cur.cols,
+      rows: cur.rows,
+      isScrollback: cur.isScrollback,
+      effectiveScrollAnchor: cur.effectiveScrollAnchor,
+      scrollEpoch: cur.scrollEpoch,
+      pullDeltaY: cur.pullDeltaY,
+    };
+    lastSentGraphicsRef.current = {
+      token,
+      sessionKey: cur.sessionKey,
+      graphics: cur.graphics,
+    };
+
+    sendPayload(initPayload);
+  }, [readyGen, webviewKey, sendPayload]);
+
   useEffect(() => {
     if (readyGen === 0) return;
+    const token = `${webviewKey}:${readyGen}`;
+    if (lastInitTokenRef.current !== token) return;
+    const prev = lastSentFontSizeRef.current;
+    if (prev && prev.token === token && prev.fontSize === fontSize) return;
+    lastSentFontSizeRef.current = { token, fontSize };
     sendPayload({ type: 'fontSize', size: fontSize });
   }, [readyGen, webviewKey, fontSize, sendPayload]);
 
   useEffect(() => {
     if (readyGen === 0) return;
+    const token = `${webviewKey}:${readyGen}`;
+    if (lastInitTokenRef.current !== token) return;
+    const prev = lastSentThemeRef.current;
+    if (prev && prev.token === token && prev.theme === theme && prev.customTheme === customTheme) {
+      return;
+    }
+    lastSentThemeRef.current = { token, theme, customTheme };
     if (theme === 'kitty-sync' && customTheme) {
       sendPayload({ type: 'customTheme', theme: customTheme });
     } else if (theme === 'kitty-sync') {
@@ -264,13 +413,35 @@ export function TerminalView({
   }, [readyGen, webviewKey, theme, customTheme, sendPayload]);
 
   useEffect(() => {
-    if (readyGen === 0) {
-      lastRenderedTokenRef.current = '';
+    if (readyGen === 0) return;
+    const token = `${webviewKey}:${readyGen}`;
+    if (lastInitTokenRef.current !== token) return;
+    const prev = lastSentRenderRef.current;
+    if (
+      prev &&
+      prev.token === token &&
+      prev.sessionKey === sessionKey &&
+      prev.ansi === ansi &&
+      prev.cols === cols &&
+      prev.rows === rows &&
+      prev.isScrollback === isScrollback &&
+      prev.effectiveScrollAnchor === effectiveScrollAnchor &&
+      prev.scrollEpoch === scrollEpoch &&
+      prev.pullDeltaY === pullDeltaY
+    ) {
       return;
     }
-    const token = `${webviewKey}:${readyGen}`;
-    const force = lastRenderedTokenRef.current !== token;
-    lastRenderedTokenRef.current = token;
+    lastSentRenderRef.current = {
+      token,
+      sessionKey,
+      ansi,
+      cols,
+      rows,
+      isScrollback,
+      effectiveScrollAnchor,
+      scrollEpoch,
+      pullDeltaY,
+    };
     sendPayload({
       type: 'render',
       sessionKey,
@@ -281,7 +452,6 @@ export function TerminalView({
       scrollAnchor: effectiveScrollAnchor,
       scrollEpoch,
       ...(typeof pullDeltaY === 'number' ? { pullDeltaY } : {}),
-      ...(force ? { force: true } : {}),
     });
   }, [
     readyGen,
@@ -299,9 +469,16 @@ export function TerminalView({
 
   // Keep large images off the frequent ANSI update path.
   useEffect(() => {
-    if (readyGen > 0) {
-      sendPayload({ type: 'graphics', image: graphics ?? null });
+    if (readyGen === 0) return;
+    const token = `${webviewKey}:${readyGen}`;
+    if (lastInitTokenRef.current !== token) return;
+    const nextGraphics = graphics ?? null;
+    const prev = lastSentGraphicsRef.current;
+    if (prev && prev.token === token && prev.sessionKey === sessionKey && prev.graphics === nextGraphics) {
+      return;
     }
+    lastSentGraphicsRef.current = { token, sessionKey, graphics: nextGraphics };
+    sendPayload({ type: 'graphics', image: nextGraphics });
   }, [readyGen, webviewKey, sessionKey, graphics, sendPayload]);
 
   const bgColor =
@@ -311,24 +488,26 @@ export function TerminalView({
 
   return (
     <View style={[styles.container, { backgroundColor: bgColor }]}>
-      <TypedWebView
-        key={webviewKey}
-        ref={webViewRef}
-        originWhitelist={['*']}
-        source={XTERM_SOURCE}
-        style={[styles.webview, { backgroundColor: bgColor }]}
-        javaScriptEnabled
-        domStorageEnabled
-        bounces={false}
-        overScrollMode="never"
-        showsHorizontalScrollIndicator
-        showsVerticalScrollIndicator
-        onLoadEnd={handleLoadEnd}
-        onRenderProcessGone={handleProcessFailure}
-        onContentProcessDidTerminate={handleProcessFailure}
-        onError={handleWebViewError}
-        onMessage={handleMessage}
-      />
+      {xtermSource && (
+        <TypedWebView
+          key={webviewKey}
+          ref={webViewRef}
+          originWhitelist={['*']}
+          source={xtermSource}
+          style={[styles.webview, { backgroundColor: bgColor }]}
+          javaScriptEnabled
+          domStorageEnabled
+          bounces={false}
+          overScrollMode="never"
+          showsHorizontalScrollIndicator
+          showsVerticalScrollIndicator
+          onLoadEnd={handleLoadEnd}
+          onRenderProcessGone={handleProcessFailure}
+          onContentProcessDidTerminate={handleProcessFailure}
+          onError={handleWebViewError}
+          onMessage={handleMessage}
+        />
+      )}
     </View>
   );
 }

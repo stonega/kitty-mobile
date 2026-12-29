@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Alert, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAppTheme } from '../lib/appTheme';
 import { useI18n, type TranslationKey } from '../lib/i18n';
 import { androidDev as androidModule } from '../lib/devNative';

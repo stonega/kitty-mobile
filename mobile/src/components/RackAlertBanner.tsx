@@ -7,7 +7,7 @@ import {
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import { StatusLed, type LedTone } from './StatusLed';
 

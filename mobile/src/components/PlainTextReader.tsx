@@ -10,7 +10,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { readerLines, type LinkRequest } from '../lib/fileLinks';
 import { ButtonLoader } from './ButtonLoader';
 
