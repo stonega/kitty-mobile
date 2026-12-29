@@ -8,6 +8,7 @@
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
+    "backgroundColor": "#0d1117",
     "extra": {
       "eas": {
         "projectId": "1ac13d31-081d-40c1-8aa8-14acc106379e"
@@ -61,7 +62,13 @@
       [
         "expo-build-properties",
         {
-          "android": { "usesCleartextTraffic": true }
+          "android": {
+            "usesCleartextTraffic": true,
+            "enableMinifyInReleaseBuilds": true,
+            "enableShrinkResourcesInReleaseBuilds": true,
+            "gifEnabled": false,
+            "webpEnabled": false
+          }
         }
       ],
       [
@@ -86,7 +93,8 @@
           "resizeMode": "contain",
           "backgroundColor": "#0d1117"
         }
-      ]
+      ],
+      "./plugins/withColdStartOptimizations"
     ]
   }
 }
