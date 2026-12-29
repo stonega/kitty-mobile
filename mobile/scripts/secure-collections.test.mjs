@@ -66,3 +66,29 @@ test('missing chunk rejects with incomplete collection error and recovers on sub
   await collections.set('profiles', '[{"id":"recovered"}]');
   assert.equal(await collections.get('profiles'), '[{"id":"recovered"}]');
 });
+
+test('chunked reads fetch all chunks concurrently via Promise.all', async () => {
+  const store = keychain();
+  const collections = secureCollections(store);
+  await collections.set('profiles', large);
+  const manifestValue = store.data.get('profiles');
+  const count = Number(manifestValue.split(':')[2]);
+  assert.ok(count >= 2);
+
+  let inFlightChunks = 0;
+  let maxConcurrentChunks = 0;
+  const origGet = store.getItemAsync;
+  store.getItemAsync = async (key) => {
+    const isChunk = /\.[ab]\.\d+$/.test(key);
+    if (isChunk) {
+      inFlightChunks += 1;
+      maxConcurrentChunks = Math.max(maxConcurrentChunks, inFlightChunks);
+      await new Promise((r) => setTimeout(r, 10));
+      inFlightChunks -= 1;
+    }
+    return origGet(key);
+  };
+
+  assert.equal(await collections.get('profiles'), large);
+  assert.equal(maxConcurrentChunks, count);
+});

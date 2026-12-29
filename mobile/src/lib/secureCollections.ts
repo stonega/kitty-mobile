@@ -45,13 +45,15 @@ export function secureCollections(store: Store) {
       const value = await store.getItemAsync(key);
       const current = manifest(value);
       if (!current) return value;
-      const parts: string[] = [];
-      for (let i = 0; i < current.count; i++) {
-        const part = await store.getItemAsync(`${key}.${current.slot}.${i}`);
-        if (part === null) throw new Error('Incomplete saved collection');
-        parts.push(part);
+      const parts = await Promise.all(
+        Array.from({ length: current.count }, (_, i) =>
+          store.getItemAsync(`${key}.${current.slot}.${i}`)
+        )
+      );
+      if (parts.some((part) => part === null)) {
+        throw new Error('Incomplete saved collection');
       }
-      return parts.join('');
+      return (parts as string[]).join('');
     });
   }
 

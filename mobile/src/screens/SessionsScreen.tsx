@@ -14,7 +14,7 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Haptics from 'expo-haptics';
 import {
   broadcastToWindows,
@@ -30,7 +30,7 @@ import {
   sendWindowText,
   setWindowTitle,
 } from '../lib/api';
-import { loadPinnedWindows, savePinnedWindows } from '../lib/storage';
+import { getPinnedWindowsSync, loadPinnedWindows, savePinnedWindows } from '../lib/storage';
 import { isTailnet } from '../lib/serverProfiles';
 import {
   filterLaunchCommandHistory,
@@ -54,11 +54,139 @@ import { detectTerminalAgent, isDetectedAiAgent } from '../lib/agentDetect';
 import { ButtonLoader } from '../components/ButtonLoader';
 import { KittyLoader } from '../components/KittyLoader';
 import { DialogActions } from '../components/DialogActions';
-import { DirectoryPicker } from '../components/DirectoryPicker';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { ServerCard } from '../components/ServerCard';
 import { StatusLed } from '../components/StatusLed';
 import { RackAlertBanner } from '../components/RackAlertBanner';
+
+let cachedDirectoryPicker: typeof import('../components/DirectoryPicker').DirectoryPicker | null = null;
+function getDirectoryPicker() {
+  if (!cachedDirectoryPicker) {
+    cachedDirectoryPicker = (
+      require('../components/DirectoryPicker') as typeof import('../components/DirectoryPicker')
+    ).DirectoryPicker;
+  }
+  return cachedDirectoryPicker;
+}
+
+const AutoRefreshMeter = React.memo(function AutoRefreshMeter({
+  enabled,
+  autoRefresh,
+  refreshing,
+  onToggle,
+  onPoll,
+}: {
+  enabled: boolean;
+  autoRefresh: boolean;
+  refreshing: boolean;
+  onToggle: () => void;
+  onPoll: () => void;
+}) {
+  const palette = useAppTheme();
+  const [refreshTick, setRefreshTick] = useState(1);
+  const onPollRef = useRef(onPoll);
+  useLayoutEffect(() => {
+    onPollRef.current = onPoll;
+  }, [onPoll]);
+
+  useEffect(() => {
+    if (!enabled || !autoRefresh) {
+      setRefreshTick(1);
+      return;
+    }
+    let step = 1;
+    let active = AppState.currentState === 'active';
+    setRefreshTick(1);
+    const timer = setInterval(() => {
+      if (!active) return;
+      step = step >= 5 ? 1 : step + 1;
+      setRefreshTick(step);
+      if (step === 5) {
+        onPollRef.current();
+      }
+    }, 1000);
+    const sub = AppState.addEventListener('change', (state) => {
+      active = state === 'active';
+      if (active) {
+        step = 1;
+        setRefreshTick(1);
+        onPollRef.current();
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [enabled, autoRefresh]);
+
+  return (
+    <TouchableOpacity
+      activeOpacity={0.75}
+      onPress={() => {
+        if (Platform.OS !== 'web') {
+          Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
+        }
+        setRefreshTick(1);
+        onToggle();
+      }}
+      style={[
+        styles.pollMeterBtn,
+        {
+          backgroundColor: palette.recessed,
+          borderColor: autoRefresh ? `${palette.success}66` : palette.border,
+          borderTopColor: palette.bezelDark,
+          borderBottomColor: palette.bezelLight,
+        },
+      ]}
+      accessibilityLabel={
+        autoRefresh ? 'Pause 5s auto-refresh' : 'Enable 5s auto-refresh'
+      }
+    >
+      <Text
+        style={[
+          styles.pollMeterLabel,
+          { color: autoRefresh ? palette.success : palette.textMuted },
+        ]}
+      >
+        {autoRefresh ? '5S' : 'HOLD'}
+      </Text>
+      <View
+        style={[
+          styles.pollMeterDivider,
+          { backgroundColor: palette.hairline },
+        ]}
+      />
+      <View style={styles.pollMeterBars}>
+        {[1, 2, 3, 4, 5].map((idx) => {
+          const lit = autoRefresh && refreshTick >= idx;
+          const isPeak = idx === 5 && (lit || refreshing);
+          const barColor = !autoRefresh
+            ? palette.ledOff
+            : isPeak
+              ? palette.accent
+              : lit
+                ? palette.success
+                : palette.ledOff;
+          return (
+            <View
+              key={idx}
+              style={[
+                styles.pollMeterSeg,
+                { backgroundColor: barColor },
+                lit && {
+                  shadowColor: barColor,
+                  shadowOpacity: 0.85,
+                  shadowRadius: 3,
+                  shadowOffset: { width: 0, height: 0 },
+                },
+              ]}
+            />
+          );
+        })}
+      </View>
+    </TouchableOpacity>
+  );
+});
 import type { Context as PreviewContext } from '../lib/preview/client';
 import type {
   HomeLayoutMode,
@@ -75,6 +203,7 @@ import type {
 
 interface SessionsScreenProps {
   config: ServerConfig | null;
+  resolvingRoute?: boolean;
   activeRoute?: RouteType | null;
   activeLatencyMs?: number | null;
   onRouteResolved?: (url: string, route: RouteType, latencyMs?: number | null) => void;
@@ -128,6 +257,7 @@ function getWindowBadge(win: KittyWindow): { label: string; isRunning: boolean; 
 
 export function SessionsScreen({
   config,
+  resolvingRoute = false,
   activeRoute,
   activeLatencyMs,
   onRouteResolved,
@@ -153,17 +283,17 @@ export function SessionsScreen({
   );
   const [instances, setInstances] = useState<KittyInstance[]>([]);
   const [loading, setLoading] = useState(Boolean(config));
+  const [fetchedOnce, setFetchedOnce] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [refreshTick, setRefreshTick] = useState(1);
   const inFlightRef = useRef(false);
   const requestIdRef = useRef(0);
   const mountedRef = useRef(false);
 
   // Pinned windows state (`${socket}::${windowId}`)
-  const [pinnedKeys, setPinnedKeys] = useState<string[]>([]);
+  const [pinnedKeys, setPinnedKeys] = useState<string[]>(() => getPinnedWindowsSync());
   const pinnedSet = useMemo(() => new Set(pinnedKeys), [pinnedKeys]);
   const onSessionsSnapshotRef = useRef(onSessionsSnapshot);
   useLayoutEffect(() => {
@@ -279,14 +409,21 @@ export function SessionsScreen({
     return () => sub.remove();
   }, [selectMode, exitSelectMode, switcherOpen, filterMenuOpen, launchTarget, renameTarget, searchQuery, filterMode]);
 
+  const launchHistoryLoadedRef = useRef(false);
+
   useEffect(() => {
     loadPinnedWindows()
       .then((keys) => setPinnedKeys(keys))
       .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (launchTarget === null || launchHistoryLoadedRef.current) return;
+    launchHistoryLoadedRef.current = true;
     loadLaunchCommandHistory()
       .then((items) => setLaunchCommandHistory(items))
       .catch(() => {});
-  }, []);
+  }, [launchTarget]);
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -350,6 +487,7 @@ export function SessionsScreen({
       } finally {
         if (requestId === requestIdRef.current) {
           inFlightRef.current = false;
+          setFetchedOnce(true);
           if (!silent) {
             setLoading(false);
             setRefreshing(false);
@@ -369,42 +507,25 @@ export function SessionsScreen({
     return fetchWindows(isRefresh);
   }, [fetchWindows]);
 
+  const handleToggleAutoRefresh = useCallback(() => {
+    setAutoRefresh((prev) => !prev);
+  }, []);
+
+  const handleSilentPoll = useCallback(() => {
+    void fetchWindows(false, true);
+  }, [fetchWindows]);
+
   useEffect(() => {
     mountedRef.current = true;
-    const frame = requestAnimationFrame(() => { void fetchWindows(); });
+    if (config) {
+      void fetchWindows();
+    }
     return () => {
-      cancelAnimationFrame(frame);
       mountedRef.current = false;
       requestIdRef.current += 1;
       inFlightRef.current = false;
     };
-  }, [fetchWindows]);
-
-  useEffect(() => {
-    if (!config || !autoRefresh) return;
-    let step = 1;
-    let active = AppState.currentState === 'active';
-    const timer = setInterval(() => {
-      if (!active) return;
-      step = step >= 5 ? 1 : step + 1;
-      setRefreshTick(step);
-      if (step === 5) {
-        void fetchWindows(false, true);
-      }
-    }, 1000);
-    const sub = AppState.addEventListener('change', state => {
-      active = state === 'active';
-      if (active) {
-        step = 1;
-        setRefreshTick(step);
-        void fetchWindows(false, true);
-      }
-    });
-    return () => {
-      clearInterval(timer);
-      sub.remove();
-    };
-  }, [config, autoRefresh, fetchWindows]);
+  }, [config, fetchWindows]);
 
   const counts = useMemo(() => {
     let all = 0;
@@ -1417,8 +1538,8 @@ export function SessionsScreen({
                 style={styles.headerTitleRow}
               >
                 <StatusLed
-                  tone={!config ? 'idle' : error ? 'danger' : refreshing ? 'accent' : 'success'}
-                  pulse={refreshing}
+                  tone={!config ? (resolvingRoute ? 'accent' : 'idle') : error ? 'danger' : refreshing ? 'accent' : 'success'}
+                  pulse={refreshing || (!config && resolvingRoute)}
                   size={6}
                 />
                 <Text
@@ -1433,8 +1554,8 @@ export function SessionsScreen({
             ) : (
               <View style={styles.headerTitleRow}>
                 <StatusLed
-                  tone={!config ? 'idle' : error ? 'danger' : refreshing ? 'accent' : 'success'}
-                  pulse={refreshing}
+                  tone={!config ? (resolvingRoute ? 'accent' : 'idle') : error ? 'danger' : refreshing ? 'accent' : 'success'}
+                  pulse={refreshing || (!config && resolvingRoute)}
                   size={6}
                 />
                 <Text
@@ -1502,71 +1623,13 @@ export function SessionsScreen({
                   </View>
                 );
               })()}
-              <TouchableOpacity
-                activeOpacity={0.75}
-                onPress={() => {
-                  if (Platform.OS !== 'web') {
-                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
-                  }
-                  setRefreshTick(1);
-                  setAutoRefresh((prev) => !prev);
-                }}
-                style={[
-                  styles.pollMeterBtn,
-                  {
-                    backgroundColor: palette.recessed,
-                    borderColor: autoRefresh ? `${palette.success}66` : palette.border,
-                    borderTopColor: palette.bezelDark,
-                    borderBottomColor: palette.bezelLight,
-                  },
-                ]}
-                accessibilityLabel={
-                  autoRefresh ? 'Pause 5s auto-refresh' : 'Enable 5s auto-refresh'
-                }
-              >
-                <Text
-                  style={[
-                    styles.pollMeterLabel,
-                    { color: autoRefresh ? palette.success : palette.textMuted },
-                  ]}
-                >
-                  {autoRefresh ? '5S' : 'HOLD'}
-                </Text>
-                <View
-                  style={[
-                    styles.pollMeterDivider,
-                    { backgroundColor: palette.hairline },
-                  ]}
-                />
-                <View style={styles.pollMeterBars}>
-                  {[1, 2, 3, 4, 5].map((idx) => {
-                    const lit = autoRefresh && refreshTick >= idx;
-                    const isPeak = idx === 5 && (lit || refreshing);
-                    const barColor = !autoRefresh
-                      ? palette.ledOff
-                      : isPeak
-                        ? palette.accent
-                        : lit
-                          ? palette.success
-                          : palette.ledOff;
-                    return (
-                      <View
-                        key={idx}
-                        style={[
-                          styles.pollMeterSeg,
-                          { backgroundColor: barColor },
-                          lit && {
-                            shadowColor: barColor,
-                            shadowOpacity: 0.85,
-                            shadowRadius: 3,
-                            shadowOffset: { width: 0, height: 0 },
-                          },
-                        ]}
-                      />
-                    );
-                  })}
-                </View>
-              </TouchableOpacity>
+              <AutoRefreshMeter
+                enabled={Boolean(config)}
+                autoRefresh={autoRefresh}
+                refreshing={refreshing}
+                onToggle={handleToggleAutoRefresh}
+                onPoll={handleSilentPoll}
+              />
             </View>
           )}
         </View>
@@ -1745,8 +1808,9 @@ export function SessionsScreen({
         </View>
       )}
 
+      {filterMenuOpen && (
       <Modal
-        visible={filterMenuOpen}
+        visible
         transparent
         animationType="fade"
         onRequestClose={() => setFilterMenuOpen(false)}
@@ -1834,6 +1898,7 @@ export function SessionsScreen({
           </View>
         </TouchableOpacity>
       </Modal>
+      )}
 
       {config && homeLayout === 'tabs' && osWindowItems.length > 0 && (
         <View style={styles.osTabBarWrapper}>
@@ -1971,6 +2036,11 @@ export function SessionsScreen({
       </Animated.View>
 
       {!config ? (
+        resolvingRoute ? (
+          <View style={styles.center}>
+            <KittyLoader size="lg" label={t('sessions.waking')} />
+          </View>
+        ) : (
         <View style={styles.center}>
           <Ionicons name="terminal-outline" size={48} color={palette.accent} />
           <Text style={[styles.emptyTitle, { color: palette.text }]}>
@@ -1991,7 +2061,8 @@ export function SessionsScreen({
             </Text>
           </TouchableOpacity>
         </View>
-      ) : loading && instances.length === 0 ? (
+        )
+      ) : (loading || (!fetchedOnce && !error)) && instances.length === 0 ? (
         <View style={styles.center}>
           <KittyLoader size="lg" label={t('sessions.waking')} />
         </View>
@@ -2521,8 +2592,9 @@ export function SessionsScreen({
       )}
 
       {/* Multi-Server Quick Switcher Modal */}
+      {switcherOpen && (
       <Modal
-        visible={switcherOpen}
+        visible
         transparent
         animationType="fade"
         onRequestClose={() => setSwitcherOpen(false)}
@@ -2577,10 +2649,14 @@ export function SessionsScreen({
           </View>
         </TouchableOpacity>
       </Modal>
+      )}
 
       {/* Custom Launch Modal */}
+      {launchTarget !== null && (() => {
+        const DirectoryPicker = getDirectoryPicker();
+        return (
       <Modal
-        visible={launchTarget !== null}
+        visible
         transparent
         animationType="fade"
         onRequestClose={() => {
@@ -2803,10 +2879,13 @@ export function SessionsScreen({
           </View>
         </KeyboardAvoidingView>
       </Modal>
+        );
+      })()}
 
       {/* Rename Window Modal */}
+      {renameTarget !== null && (
       <Modal
-        visible={renameTarget !== null}
+        visible
         transparent
         animationType="fade"
         onRequestClose={() => {
@@ -2864,11 +2943,13 @@ export function SessionsScreen({
           </View>
         </TouchableOpacity>
       </Modal>
+      )}
 
+      {confirmState !== null && (
       <ConfirmDialog
-        visible={confirmState !== null}
-        title={confirmState?.title ?? ''}
-        message={confirmState?.message ?? ''}
+        visible
+        title={confirmState.title}
+        message={confirmState.message}
         confirmText={t('common.close')}
         destructive
         busy={confirmBusy}
@@ -2886,6 +2967,7 @@ export function SessionsScreen({
           }
         }}
       />
+      )}
     </KeyboardAvoidingView>
   );
 }

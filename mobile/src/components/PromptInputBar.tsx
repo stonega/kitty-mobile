@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore } from 'react';
 import {
-  Image,
   Keyboard,
   Platform,
   ScrollView,
@@ -12,10 +11,11 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import { Image } from 'expo-image';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
 import * as ImagePicker from 'expo-image-picker';
-import { Ionicons, MaterialIcons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { ButtonLoader } from './ButtonLoader';
 import { formatByteSize } from '../lib/api';
 import type { SlashAgentId } from '../lib/agentDetect';
@@ -30,15 +30,31 @@ import {
   type PendingFile,
   type PromptDraft,
 } from '../lib/promptDrafts';
-import { watchPromptImages } from '../lib/captureImages';
 import type { Context as PreviewContext } from '../lib/preview/client';
 import { CommandAutocompleteBar } from './CommandAutocompleteBar';
 import { RackAlertBanner } from './RackAlertBanner';
-import { DictationScreen } from './DictationScreen';
 import { SlashCommandsPanel } from './SlashCommandsPanel';
 import { VoiceInputIcon } from './VoiceInputIcon';
 import { dictation } from '../lib/speechModels';
 import { MAX_PROMPT } from '../lib/dictation';
+
+let cachedDictationScreen: typeof import('./DictationScreen').DictationScreen | null = null;
+function getDictationScreen() {
+  if (!cachedDictationScreen) {
+    cachedDictationScreen = (
+      require('./DictationScreen') as typeof import('./DictationScreen')
+    ).DictationScreen;
+  }
+  return cachedDictationScreen;
+}
+
+let cachedCaptureImages: typeof import('../lib/captureImages') | null = null;
+function getCaptureImages() {
+  if (!cachedCaptureImages) {
+    cachedCaptureImages = require('../lib/captureImages') as typeof import('../lib/captureImages');
+  }
+  return cachedCaptureImages;
+}
 
 const RAW_SENTINEL = ' ';
 
@@ -235,7 +251,17 @@ export function PromptInputBar({
 
   useEffect(() => {
     if (Platform.OS === 'web' || rawMode || dictating) return;
-    return watchPromptImages(sessionKey, checkClipboardImage);
+    let cancelled = false;
+    let stopWatching: (() => void) | null = null;
+    const timer = setTimeout(() => {
+      if (cancelled) return;
+      stopWatching = getCaptureImages().watchPromptImages(sessionKey, checkClipboardImage);
+    }, 300);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      stopWatching?.();
+    };
   }, [sessionKey, checkClipboardImage, rawMode, dictating]);
 
   const handleDismissPendingAttachment = () => {
@@ -439,10 +465,13 @@ export function PromptInputBar({
 
   return (
     <View style={styles.outerContainer}>
-      {dictating && (
-        <DictationScreen sessionKey={sessionKey} onClose={() => setDictating(null)}
-          completion={disabled || draft !== dictating ? 'draft' : { draft, send: onSend }} />
-      )}
+      {dictating && (() => {
+        const DictationScreen = getDictationScreen();
+        return (
+          <DictationScreen sessionKey={sessionKey} onClose={() => setDictating(null)}
+            completion={disabled || draft !== dictating ? 'draft' : { draft, send: onSend }} />
+        );
+      })()}
       {failureBannerMessage && (
         <RackAlertBanner
           variant="bar"
@@ -479,7 +508,7 @@ export function PromptInputBar({
                     <Image
                       source={{ uri: pendingAttachment.uri }}
                       style={styles.filePreviewThumb}
-                      resizeMode="cover"
+                      contentFit="cover"
                     />
                   ) : (
                     <View
@@ -550,7 +579,7 @@ export function PromptInputBar({
                 <Image
                   source={{ uri: pendingAttachment.previewUri }}
                   style={[styles.previewImage, pendingAttachment.source === 'capture' && styles.capturePreview]}
-                  resizeMode={pendingAttachment.source === 'capture' ? 'contain' : 'cover'}
+                  contentFit={pendingAttachment.source === 'capture' ? 'contain' : 'cover'}
                 />
                 <View style={[styles.previewSendBadge, { backgroundColor: palette.success }]}>
                   <Ionicons name="paper-plane" size={10} color="#ffffff" />
@@ -895,7 +924,7 @@ export function PromptInputBar({
               ]}
             >
               {showVoiceButton
-                ? <MaterialIcons name="keyboard" size={21} color={palette.text} />
+                ? <Ionicons name="keypad-outline" size={21} color={palette.text} />
                 : <VoiceInputIcon size={21} color={palette.accent} />}
             </TouchableOpacity>
           )}

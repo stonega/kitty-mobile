@@ -1,9 +1,12 @@
+import { logStartupSummary, markStartup } from './src/lib/startupMetrics';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { AppState, BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
+import * as Font from 'expo-font';
 import * as Haptics from 'expo-haptics';
+import * as SplashScreen from 'expo-splash-screen';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { DevProvider } from './src/components/DevPreviews';
 import { RackAlertBanner } from './src/components/RackAlertBanner';
-import { cleanPreviewCopies } from './src/lib/preview/transfers';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetchServerTheme, fetchSessions, resolveBestEndpoint, type ResolvedEndpoint } from './src/lib/api';
@@ -14,7 +17,7 @@ import {
 } from './src/lib/completionMonitor';
 import { flattenSessionWindows } from './src/lib/siblingSwitch';
 import { notificationProfile, type NotificationTarget } from './src/lib/notificationTarget';
-import { refreshPairedProfiles } from './src/lib/deviceRoutes';
+import { refreshPairedProfiles, syncedProfile } from './src/lib/deviceRoutes';
 import { draftKey, promptDrafts } from './src/lib/promptDrafts';
 import { AppThemeContext, getPresetPalette } from './src/lib/appTheme';
 import {
@@ -26,6 +29,12 @@ import {
 } from './src/lib/i18n';
 import {
   DEFAULT_TERMINAL_FONT_SIZE,
+  getKeepAwakeSync,
+  getNotificationsEnabledSync,
+  getShortcutsSync,
+  getTerminalFontSizeSync,
+  getTerminalThemeSync,
+  getVoiceFirstSync,
   loadKeepAwake,
   loadNotificationsEnabled,
   loadShortcuts,
@@ -45,12 +54,13 @@ import {
 } from './src/lib/promptStore';
 import { cloneDefaultShortcuts, type ShortcutItem } from './src/lib/shortcuts';
 import {
-  ensureNotificationPermission,
-  initNotifications,
-  notifyAgentCompleted,
-  subscribeNotificationTap,
-} from './src/lib/notifications';
-import {
+  deleteLastRouteHint,
+  getAppLanguageSync,
+  getAppThemePresetSync,
+  getCachedKittyColorsSync,
+  getHomeLayoutSync,
+  getLastRouteHint,
+  getSessionDisplayModeSync,
   loadAppLanguage,
   loadAppThemePreset,
   loadCachedKittyColors,
@@ -61,13 +71,11 @@ import {
   saveAppThemePreset,
   saveCachedKittyColors,
   saveHomeLayout,
+  saveLastRouteHint,
   saveServerProfiles,
   saveSessionDisplayMode,
 } from './src/lib/storage';
 import { SessionsScreen } from './src/screens/SessionsScreen';
-import { TerminalScreen } from './src/screens/TerminalScreen';
-import { SettingsScreen } from './src/screens/SettingsScreen';
-import { ShortcutsScreen } from './src/screens/ShortcutsScreen';
 import type {
   AppLanguage,
   AppThemePreset,
@@ -81,26 +89,73 @@ import type {
   TerminalThemeColors,
 } from './src/types/kitty';
 
+SplashScreen.preventAutoHideAsync().catch(() => {});
+try {
+  SplashScreen.setOptions({ duration: 120, fade: true });
+} catch {
+  // Ignore on platforms where splash options are unavailable
+}
+
+const RECENT_RESOLVE_SKIP_MS = 15_000;
+
+let cachedTerminalScreen: typeof import('./src/screens/TerminalScreen').TerminalScreen | null = null;
+function getTerminalScreen() {
+  if (!cachedTerminalScreen) {
+    cachedTerminalScreen = (
+      require('./src/screens/TerminalScreen') as typeof import('./src/screens/TerminalScreen')
+    ).TerminalScreen;
+  }
+  return cachedTerminalScreen;
+}
+
+let cachedSettingsScreen: typeof import('./src/screens/SettingsScreen').SettingsScreen | null = null;
+function getSettingsScreen() {
+  if (!cachedSettingsScreen) {
+    cachedSettingsScreen = (
+      require('./src/screens/SettingsScreen') as typeof import('./src/screens/SettingsScreen')
+    ).SettingsScreen;
+  }
+  return cachedSettingsScreen;
+}
+
+let cachedShortcutsScreen: typeof import('./src/screens/ShortcutsScreen').ShortcutsScreen | null = null;
+function getShortcutsScreen() {
+  if (!cachedShortcutsScreen) {
+    cachedShortcutsScreen = (
+      require('./src/screens/ShortcutsScreen') as typeof import('./src/screens/ShortcutsScreen')
+    ).ShortcutsScreen;
+  }
+  return cachedShortcutsScreen;
+}
+
+let cachedNotifications: typeof import('./src/lib/notifications') | null = null;
+function getNotifications() {
+  if (!cachedNotifications) {
+    cachedNotifications = require('./src/lib/notifications') as typeof import('./src/lib/notifications');
+  }
+  return cachedNotifications;
+}
+
 type Route = 'sessions' | 'terminal' | 'settings' | 'shortcuts';
 
 export default function App() {
-  useEffect(cleanPreviewCopies, []);
   const [profiles, setProfiles] = useState<ServerProfile[]>([]);
   const [activeProfileId, setActiveProfileId] = useState<string | null>(null);
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [activeRoute, setActiveRoute] = useState<RouteType | null>(null);
   const [activeLatencyMs, setActiveLatencyMs] = useState<number | null>(null);
-  const [homeLayout, setHomeLayout] = useState<HomeLayoutMode>('tabs');
-  const [displayMode, setDisplayMode] = useState<SessionDisplayMode>('list');
-  const [appThemePreset, setAppThemePreset] = useState<AppThemePreset>('rack-cyan');
-  const [appLanguage, setAppLanguage] = useState<AppLanguage>('auto');
-  const [terminalTheme, setTerminalTheme] = useState<TerminalThemeId>('kitty-sync');
-  const [terminalFontSize, setTerminalFontSize] = useState<number>(DEFAULT_TERMINAL_FONT_SIZE);
-  const [keepAwake, setKeepAwake] = useState<boolean>(false);
-  const [voiceFirst, setVoiceFirst] = useState(false);
-  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(true);
-  const [shortcuts, setShortcuts] = useState<ShortcutItem[]>(() => cloneDefaultShortcuts());
-  const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(null);
+  const [resolvingRoute, setResolvingRoute] = useState(false);
+  const [homeLayout, setHomeLayout] = useState<HomeLayoutMode>(() => getHomeLayoutSync());
+  const [displayMode, setDisplayMode] = useState<SessionDisplayMode>(() => getSessionDisplayModeSync());
+  const [appThemePreset, setAppThemePreset] = useState<AppThemePreset>(() => getAppThemePresetSync());
+  const [appLanguage, setAppLanguage] = useState<AppLanguage>(() => getAppLanguageSync());
+  const [terminalTheme, setTerminalTheme] = useState<TerminalThemeId>(() => getTerminalThemeSync());
+  const [terminalFontSize, setTerminalFontSize] = useState<number>(() => getTerminalFontSizeSync());
+  const [keepAwake, setKeepAwake] = useState<boolean>(() => getKeepAwakeSync());
+  const [voiceFirst, setVoiceFirst] = useState<boolean>(() => getVoiceFirstSync());
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => getNotificationsEnabledSync());
+  const [shortcuts, setShortcuts] = useState<ShortcutItem[]>(() => getShortcutsSync());
+  const [kittyColors, setKittyColors] = useState<TerminalThemeColors | null>(() => getCachedKittyColorsSync());
   const [loaded, setLoaded] = useState(false);
   const [route, setRoute] = useState<Route>('sessions');
   const [shortcutsReturnTo, setShortcutsReturnTo] = useState<'settings' | 'terminal'>('settings');
@@ -116,15 +171,19 @@ export default function App() {
   const [completionAlert, setCompletionAlert] = useState<(CompletionAlert & { profileId: string }) | null>(null);
   const lastBackPressRef = useRef<number>(0);
   const resolveSeqRef = useRef(0);
+  const lastResolvedAtRef = useRef<Map<string, number>>(new Map());
   const terminalLan = useRef<((result: ResolvedEndpoint) => void) | null>(null);
   const profileWrite = useRef<Promise<void> | null>(null);
-  const lastColorsJsonRef = useRef<string>('');
+  const profilesRef = useRef<ServerProfile[]>([]);
+  const lastColorsJsonRef = useRef<string>(kittyColors ? JSON.stringify(kittyColors) : '');
   const prevRunningRef = useRef<Map<string, boolean> | null>(null);
   const completionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeProfileIdRef = useRef<string | null>(null);
   const activeWindowKeyRef = useRef<string | null>(null);
-  const notificationsEnabledRef = useRef<boolean>(true);
+  const notificationsEnabledRef = useRef<boolean>(notificationsEnabled);
   const configRef = useRef<ServerConfig | null>(null);
+  const splashHiddenRef = useRef(false);
+  const promptedNotificationsRef = useRef(false);
 
   // A manual save or profile switch may arrive while a signed snapshot is
   // being persisted. Finish those writes in order, with the user's edit last.
@@ -142,26 +201,57 @@ export default function App() {
   const resolveForProfile = useCallback(async (profile: ServerProfile | null) => {
     const seq = ++resolveSeqRef.current;
     if (!profile) {
+      setResolvingRoute(false);
       setResolvedUrl(null);
       setActiveRoute(null);
       setActiveLatencyMs(null);
       return null;
     }
-    const res = await resolveBestEndpoint(profile).catch(() => null);
+    setResolvingRoute(true);
+    const lastRouteHint = getLastRouteHint(profile.id);
+    const res = await resolveBestEndpoint(profile, { lastRouteHint }).catch(() => null);
     if (seq === resolveSeqRef.current) {
+      setResolvingRoute(false);
       setResolvedUrl(res?.url ?? null);
       setActiveRoute(res?.route ?? null);
       setActiveLatencyMs(res?.latencyMs ?? null);
+      lastResolvedAtRef.current.set(profile.id, Date.now());
+      if (res?.url) {
+        saveLastRouteHint(profile.id, res.route, res.url);
+        markStartup('endpointResolved');
+        logStartupSummary();
+      }
+      if (res?.verified && profile.deviceId) {
+        const updated = syncedProfile(profile, res.verified);
+        if (updated !== profile) {
+          const currentProfiles = profilesRef.current;
+          const idx = currentProfiles.findIndex((item) => item.id === profile.id);
+          if (idx >= 0) {
+            const nextProfiles = currentProfiles.map((item) =>
+              item.id === profile.id ? updated : item
+            );
+            profilesRef.current = nextProfiles;
+            setProfiles(nextProfiles);
+            void persistProfiles(nextProfiles, activeProfileIdRef.current ?? profile.id).catch(() => {});
+          }
+        }
+      }
     }
     return res;
-  }, []);
+  }, [persistProfiles]);
 
   const handleRouteResolved = useCallback(
     (url: string, nextRoute: RouteType, latencyMs?: number | null) => {
+      setResolvingRoute(false);
       setResolvedUrl(url);
       setActiveRoute(nextRoute);
       if (latencyMs !== undefined) {
         setActiveLatencyMs(latencyMs);
+      }
+      const profileId = activeProfileIdRef.current;
+      if (profileId) {
+        lastResolvedAtRef.current.set(profileId, Date.now());
+        if (url) saveLastRouteHint(profileId, nextRoute, url);
       }
     },
     []
@@ -201,11 +291,9 @@ export default function App() {
     return () => sub.remove();
   }, [route, shortcutsReturnTo, t]);
 
-  useEffect(() => {
-    initNotifications();
-    return subscribeNotificationTap(setTap);
-  }, []);
-
+  // Critical cold-start hydration only: active server profiles, home UI prefs,
+  // and Ionicons font preload. Kick off endpoint probing immediately once
+  // profiles resolve, without blocking first render on network probes.
   useEffect(() => {
     let cancelled = false;
     const readSettled = <T,>(
@@ -218,34 +306,42 @@ export default function App() {
       return fallback();
     };
 
+    const profilesPromise = loadServerProfiles().then((loadedProfiles) => {
+      if (!cancelled) {
+        profilesRef.current = loadedProfiles.profiles;
+        const initialActive =
+          loadedProfiles.profiles.find((p) => p.id === loadedProfiles.activeId) ??
+          loadedProfiles.profiles[0] ??
+          null;
+        if (initialActive) {
+          void resolveForProfile(initialActive);
+        }
+      }
+      return loadedProfiles;
+    });
+
+    const fontPreload =
+      Platform.OS === 'web'
+        ? Promise.resolve()
+        : Font.loadAsync(Ionicons.font).catch(() => {});
+
     Promise.allSettled([
-      loadServerProfiles(),
+      profilesPromise,
       loadHomeLayout(),
       loadSessionDisplayMode(),
       loadAppThemePreset(),
       loadAppLanguage(),
-      loadTerminalTheme(),
-      loadTerminalFontSize(),
-      loadKeepAwake(),
-      loadVoiceFirst(),
       loadNotificationsEnabled(),
-      loadShortcuts(),
-      loadCachedKittyColors(),
+      fontPreload,
     ])
       .then(
-        async ([
+        ([
           profilesResult,
           layoutResult,
           displayResult,
           themePresetResult,
           languageResult,
-          terminalThemeResult,
-          fontSizeResult,
-          keepAwakeResult,
-          voiceFirstResult,
           notificationsResult,
-          shortcutsResult,
-          cachedColorsResult,
         ]) => {
           if (cancelled) return;
           const { profiles: savedProfiles, activeId } = readSettled(
@@ -253,18 +349,13 @@ export default function App() {
             () => ({ profiles: [] as ServerProfile[], activeId: null as string | null }),
             'server profiles'
           );
-          const savedLayout = readSettled(layoutResult, () => 'tabs' as HomeLayoutMode, 'home layout');
-          const savedDisplay = readSettled(displayResult, () => 'list' as SessionDisplayMode, 'session display mode');
-          const savedThemePreset = readSettled(themePresetResult, () => 'rack-cyan' as AppThemePreset, 'app theme');
-          const savedLanguage = readSettled(languageResult, () => 'auto' as AppLanguage, 'app language');
-          const savedTerminalTheme = readSettled(terminalThemeResult, () => 'kitty-sync' as TerminalThemeId, 'terminal theme');
-          const savedFontSize = readSettled(fontSizeResult, () => DEFAULT_TERMINAL_FONT_SIZE, 'terminal font size');
-          const savedKeepAwake = readSettled(keepAwakeResult, () => false, 'keep awake');
-          const savedVoiceFirst = readSettled(voiceFirstResult, () => false, 'voice first');
-          const savedNotifications = readSettled(notificationsResult, () => true, 'notifications');
-          const savedShortcuts = readSettled(shortcutsResult, () => cloneDefaultShortcuts(), 'shortcuts');
-          const cachedColors = readSettled(cachedColorsResult, () => null as TerminalThemeColors | null, 'cached kitty colors');
+          const savedLayout = readSettled(layoutResult, () => getHomeLayoutSync(), 'home layout');
+          const savedDisplay = readSettled(displayResult, () => getSessionDisplayModeSync(), 'session display mode');
+          const savedThemePreset = readSettled(themePresetResult, () => getAppThemePresetSync(), 'app theme');
+          const savedLanguage = readSettled(languageResult, () => getAppLanguageSync(), 'app language');
+          const savedNotifications = readSettled(notificationsResult, () => getNotificationsEnabledSync(), 'notifications');
 
+          profilesRef.current = savedProfiles;
           setProfiles(savedProfiles);
           setActiveProfileId(activeId);
           setHomeLayout(savedLayout);
@@ -272,34 +363,127 @@ export default function App() {
           setAppThemePreset(savedThemePreset);
           setAppLanguage(savedLanguage);
           setGlobalResolvedLanguage(resolveLanguage(savedLanguage));
-          setTerminalTheme(savedTerminalTheme);
-          setTerminalFontSize(savedFontSize);
-          setKeepAwake(savedKeepAwake);
-          setVoiceFirst(savedVoiceFirst);
           setNotificationsEnabled(savedNotifications);
-          setShortcuts(savedShortcuts);
-          if (savedNotifications) {
-            void ensureNotificationPermission(true);
-          }
-          if (cachedColors) {
-            lastColorsJsonRef.current = JSON.stringify(cachedColors);
-            setKittyColors(cachedColors);
-          }
-          const initialActive =
-            savedProfiles.find((p) => p.id === activeId) ?? savedProfiles[0] ?? null;
-          await resolveForProfile(initialActive);
         }
       )
       .catch((error) => {
         console.warn('Failed to initialize app state', error);
       })
       .finally(() => {
-        if (!cancelled) setLoaded(true);
+        if (!cancelled) {
+          markStartup('criticalHydrated');
+          setLoaded(true);
+        }
       });
     return () => {
       cancelled = true;
     };
   }, [resolveForProfile]);
+
+  // Deferred hydration for terminal-only preferences (already synchronous on boot #2+
+  // via prefsStore; migrates legacy SecureStore entries after first paint on boot #1).
+  useEffect(() => {
+    if (!loaded) return;
+    let cancelled = false;
+    void Promise.allSettled([
+      loadTerminalTheme(),
+      loadTerminalFontSize(),
+      loadKeepAwake(),
+      loadVoiceFirst(),
+      loadShortcuts(),
+      loadCachedKittyColors(),
+    ]).then(
+      ([
+        terminalThemeResult,
+        fontSizeResult,
+        keepAwakeResult,
+        voiceFirstResult,
+        shortcutsResult,
+        cachedColorsResult,
+      ]) => {
+        if (cancelled) return;
+        if (terminalThemeResult.status === 'fulfilled') setTerminalTheme(terminalThemeResult.value);
+        if (fontSizeResult.status === 'fulfilled') setTerminalFontSize(fontSizeResult.value);
+        if (keepAwakeResult.status === 'fulfilled') setKeepAwake(keepAwakeResult.value);
+        if (voiceFirstResult.status === 'fulfilled') setVoiceFirst(voiceFirstResult.value);
+        if (shortcutsResult.status === 'fulfilled') setShortcuts(shortcutsResult.value);
+        if (cachedColorsResult.status === 'fulfilled' && cachedColorsResult.value) {
+          lastColorsJsonRef.current = JSON.stringify(cachedColorsResult.value);
+          setKittyColors(cachedColorsResult.value);
+        }
+      }
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [loaded]);
+
+  // Defer preview cache cleanup so synchronous filesystem traversal never runs on cold mount.
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = setTimeout(() => {
+      const { cleanPreviewCopies } = require('./src/lib/preview/transfers') as typeof import('./src/lib/preview/transfers');
+      cleanPreviewCopies();
+    }, 2000);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [loaded]);
+
+  // Defer notification module evaluation & channel setup until after first paint.
+  useEffect(() => {
+    if (!loaded) return;
+    let unsub: (() => void) | null = null;
+    let cancelled = false;
+    const frame = requestAnimationFrame(() => {
+      if (cancelled) return;
+      const notifications = getNotifications();
+      notifications.initNotifications({ deferChannel: true });
+      unsub = notifications.subscribeNotificationTap(setTap);
+      notifications.setupNotificationChannel();
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+      unsub?.();
+    };
+  }, [loaded]);
+
+  // Only prompt for notification permission after first paint and once at least one profile exists.
+  useEffect(() => {
+    if (!loaded || !notificationsEnabled || profiles.length === 0 || promptedNotificationsRef.current) {
+      return;
+    }
+    let cancelled = false;
+    const frame = requestAnimationFrame(() => {
+      if (cancelled || promptedNotificationsRef.current) return;
+      promptedNotificationsRef.current = true;
+      void getNotifications().ensureNotificationPermission(true);
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [loaded, notificationsEnabled, profiles.length]);
+
+  const hideSplashOnce = useCallback(() => {
+    if (splashHiddenRef.current) return;
+    splashHiddenRef.current = true;
+    markStartup('firstRender');
+    SplashScreen.hideAsync()
+      .catch(() => {})
+      .finally(() => {
+        markStartup('splashHidden');
+        logStartupSummary();
+      });
+  }, []);
+
+  // Safety net in case onLayout does not fire (e.g. headless/web environments).
+  useEffect(() => {
+    if (!loaded) return;
+    const timer = setTimeout(hideSplashOnce, 500);
+    return () => clearTimeout(timer);
+  }, [loaded, hideSplashOnce]);
 
   const activeProfile = useMemo<ServerProfile | null>(() => {
     if (profiles.length === 0) return null;
@@ -324,11 +508,12 @@ export default function App() {
     route === 'sessions' || (route === 'terminal' && (!config || !activeProfile || !selected));
 
   useLayoutEffect(() => {
+    profilesRef.current = profiles;
     activeProfileIdRef.current = currentProfileId;
     activeWindowKeyRef.current = activeWindowKey;
     notificationsEnabledRef.current = notificationsEnabled;
     configRef.current = config;
-  }, [currentProfileId, activeWindowKey, notificationsEnabled, config]);
+  }, [profiles, currentProfileId, activeWindowKey, notificationsEnabled, config]);
 
   const dismissCompletionAlert = useCallback(() => {
     setCompletionAlert(null);
@@ -362,6 +547,8 @@ export default function App() {
   const ingestSessionsSnapshot = useCallback(
     (profileId: string, instances: KittyInstance[]) => {
       if (!profileId || profileId !== activeProfileIdRef.current) return;
+      markStartup('firstSessions');
+      logStartupSummary();
       setSessionWindows(flattenSessionWindows(instances));
       const { nextRunning, completed } = detectCompletedWindows(
         prevRunningRef.current,
@@ -375,6 +562,7 @@ export default function App() {
         Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
       }
       if (notificationsEnabledRef.current) {
+        const { notifyAgentCompleted } = getNotifications();
         for (const item of completed) {
           void notifyAgentCompleted(item.title, item.selected, profileId);
         }
@@ -439,24 +627,37 @@ export default function App() {
   }, [loaded, currentProfileId, hasConfig, isSessionsVisible, ingestSessionsSnapshot]);
 
   // Keep the server list up to date even in Settings. Pause for open drafts.
+  // Skip immediate re-probing when the active profile was just resolved on cold start or switch.
   useEffect(() => {
     if (!loaded || !activeProfile || editingProfile || !profiles.some(p => p.deviceId)) return;
     let cancelled = false;
     let busy = false;
     const sync = async () => {
       if (busy || cancelled || profileWrite.current || AppState.currentState !== 'active') return;
+      const recentlyResolved =
+        Date.now() - (lastResolvedAtRef.current.get(activeProfile.id) ?? 0) < RECENT_RESOLVE_SKIP_MS;
+      const hasInactiveRemotes = profiles.some(
+        (p) => p.id !== activeProfile.id && p.deviceId && p.remoteUrls?.length
+      );
+      if (recentlyResolved && !hasInactiveRemotes) return;
+
       busy = true;
       const seq = resolveSeqRef.current;
       const current = () => !cancelled && seq === resolveSeqRef.current;
       try {
-        const next = await refreshPairedProfiles(profiles, activeProfile.id, result => {
-          if (!current()) return;
-          if (route === 'terminal') {
-            if (result.route === 'lan') terminalLan.current?.(result);
-          } else {
-            handleRouteResolved(result.url, result.route, result.latencyMs);
-          }
-        });
+        const next = await refreshPairedProfiles(
+          profiles,
+          activeProfile.id,
+          (result) => {
+            if (!current()) return;
+            if (route === 'terminal') {
+              if (result.route === 'lan') terminalLan.current?.(result);
+            } else {
+              handleRouteResolved(result.url, result.route, result.latencyMs);
+            }
+          },
+          { skipActive: recentlyResolved }
+        );
         if (!current() || next === profiles) return;
         await persistProfiles(next, activeProfile.id);
         if (seq === resolveSeqRef.current) setProfiles(next);
@@ -466,13 +667,23 @@ export default function App() {
         busy = false;
       }
     };
-    void sync();
-    const timer = setInterval(sync, 30000);
-    const sub = AppState.addEventListener('change', state => {
+    const activeRecentlyResolved =
+      Date.now() - (lastResolvedAtRef.current.get(activeProfile.id) ?? 0) < RECENT_RESOLVE_SKIP_MS;
+    if (!activeRecentlyResolved && !resolvingRoute) {
+      void sync();
+    }
+    const timer = setInterval(() => {
+      void sync();
+    }, 30000);
+    const sub = AppState.addEventListener('change', (state) => {
       if (state === 'active') void sync();
     });
-    return () => { cancelled = true; clearInterval(timer); sub.remove(); };
-  }, [activeProfile, editingProfile, loaded, profiles, route, handleRouteResolved, persistProfiles]);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      sub.remove();
+    };
+  }, [activeProfile, editingProfile, loaded, profiles, resolvingRoute, route, handleRouteResolved, persistProfiles]);
 
   const handleSaveProfiles = useCallback(
     async (nextProfiles: ServerProfile[], nextActiveId: string | null, tested?: ResolvedEndpoint | null) => {
@@ -491,15 +702,21 @@ export default function App() {
             next.remoteUrl !== profile.remoteUrl ||
             JSON.stringify(next.localUrls) !== JSON.stringify(profile.localUrls)))) {
           promptDrafts.clearProfile(profile.id);
+          if (!next) deleteLastRouteHint(profile.id);
         }
       }
       setProfiles(nextProfiles);
       if (nextActive === activeProfile && tested === undefined) return;
       // A null result means the QR was saved offline. Wait for the signed
       // discovery loop before exposing a connection to any API consumer.
+      setResolvingRoute(false);
       setResolvedUrl(tested?.url ?? null);
       setActiveRoute(tested?.route ?? null);
       setActiveLatencyMs(tested?.latencyMs ?? null);
+      if (nextActive && tested?.url) {
+        lastResolvedAtRef.current.set(nextActive.id, Date.now());
+        saveLastRouteHint(nextActive.id, tested.route, tested.url);
+      }
       if (resolvedActiveId !== activeProfileId) {
         setSelectedOsWindowKey(null);
       }
@@ -519,6 +736,7 @@ export default function App() {
       if (profileId !== activeProfileId) {
         setSelectedOsWindowKey(null);
       }
+      setResolvingRoute(true);
       setResolvedUrl(null);
       setActiveRoute(null);
       setActiveLatencyMs(null);
@@ -599,8 +817,9 @@ export default function App() {
     setNotificationsEnabled(enabled);
     void saveNotificationsEnabled(enabled).catch(() => {});
     if (enabled) {
-      initNotifications();
-      void ensureNotificationPermission(true);
+      const notifications = getNotifications();
+      notifications.initNotifications();
+      void notifications.ensureNotificationPermission(true);
     }
   }, []);
 
@@ -628,19 +847,31 @@ export default function App() {
     void saveCachedKittyColors(colors).catch(() => {});
   }, []);
 
+  // Defer /api/theme fetch until entering Terminal/Settings or idle on SessionsScreen,
+  // so it does not compete with the initial /api/sessions request on cold start.
   useEffect(() => {
     if (!config) return;
     let cancelled = false;
-    fetchServerTheme(config)
-      .then((colors) => {
-        if (cancelled || !colors) return;
-        handleKittyColorsUpdate(colors);
-      })
-      .catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const run = () => {
+      if (cancelled) return;
+      fetchServerTheme(config)
+        .then((colors) => {
+          if (cancelled || !colors) return;
+          handleKittyColorsUpdate(colors);
+        })
+        .catch(() => {});
+    };
+    if (route === 'terminal' || route === 'settings') {
+      run();
+    } else {
+      timer = setTimeout(run, 1500);
+    }
     return () => {
       cancelled = true;
+      if (timer) clearTimeout(timer);
     };
-  }, [config, handleKittyColorsUpdate]);
+  }, [config, route, handleKittyColorsUpdate]);
 
   const palette = useMemo(() => getPresetPalette(appThemePreset), [appThemePreset]);
 
@@ -658,13 +889,26 @@ export default function App() {
     return null;
   }
 
+  const SettingsScreenComponent = route === 'settings' ? getSettingsScreen() : null;
+  const ShortcutsScreenComponent = route === 'shortcuts' ? getShortcutsScreen() : null;
+  const TerminalScreenComponent =
+    route === 'terminal' && config && activeProfile && selected ? getTerminalScreen() : null;
+
   return (
     <I18nContext.Provider value={i18nValue}>
     <AppThemeContext.Provider value={palette}>
       <SafeAreaProvider>
-        <SafeAreaView style={[styles.safe, { backgroundColor: palette.bg }]} edges={['top', 'bottom']}>
+        <SafeAreaView
+          style={[styles.safe, { backgroundColor: palette.bg }]}
+          edges={['top', 'bottom']}
+          onLayout={hideSplashOnce}
+        >
           <StatusBar style={palette.isDark ? 'light' : 'dark'} />
-          <DevProvider config={config} profile={activeProfile?.id}>
+          <DevProvider
+            config={config}
+            profile={activeProfile?.id}
+            active={route === 'terminal' || route === 'settings'}
+          >
           {completionAlert && completionAlert.profileId === activeProfile?.id && (
             <RackAlertBanner
               variant="bar"
@@ -684,8 +928,8 @@ export default function App() {
               onDismiss={dismissCompletionAlert}
             />
           )}
-          {route === 'settings' && (
-            <SettingsScreen
+          {SettingsScreenComponent && (
+            <SettingsScreenComponent
               connection={config}
               profiles={profiles}
               activeProfileId={activeProfile?.id ?? null}
@@ -714,8 +958,8 @@ export default function App() {
             />
           )}
 
-          {route === 'shortcuts' && (
-            <ShortcutsScreen
+          {ShortcutsScreenComponent && (
+            <ShortcutsScreenComponent
               shortcuts={shortcuts}
               onChangeShortcuts={handleChangeShortcuts}
               onResetShortcuts={handleResetShortcuts}
@@ -723,8 +967,8 @@ export default function App() {
             />
           )}
 
-          {route === 'terminal' && config && activeProfile && selected && (
-            <TerminalScreen
+          {TerminalScreenComponent && config && activeProfile && selected && (
+            <TerminalScreenComponent
               key={activeProfile.id}
               profileId={activeProfile.id}
               config={config}
@@ -768,6 +1012,7 @@ export default function App() {
             <SessionsScreen
               key={activeProfile?.id}
               config={config}
+              resolvingRoute={resolvingRoute}
               activeRoute={activeRoute}
               activeLatencyMs={activeLatencyMs}
               onRouteResolved={handleRouteResolved}

@@ -8,7 +8,7 @@ import {
   View,
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import type { SlashAgentId } from '../lib/agentDetect';
 import {
@@ -79,18 +79,22 @@ export function CommandAutocompleteBar({
     entries: [],
   });
   const cacheRef = useRef<Map<string, CacheEntry>>(new Map());
+  const loadedVersionRef = useRef<number | null>(null);
 
   useEffect(() => {
+    if (!visible) return;
+    if (loadedVersionRef.current === historyVersion) return;
     let active = true;
     void Promise.all([loadCommandHistory(), loadCustomSlashCommands()]).then(([hist, custom]) => {
       if (!active) return;
+      loadedVersionRef.current = historyVersion;
       setHistory(hist.map((entry) => entry.text));
       setCustomSlashCommands(custom);
     });
     return () => {
       active = false;
     };
-  }, [historyVersion]);
+  }, [visible, historyVersion]);
 
   const slashCommands = useMemo(
     () => mergeSlashCommands(customSlashCommands, agentId),

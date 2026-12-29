@@ -14,10 +14,9 @@ import {
   View,
 } from 'react-native';
 import { DevSettings } from '../components/DevPreviews';
-import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Clipboard from 'expo-clipboard';
 import * as Haptics from 'expo-haptics';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import {
   checkHealth,
   fetchMetrics,
@@ -40,15 +39,49 @@ import {
   useAppTheme,
 } from '../lib/appTheme';
 import { AppSheet, SheetFooter } from '../components/AppSheet';
-import { OpenSourceCredits, type Credit } from '../components/OpenSourceCredits';
+import type { Credit } from '../components/OpenSourceCredits';
 import { TailscaleGuide } from '../components/TailscaleGuide';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { VoiceInputIcon } from '../components/VoiceInputIcon';
 import { useI18n } from '../lib/i18n';
-import { privacyPolicy } from '../lib/preview/generated/privacyPolicy';
-import { hasPhotoAccess } from '../lib/captureImages';
 import { dictation } from '../lib/speechModels';
 import { ConnectionRows, ServerCard } from '../components/ServerCard';
+
+let cachedOpenSourceCredits: typeof import('../components/OpenSourceCredits').OpenSourceCredits | null = null;
+function getOpenSourceCredits() {
+  if (!cachedOpenSourceCredits) {
+    cachedOpenSourceCredits = (
+      require('../components/OpenSourceCredits') as typeof import('../components/OpenSourceCredits')
+    ).OpenSourceCredits;
+  }
+  return cachedOpenSourceCredits;
+}
+
+let cachedExpoCamera: typeof import('expo-camera') | null = null;
+function getExpoCamera() {
+  if (!cachedExpoCamera) {
+    cachedExpoCamera = require('expo-camera') as typeof import('expo-camera');
+  }
+  return cachedExpoCamera;
+}
+
+let cachedPrivacyPolicy: string | null = null;
+function getPrivacyPolicy(): string {
+  if (cachedPrivacyPolicy === null) {
+    cachedPrivacyPolicy = (
+      require('../lib/preview/generated/privacyPolicy') as typeof import('../lib/preview/generated/privacyPolicy')
+    ).privacyPolicy;
+  }
+  return cachedPrivacyPolicy;
+}
+
+let cachedCaptureImages: typeof import('../lib/captureImages') | null = null;
+function getCaptureImages() {
+  if (!cachedCaptureImages) {
+    cachedCaptureImages = require('../lib/captureImages') as typeof import('../lib/captureImages');
+  }
+  return cachedCaptureImages;
+}
 import { ButtonLoader } from '../components/ButtonLoader';
 import { SegmentedMeter } from '../components/SegmentedMeter';
 import {
@@ -173,7 +206,6 @@ export function SettingsScreen({
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [scannerOpen, setScannerOpen] = useState(false);
   const scanRef = useRef<{ received: boolean } | null>(null);
-  const [permission, requestPermission] = useCameraPermissions();
   const [autoCapture, setAutoCapture] = useState(false);
 
   useEffect(() => {
@@ -188,12 +220,12 @@ export function SettingsScreen({
   useEffect(() => {
     if (Platform.OS === 'web') return;
     void loadCaptureSince().then(async since => {
-      if (since) setAutoCapture(await hasPhotoAccess().catch(() => false));
+      if (since) setAutoCapture(await getCaptureImages().hasPhotoAccess().catch(() => false));
     });
   }, []);
 
   const toggleAutoCapture = async (enabled: boolean) => {
-    if (enabled && !(await hasPhotoAccess(true).catch(() => false))) {
+    if (enabled && !(await getCaptureImages().hasPhotoAccess(true).catch(() => false))) {
       Alert.alert(t('settings.autoCapture'), t('settings.capturePermission'), [
         { text: t('common.cancel'), style: 'cancel' },
         { text: t('sessions.openSettings'), onPress: () => void Linking.openSettings().catch(() => {}) },
@@ -342,8 +374,11 @@ export function SettingsScreen({
   const handleOpenScanner = async () => {
     const scan = { received: false };
     scanRef.current = scan;
-    if (!permission?.granted) {
-      const res = await requestPermission().catch(() => null);
+    const { Camera } = getExpoCamera();
+    const existing = await Camera.getCameraPermissionsAsync().catch(() => null);
+    if (scanRef.current !== scan) return;
+    if (!existing?.granted) {
+      const res = await Camera.requestCameraPermissionsAsync().catch(() => null);
       if (scanRef.current !== scan) return;
       if (!res?.granted) {
         if (res?.canAskAgain === false) {
@@ -1059,15 +1094,19 @@ export function SettingsScreen({
         </TouchableOpacity>
       </ScrollView>
 
-      {credits && <OpenSourceCredits selected={credits === 'list' ? null : credits} onSelect={setCredits} />}
+      {credits && (() => {
+        const OpenSourceCredits = getOpenSourceCredits();
+        return <OpenSourceCredits selected={credits === 'list' ? null : credits} onSelect={setCredits} />;
+      })()}
 
+      {privacyOpen && (
       <AppSheet
-        visible={privacyOpen}
+        visible
         onClose={() => setPrivacyOpen(false)}
         title={t('settings.privacyPolicy')}
       >
         <ScrollView style={styles.editorScroll} contentContainerStyle={styles.content} nestedScrollEnabled>
-          {privacyPolicy.split(/\r?\n\r?\n/).slice(1).map((block, index) => {
+          {getPrivacyPolicy().split(/\r?\n\r?\n/).slice(1).map((block, index) => {
             const heading = block.startsWith('## ');
             return (
               <Text
@@ -1082,6 +1121,7 @@ export function SettingsScreen({
           })}
         </ScrollView>
       </AppSheet>
+      )}
 
       <AppSheet
         visible={editorOpen}
@@ -1374,34 +1414,39 @@ export function SettingsScreen({
 
         {/* On iOS the native sheet already occupies the screen's presenter.
             Keep the modal inside it so the sheet presents the scanner. */}
-        <Modal
-          visible={scannerOpen}
-          animationType="slide"
-          presentationStyle="overFullScreen"
-          onRequestClose={() => setScannerOpen(false)}
-        >
-          <View style={styles.scannerContainer}>
-            <CameraView
-              style={StyleSheet.absoluteFill}
-              facing="back"
-              barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
-              onBarcodeScanned={handleBarcodeScanned}
-              onMountError={({ message }) => {
-                setScannerOpen(false);
-                setStatusMsg({ ok: false, text: message });
-              }}
-            />
-            <View style={styles.scannerOverlay}>
-              <Text style={styles.scannerHint}>{t('settings.scannerHint')}</Text>
-              <TouchableOpacity
-                onPress={() => setScannerOpen(false)}
-                style={styles.cancelScanBtn}
-              >
-                <Text style={styles.cancelScanText}>{t('common.cancel')}</Text>
-              </TouchableOpacity>
+        {scannerOpen && (() => {
+          const { CameraView } = getExpoCamera();
+          return (
+          <Modal
+            visible
+            animationType="slide"
+            presentationStyle="overFullScreen"
+            onRequestClose={() => setScannerOpen(false)}
+          >
+            <View style={styles.scannerContainer}>
+              <CameraView
+                style={StyleSheet.absoluteFill}
+                facing="back"
+                barcodeScannerSettings={{ barcodeTypes: ['qr'] }}
+                onBarcodeScanned={handleBarcodeScanned}
+                onMountError={({ message }) => {
+                  setScannerOpen(false);
+                  setStatusMsg({ ok: false, text: message });
+                }}
+              />
+              <View style={styles.scannerOverlay}>
+                <Text style={styles.scannerHint}>{t('settings.scannerHint')}</Text>
+                <TouchableOpacity
+                  onPress={() => setScannerOpen(false)}
+                  style={styles.cancelScanBtn}
+                >
+                  <Text style={styles.cancelScanText}>{t('common.cancel')}</Text>
+                </TouchableOpacity>
+              </View>
             </View>
-          </View>
-        </Modal>
+          </Modal>
+          );
+        })()}
       </AppSheet>
 
       <ConfirmDialog

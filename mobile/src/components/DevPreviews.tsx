@@ -1,17 +1,26 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AppState, Linking, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Ionicons } from '@expo/vector-icons';
-import { WebView, type WebViewProps } from 'react-native-webview';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import type { WebView, WebViewProps } from 'react-native-webview';
 import { useAppTheme } from '../lib/appTheme';
 import { useI18n } from '../lib/i18n';
 import { androidDev, nativePreview } from '../lib/devNative';
 import { expoTarget, isService, lanPreview, sameOrigin, trustedTransport, type DevService } from '../lib/development';
-import { loadDevDiscovery, saveDevDiscovery } from '../lib/storage';
+import { getDevDiscoverySync, loadDevDiscovery, saveDevDiscovery } from '../lib/storage';
 import type { ServerConfig } from '../types/kitty';
 import { DeviceControls } from './DeviceControls';
 
-const Browser = WebView as unknown as React.ComponentType<WebViewProps & { ref?: React.Ref<WebView> }>;
+type BrowserComponent = React.ComponentType<WebViewProps & { ref?: React.Ref<WebView> }>;
+let cachedBrowser: BrowserComponent | null = null;
+function getBrowser(): BrowserComponent {
+  if (!cachedBrowser) {
+    cachedBrowser = (
+      require('react-native-webview') as typeof import('react-native-webview')
+    ).WebView as unknown as BrowserComponent;
+  }
+  return cachedBrowser;
+}
 type OpenPage = { url: string; port: number; service: DevService };
 type Discovery = { services: DevService[]; adb: boolean; status: 'loading' | 'ready' | 'upgrade' | 'failed' };
 type DevContext = Discovery & {
@@ -24,11 +33,11 @@ type DevContext = Discovery & {
 const Dev = createContext<DevContext | null>(null);
 const empty: Discovery = { services: [], adb: false, status: 'loading' };
 
-export function DevProvider({ config, profile, children }: React.PropsWithChildren<{
-  config: ServerConfig | null; profile?: string;
+export function DevProvider({ config, profile, active: pollingActive = true, children }: React.PropsWithChildren<{
+  config: ServerConfig | null; profile?: string; active?: boolean;
 }>) {
   const { t } = useI18n();
-  const [enabled, setEnabled] = useState<boolean | undefined>();
+  const [enabled, setEnabled] = useState<boolean | undefined>(() => getDevDiscoverySync());
   const [result, setResult] = useState(empty);
   const [revision, setRevision] = useState(0);
   const [page, setPage] = useState<OpenPage | null>(null);
@@ -44,8 +53,9 @@ export function DevProvider({ config, profile, children }: React.PropsWithChildr
   }
 
   useEffect(() => {
+    if (!pollingActive || enabled !== undefined) return;
     void loadDevDiscovery().then(setEnabled, () => setEnabled(true));
-  }, []);
+  }, [pollingActive, enabled]);
 
   useEffect(() => () => {
     generation.current++;
@@ -55,7 +65,7 @@ export function DevProvider({ config, profile, children }: React.PropsWithChildr
   }, [connection]);
 
   useEffect(() => {
-    if (!base || !token || !enabled || !trustedTransport(base)) return;
+    if (!pollingActive || !base || !token || !enabled || !trustedTransport(base)) return;
     let timeout: ReturnType<typeof setTimeout>;
     let active = AppState.currentState !== 'background';
     let controller: AbortController | null = null;
@@ -100,7 +110,7 @@ export function DevProvider({ config, profile, children }: React.PropsWithChildr
     });
     void poll();
     return () => { active = false; sub.remove(); clearTimeout(timeout); controller?.abort(); };
-  }, [base, token, enabled, revision]);
+  }, [pollingActive, base, token, enabled, revision]);
 
   const context = useMemo<DevContext>(() => ({
     ...result, config, enabled: !!enabled,
@@ -161,6 +171,7 @@ export function DevProvider({ config, profile, children }: React.PropsWithChildr
 }
 
 function PreviewWindow({ page, onClose }: { page: OpenPage; onClose: () => void }) {
+  const Browser = getBrowser();
   const browser = useRef<WebView>(null);
   const { t } = useI18n();
   const p = useAppTheme();

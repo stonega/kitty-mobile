@@ -368,3 +368,79 @@ test('Select mode also works for legacy manual profiles', async t => {
   assert.equal(resolved.route, 'remote');
   assert.deepEqual(probes, [cloud + '/api/health']);
 });
+
+test('cold-start remote route hint probes LAN and hinted remote in parallel with LAN preference window and Ed25519 verification', async t => {
+  const cfg = normalizeServerConfig(scan(qr(cloud, { local_url: home, endpoints: [tail, fresh] })));
+
+  // Case 1: LAN hangs (simulating cellular off home Wi-Fi), hinted Tailscale succeeds fast.
+  const started = Date.now();
+  const seen = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const { origin } = JSON.parse(options.body);
+    seen.push(origin);
+    assert.ok(!JSON.stringify(options).includes(token));
+    if (origin === home) {
+      await new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+      });
+    }
+    return signedResponse(options, [home, tail, cloud, fresh]);
+  });
+  const cellularResult = await resolveBestEndpoint(cfg, {
+    lastRouteHint: { routeKind: 'remote', origin: tail, updatedAt: Date.now() },
+  });
+  const elapsed = Date.now() - started;
+  assert.equal(cellularResult.url, tail);
+  assert.equal(cellularResult.route, 'remote');
+  assert.deepEqual(seen.sort(), [home, tail].sort());
+  // Finished well under the 1000ms LAN timeout (LAN preference window is 150ms).
+  assert.ok(elapsed < 600, `Expected parallel probe to finish quickly, took ${elapsed}ms`);
+
+  // Case 2: Both LAN and hinted remote respond within the 150ms preference window -> LAN wins.
+  globalThis.fetch.mock.mockImplementation(async (_url, options) => {
+    const { origin } = JSON.parse(options.body);
+    if (origin === home) {
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    return signedResponse(options, [home, tail, cloud, fresh]);
+  });
+  const wifiResult = await resolveBestEndpoint(cfg, {
+    lastRouteHint: { routeKind: 'remote', origin: tail, updatedAt: Date.now() },
+  });
+  assert.equal(wifiResult.url, home);
+  assert.equal(wifiResult.route, 'lan');
+
+  // Case 3: Forged Ed25519 signature on hinted remote is rejected and falls back to verified next tier.
+  globalThis.fetch.mock.mockImplementation(async (_url, options) => {
+    const { origin } = JSON.parse(options.body);
+    if (origin === home) throw new TypeError('offline');
+    if (origin === tail) return signedResponse(options, [tail], {}, new Uint8Array(32).fill(99));
+    return signedResponse(options, [cloud]);
+  });
+  const verifiedFallback = await resolveBestEndpoint(cfg, {
+    lastRouteHint: { routeKind: 'remote', origin: tail, updatedAt: Date.now() },
+  });
+  assert.equal(verifiedFallback.url, cloud);
+  assert.equal(verifiedFallback.route, 'remote');
+});
+
+test('refreshPairedProfiles respects skipActive so recently-resolved active profiles are not double-probed', async t => {
+  const active = wifiProfile(tail, { endpoints: [cloud] });
+  const inactive = { ...wifiProfile(cloud), id: 'inactive-box', name: 'Inactive' };
+  const probes = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    probes.push(url);
+    return signedResponse(options, [cloud, office]);
+  });
+  let activeCalled = false;
+  const updated = await refreshPairedProfiles(
+    [active, inactive],
+    active.id,
+    () => { activeCalled = true; },
+    { skipActive: true }
+  );
+  assert.equal(activeCalled, false);
+  assert.deepEqual(probes, [cloud + '/api/connections']);
+  assert.equal(updated[0], active);
+  assert.equal(updated[1].localUrl, office);
+});

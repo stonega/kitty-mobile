@@ -8,10 +8,30 @@ import type { SelectedWindow } from '../types/kitty';
 const CHANNEL_ID = 'kitty-alerts';
 
 let initialized = false;
+let channelPromise: Promise<void> | null = null;
 let permissionGrantedCache: boolean | null = null;
 const lastNotifiedAt = new Map<string, number>();
 
-export function initNotifications(): void {
+function ensureNotificationChannel(): Promise<void> {
+  if (Platform.OS !== 'android') return Promise.resolve();
+  if (!channelPromise) {
+    channelPromise = Notifications.setNotificationChannelAsync(CHANNEL_ID, {
+      name: translate('notif.channelName'),
+      importance: AndroidImportance.HIGH,
+      vibrationPattern: [0, 180, 100, 180],
+      lightColor: '#58a6ff',
+      enableVibrate: true,
+      showBadge: false,
+    })
+      .then(() => {})
+      .catch(() => {
+        channelPromise = null;
+      });
+  }
+  return channelPromise;
+}
+
+export function initNotifications(options?: { deferChannel?: boolean }): void {
   if (Platform.OS === 'web' || initialized) return;
   initialized = true;
   try {
@@ -25,19 +45,18 @@ export function initNotifications(): void {
       }),
     });
 
-    if (Platform.OS === 'android') {
-      void Notifications.setNotificationChannelAsync(CHANNEL_ID, {
-        name: translate('notif.channelName'),
-        importance: AndroidImportance.HIGH,
-        vibrationPattern: [0, 180, 100, 180],
-        lightColor: '#58a6ff',
-        enableVibrate: true,
-        showBadge: false,
-      }).catch(() => {});
+    if (Platform.OS === 'android' && !options?.deferChannel) {
+      void ensureNotificationChannel();
     }
   } catch {
     // Ignore in environments without native notification module
   }
+}
+
+export function setupNotificationChannel(): void {
+  if (Platform.OS !== 'android') return;
+  initNotifications({ deferChannel: true });
+  void ensureNotificationChannel();
 }
 
 export async function ensureNotificationPermission(promptIfNeeded = true): Promise<boolean> {
@@ -74,6 +93,9 @@ async function scheduleLocalAlert(
   if (now - prev < cooldownMs) return;
 
   initNotifications();
+  if (Platform.OS === 'android') {
+    await ensureNotificationChannel();
+  }
   const granted =
     permissionGrantedCache === true ? true : await ensureNotificationPermission(false);
   if (!granted) return;

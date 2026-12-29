@@ -19,7 +19,7 @@ import {
 import { useDevLinks } from '../components/DevPreviews';
 import * as Haptics from 'expo-haptics';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { Ionicons } from '@expo/vector-icons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import {
   buildWindowWsUrl,
   closeWindow,
@@ -77,12 +77,9 @@ import {
   type TerminalScrollAnchor,
   type TerminalScrollState,
 } from '../components/TerminalView';
-import { FilePreview } from '../components/preview/FilePreview';
-import { FileBrowser } from '../components/preview/FileBrowser';
 import { parseTerminalTarget, validLinks, type LinkRequest, type PreviewTarget } from '../lib/fileLinks';
 import type { Context as PreviewContext } from '../lib/preview/client';
 import { previewLabels } from '../lib/preview/labels';
-import { TerminalLinksSheet } from '../components/TerminalLinksSheet';
 import { ButtonLoader } from '../components/ButtonLoader';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { DialogActions } from '../components/DialogActions';
@@ -90,10 +87,76 @@ import { KittyLoader } from '../components/KittyLoader';
 import { ShortcutBar } from '../components/ShortcutBar';
 import type { ShortcutItem } from '../lib/shortcuts';
 import { PromptInputBar, type PromptInputBarHandle } from '../components/PromptInputBar';
-import { PromptTemplatesSheet } from '../components/PromptTemplatesSheet';
-import { HistorySheet } from '../components/HistorySheet';
-import { SessionSwitcherSheet } from '../components/SessionSwitcherSheet';
-import { PlainTextReader } from '../components/PlainTextReader';
+
+let cachedFilePreview: typeof import('../components/preview/FilePreview').FilePreview | null = null;
+function getFilePreview() {
+  if (!cachedFilePreview) {
+    cachedFilePreview = (
+      require('../components/preview/FilePreview') as typeof import('../components/preview/FilePreview')
+    ).FilePreview;
+  }
+  return cachedFilePreview;
+}
+
+let cachedFileBrowser: typeof import('../components/preview/FileBrowser').FileBrowser | null = null;
+function getFileBrowser() {
+  if (!cachedFileBrowser) {
+    cachedFileBrowser = (
+      require('../components/preview/FileBrowser') as typeof import('../components/preview/FileBrowser')
+    ).FileBrowser;
+  }
+  return cachedFileBrowser;
+}
+
+let cachedTerminalLinksSheet: typeof import('../components/TerminalLinksSheet').TerminalLinksSheet | null = null;
+function getTerminalLinksSheet() {
+  if (!cachedTerminalLinksSheet) {
+    cachedTerminalLinksSheet = (
+      require('../components/TerminalLinksSheet') as typeof import('../components/TerminalLinksSheet')
+    ).TerminalLinksSheet;
+  }
+  return cachedTerminalLinksSheet;
+}
+
+let cachedPlainTextReader: typeof import('../components/PlainTextReader').PlainTextReader | null = null;
+function getPlainTextReader() {
+  if (!cachedPlainTextReader) {
+    cachedPlainTextReader = (
+      require('../components/PlainTextReader') as typeof import('../components/PlainTextReader')
+    ).PlainTextReader;
+  }
+  return cachedPlainTextReader;
+}
+
+let cachedPromptTemplatesSheet: typeof import('../components/PromptTemplatesSheet').PromptTemplatesSheet | null = null;
+function getPromptTemplatesSheet() {
+  if (!cachedPromptTemplatesSheet) {
+    cachedPromptTemplatesSheet = (
+      require('../components/PromptTemplatesSheet') as typeof import('../components/PromptTemplatesSheet')
+    ).PromptTemplatesSheet;
+  }
+  return cachedPromptTemplatesSheet;
+}
+
+let cachedHistorySheet: typeof import('../components/HistorySheet').HistorySheet | null = null;
+function getHistorySheet() {
+  if (!cachedHistorySheet) {
+    cachedHistorySheet = (
+      require('../components/HistorySheet') as typeof import('../components/HistorySheet')
+    ).HistorySheet;
+  }
+  return cachedHistorySheet;
+}
+
+let cachedSessionSwitcherSheet: typeof import('../components/SessionSwitcherSheet').SessionSwitcherSheet | null = null;
+function getSessionSwitcherSheet() {
+  if (!cachedSessionSwitcherSheet) {
+    cachedSessionSwitcherSheet = (
+      require('../components/SessionSwitcherSheet') as typeof import('../components/SessionSwitcherSheet')
+    ).SessionSwitcherSheet;
+  }
+  return cachedSessionSwitcherSheet;
+}
 import type {
   ForegroundProcess,
   ProgramStatus,
@@ -258,8 +321,23 @@ export function TerminalScreen({
   const ansi = scrollback ?? liveAnsi;
   const [readerMode, setReaderMode] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [templatesMounted, setTemplatesMounted] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyMounted, setHistoryMounted] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switcherMounted, setSwitcherMounted] = useState(false);
+
+  useEffect(() => {
+    if (templatesOpen && !templatesMounted) setTemplatesMounted(true);
+  }, [templatesOpen, templatesMounted]);
+
+  useEffect(() => {
+    if (historyOpen && !historyMounted) setHistoryMounted(true);
+  }, [historyOpen, historyMounted]);
+
+  useEffect(() => {
+    if (switcherOpen && !switcherMounted) setSwitcherMounted(true);
+  }, [switcherOpen, switcherMounted]);
   const [agentFinishedBanner, setAgentFinishedBanner] = useState(false);
   const [stableApprovalMatch, setStableApprovalMatch] = useState<ApprovalPromptMatch | null>(null);
   const [dismissedApprovalKey, setDismissedApprovalKey] = useState<string | null>(null);
@@ -1859,7 +1937,9 @@ export function TerminalScreen({
       )}
 
       <Animated.View style={{ flex: 1, transform: [{ translateX: swipeTranslateX }] }}>
-        {readerMode ? (
+        {readerMode ? (() => {
+          const PlainTextReader = getPlainTextReader();
+          return (
           <PlainTextReader
             key={sessionKey}
             ansi={ansi}
@@ -1869,7 +1949,8 @@ export function TerminalScreen({
             onLinks={showTerminalLinks}
             listLinksRef={listLinksRef}
           />
-        ) : (
+          );
+        })() : (
           <View style={{ flex: 1 }}>
             <TerminalView
               sessionKey={sessionKey}
@@ -2268,51 +2349,77 @@ export function TerminalScreen({
         />
       </View>
 
-      {linkSheet?.session === sessionKey && linkSheet.cwd === cwd && (
-        <TerminalLinksSheet request={linkSheet.request} cwd={cwd} services={connected ? previews : []}
-          onOpenFile={openTerminalFile} onClose={() => setLinkSheet(null)} />
-      )}
-      {preview?.session === sessionKey && preview.ctx.token === config.token &&
-        <FilePreview target={preview.target} ctx={preview.ctx} onClose={() => setPreview(null)} />}
-      {fileBrowser?.session === sessionKey && fileBrowser.ctx.token === config.token && (
-        <FileBrowser
-          ctx={fileBrowser.ctx}
-          onClose={() => setFileBrowser(null)}
-          onSendPath={connected ? handleSendRawText : undefined}
-        />
-      )}
+      {linkSheet?.session === sessionKey && linkSheet.cwd === cwd && (() => {
+        const TerminalLinksSheet = getTerminalLinksSheet();
+        return (
+          <TerminalLinksSheet request={linkSheet.request} cwd={cwd} services={connected ? previews : []}
+            onOpenFile={openTerminalFile} onClose={() => setLinkSheet(null)} />
+        );
+      })()}
+      {preview?.session === sessionKey && preview.ctx.token === config.token && (() => {
+        const FilePreview = getFilePreview();
+        return (
+          <FilePreview target={preview.target} ctx={preview.ctx} onClose={() => setPreview(null)} />
+        );
+      })()}
+      {fileBrowser?.session === sessionKey && fileBrowser.ctx.token === config.token && (() => {
+        const FileBrowser = getFileBrowser();
+        return (
+          <FileBrowser
+            ctx={fileBrowser.ctx}
+            onClose={() => setFileBrowser(null)}
+            onSendPath={connected ? handleSendRawText : undefined}
+          />
+        );
+      })()}
 
-      <PromptTemplatesSheet
-        visible={templatesOpen}
-        onClose={() => setTemplatesOpen(false)}
-        onSendTemplate={handleSendText}
-        disabled={!connected}
-      />
+      {(templatesMounted || templatesOpen) && (() => {
+        const PromptTemplatesSheet = getPromptTemplatesSheet();
+        return (
+          <PromptTemplatesSheet
+            visible={templatesOpen}
+            onClose={() => setTemplatesOpen(false)}
+            onSendTemplate={handleSendText}
+            disabled={!connected}
+          />
+        );
+      })()}
 
-      <HistorySheet
-        visible={historyOpen}
-        onClose={() => setHistoryOpen(false)}
-        onSelectCommand={handleSendText}
-        disabled={!connected}
-      />
+      {(historyMounted || historyOpen) && (() => {
+        const HistorySheet = getHistorySheet();
+        return (
+          <HistorySheet
+            visible={historyOpen}
+            onClose={() => setHistoryOpen(false)}
+            onSelectCommand={handleSendText}
+            disabled={!connected}
+          />
+        );
+      })()}
 
-      <SessionSwitcherSheet
-        profileId={profileId}
-        visible={switcherOpen}
-        config={switcherConfig}
-        currentSocket={activeSelected.socket}
-        currentWindowId={activeSelected.window.id}
-        initialWindows={siblingWindowsRef.current}
-        onWindowsLoaded={(list) => {
-          siblingWindowsRef.current = list;
-          lastSiblingFetchRef.current = Date.now();
-        }}
-        onClose={() => setSwitcherOpen(false)}
-        onSelectWindow={handleSelectWindow}
-      />
+      {(switcherMounted || switcherOpen) && (() => {
+        const SessionSwitcherSheet = getSessionSwitcherSheet();
+        return (
+          <SessionSwitcherSheet
+            profileId={profileId}
+            visible={switcherOpen}
+            config={switcherConfig}
+            currentSocket={activeSelected.socket}
+            currentWindowId={activeSelected.window.id}
+            initialWindows={siblingWindowsRef.current}
+            onWindowsLoaded={(list) => {
+              siblingWindowsRef.current = list;
+              lastSiblingFetchRef.current = Date.now();
+            }}
+            onClose={() => setSwitcherOpen(false)}
+            onSelectWindow={handleSelectWindow}
+          />
+        );
+      })()}
 
+      {renameOpen && (
       <Modal
-        visible={renameOpen}
+        visible
         transparent
         animationType="fade"
         onRequestClose={() => {
@@ -2362,9 +2469,11 @@ export function TerminalScreen({
           </View>
         </KeyboardAvoidingView>
       </Modal>
+      )}
 
+      {closeConfirmOpen && (
       <ConfirmDialog
-        visible={closeConfirmOpen}
+        visible
         title={t('sessions.closeWindowTitle')}
         message={t('sessions.closeWindowMsg', { title: displayTitle })}
         confirmText={t('common.close')}
@@ -2377,6 +2486,7 @@ export function TerminalScreen({
           void handleConfirmCloseWindow();
         }}
       />
+      )}
     </KeyboardAvoidingView>
   );
 }
