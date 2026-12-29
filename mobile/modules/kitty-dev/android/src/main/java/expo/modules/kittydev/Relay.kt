@@ -12,12 +12,14 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
 private val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
-private val client = OkHttpClient.Builder()
-  .followRedirects(false)
-  .followSslRedirects(false)
-  .connectTimeout(10, TimeUnit.SECONDS)
-  .pingInterval(20, TimeUnit.SECONDS)
-  .build()
+private val client by lazy {
+  OkHttpClient.Builder()
+    .followRedirects(false)
+    .followSslRedirects(false)
+    .connectTimeout(10, TimeUnit.SECONDS)
+    .pingInterval(20, TimeUnit.SECONDS)
+    .build()
+}
 
 // Never include credentials in a WebView URL, page headers or a deep link.
 internal fun bridgeRequest(base: String, token: String, path: String): Request {
