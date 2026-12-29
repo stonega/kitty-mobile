@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.1] - 2026-12-29
+
+### Added
+
+- Added inline home-directory folder picker and recent launch command history when creating a new terminal session.
+- Declared full 6-language iOS localization (`CFBundleLocalizations` for `en`, `zh-Hans`, `ja`, `ko`, `de`, `es`) and expanded App Store metadata across all 6 locales with automated CI metadata validation.
+
+### Changed
+
+- Significantly improved mobile cold-start performance by externalizing WebView assets, enabling Metro `inlineRequires`, splitting i18n bundles, adding a fast local preference store, lazy-loading screens, and removing unused `reanimated`/`worklets` native overhead.
+- Refined the app icon for sharper contrast on dark iOS Home Screens and clearer small-size legibility, with an embedded sRGB ICC profile.
+- Updated `mobile/PRIVACY.md` for arbitrary file uploads, built-in file editing, and local preference storage; aligned iOS microphone/photo permission strings and scrubbed third-party hardware brand names from theme descriptions.
+- Matched `Esc` shortcut button accent styling with `Ctrl+C`.
+
+### Fixed
+
+- Fixed a duplicate `v` prefix in the bridge version display.
+
 ## [0.23.0] - 2026-12-28
 
 ### Added
