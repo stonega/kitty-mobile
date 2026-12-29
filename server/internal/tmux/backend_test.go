@@ -130,6 +130,8 @@ func TestTranslateKittyKey(t *testing.T) {
 		{"f12", "F12"},
 		{"+", "+"},
 		{"ctrl++", "C-+"},
+		{";", `\;`},
+		{"ctrl+;", "C-;"},
 	}
 	for _, tc := range tests {
 		got, err := TranslateKittyKey(tc.in)
@@ -387,5 +389,118 @@ func TestSendTextSendKeyLaunchScrollAndLifecycle(t *testing.T) {
 	}
 	if _, err := b.GetColors(t.Context(), target, 1); !errors.Is(err, backend.ErrUnsupported) {
 		t.Fatalf("GetColors = %v, want ErrUnsupported", err)
+	}
+}
+
+func TestEdgeCasesLaunchCurrentCwdSemicolonAndCopyModeScroll(t *testing.T) {
+	inMode := "0\n"
+	b, sockPath, cmds, mu := newTestTmuxBackend(t, func(name string, args []string) ([]byte, error) {
+		if len(args) >= 3 {
+			switch args[2] {
+			case "new-window", "split-window", "new-session":
+				return []byte("%9\n"), nil
+			case "display-message":
+				lastArg := args[len(args)-1]
+				if lastArg == "#{pane_in_mode}" {
+					return []byte(inMode), nil
+				}
+				if lastArg == "#{pane_current_path}" {
+					return []byte("/Users/alice/proj\n"), nil
+				}
+			case "send-keys":
+				for _, a := range args {
+					if a == "-X" && strings.TrimSpace(inMode) != "1" {
+						return nil, errors.New("not in a mode")
+					}
+				}
+			}
+		}
+		return []byte{}, nil
+	})
+	target := SocketPrefix + sockPath
+
+	// 1. LaunchWindow cwd="current" with source pane translates to #{pane_current_path}.
+	if _, err := b.LaunchWindow(t.Context(), target, backend.LaunchOptions{
+		SourceWindowID: 1,
+		Type:           "tab",
+		Cwd:            "current",
+	}); err != nil {
+		t.Fatalf("LaunchWindow tab current: %v", err)
+	}
+	mu.Lock()
+	last := (*cmds)[len(*cmds)-1]
+	mu.Unlock()
+	if !reflect.DeepEqual(last.args, []string{"-S", sockPath, "new-window", "-P", "-F", "#{pane_id}", "-t", "%0", "-c", "#{pane_current_path}"}) {
+		t.Fatalf("tab cwd=current args = %v", last.args)
+	}
+
+	// LaunchWindow cwd="current" without source pane omits -c completely.
+	if _, err := b.LaunchWindow(t.Context(), target, backend.LaunchOptions{
+		Type: "tab",
+		Cwd:  "current",
+	}); err != nil {
+		t.Fatalf("LaunchWindow tab current no-source: %v", err)
+	}
+	mu.Lock()
+	last = (*cmds)[len(*cmds)-1]
+	mu.Unlock()
+	if !reflect.DeepEqual(last.args, []string{"-S", sockPath, "new-window", "-P", "-F", "#{pane_id}"}) {
+		t.Fatalf("tab cwd=current no-source args = %v", last.args)
+	}
+
+	// LaunchWindow os-window with source pane resolves #{pane_current_path} via display-message.
+	if _, err := b.LaunchWindow(t.Context(), target, backend.LaunchOptions{
+		SourceWindowID: 1,
+		Type:           "os-window",
+		Cwd:            "current",
+	}); err != nil {
+		t.Fatalf("LaunchWindow os-window current: %v", err)
+	}
+	mu.Lock()
+	last = (*cmds)[len(*cmds)-1]
+	mu.Unlock()
+	if !reflect.DeepEqual(last.args, []string{"-S", sockPath, "new-session", "-d", "-P", "-F", "#{pane_id}", "-c", "/Users/alice/proj"}) {
+		t.Fatalf("os-window cwd=current args = %v", last.args)
+	}
+
+	// 2. Bare ";" in SendText uses hex mode (-H 3b) and in SendKey uses "\;".
+	if err := b.SendText(t.Context(), target, 1, ";", "auto"); err != nil {
+		t.Fatalf("SendText semicolon: %v", err)
+	}
+	mu.Lock()
+	last = (*cmds)[len(*cmds)-1]
+	mu.Unlock()
+	if !reflect.DeepEqual(last.args, []string{"-S", sockPath, "send-keys", "-t", "%0", "-H", "3b"}) {
+		t.Fatalf("SendText semicolon args = %v", last.args)
+	}
+	if err := b.SendKey(t.Context(), target, 1, []string{";"}); err != nil {
+		t.Fatalf("SendKey semicolon: %v", err)
+	}
+	mu.Lock()
+	last = (*cmds)[len(*cmds)-1]
+	mu.Unlock()
+	if !reflect.DeepEqual(last.args, []string{"-S", sockPath, "send-keys", "-t", "%0", "--", `\;`}) {
+		t.Fatalf("SendKey semicolon args = %v", last.args)
+	}
+
+	// 3. ScrollWindow page_down / end / +delta are clean no-ops when not in copy-mode.
+	inMode = "0\n"
+	for _, amt := range []any{"page_down", "end", 5} {
+		if err := b.ScrollWindow(t.Context(), target, 1, amt); err != nil {
+			t.Fatalf("ScrollWindow(%v) outside copy-mode should succeed, got %v", amt, err)
+		}
+	}
+	// Inside copy-mode, page_down / end / +delta execute send-keys -X cleanly.
+	inMode = "1\n"
+	for _, amt := range []any{"page_down", "end", 3} {
+		if err := b.ScrollWindow(t.Context(), target, 1, amt); err != nil {
+			t.Fatalf("ScrollWindow(%v) inside copy-mode failed: %v", amt, err)
+		}
+	}
+	mu.Lock()
+	last = (*cmds)[len(*cmds)-1]
+	mu.Unlock()
+	if !reflect.DeepEqual(last.args, []string{"-S", sockPath, "send-keys", "-t", "%0", "-X", "-N", "3", "scroll-down"}) {
+		t.Fatalf("ScrollWindow(+3) in copy-mode args = %v", last.args)
 	}
 }

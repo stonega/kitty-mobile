@@ -120,6 +120,11 @@ func TranslateKittyKey(spec string) (string, error) {
 		if !unicode.IsPrint(r) {
 			return "", fmt.Errorf("unsupported key %q", spec)
 		}
+		if r == ';' && !hasCtrl && !hasAlt && !hasShift && !hasSuper {
+			// A bare ";" argv token is parsed by tmux as a command separator
+			// even after "--"; escaping it as "\;" delivers a literal semicolon.
+			return `\;`, nil
+		}
 		if hasShift && !hasCtrl && !hasAlt && !hasSuper && unicode.IsLetter(r) {
 			base = strings.ToUpper(string(r))
 			hasShift = false

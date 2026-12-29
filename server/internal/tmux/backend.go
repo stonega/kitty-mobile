@@ -586,6 +586,15 @@ func (b *Backend) SendText(ctx context.Context, socket string, id int, text stri
 		}
 	}
 
+	// A standalone ";" argv token is parsed by tmux as a command separator even
+	// after "--" with -l. Send its hex byte directly via -H 3b instead.
+	if text == ";" {
+		if _, err := b.run(ctx, b.tmuxBin, "-S", sockPath, "send-keys", "-t", paneID, "-H", "3b"); err != nil {
+			return fmt.Errorf("tmux send-keys hex semicolon %s: %w", paneID, err)
+		}
+		return nil
+	}
+
 	_, err = b.run(ctx, b.tmuxBin, "-S", sockPath, "send-keys", "-t", paneID, "-l", "--", text)
 	if err != nil {
 		return fmt.Errorf("tmux send-keys literal %s: %w", paneID, err)
@@ -654,6 +663,28 @@ func (b *Backend) CloseWindow(ctx context.Context, socket string, id int) error 
 	return nil
 }
 
+func (b *Backend) resolveLaunchCwd(ctx context.Context, sockPath, targetPane, cwd string, hasTargetFlag bool) string {
+	cwd = strings.TrimSpace(cwd)
+	if cwd == "" {
+		return ""
+	}
+	if cwd != "current" {
+		return cwd
+	}
+	// Translate Kitty's special cwd="current" keyword to tmux's pane path.
+	if targetPane == "" {
+		return ""
+	}
+	if hasTargetFlag {
+		return "#{pane_current_path}"
+	}
+	out, err := b.run(ctx, b.tmuxBin, "-S", sockPath, "display-message", "-p", "-t", targetPane, "#{pane_current_path}")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
 // LaunchWindow creates a new tmux pane (split), window (tab), or session (os-window)
 // and returns the new pane's positive integer ID.
 func (b *Backend) LaunchWindow(ctx context.Context, socket string, opts backend.LaunchOptions) (int, error) {
@@ -683,16 +714,16 @@ func (b *Backend) LaunchWindow(ctx context.Context, socket string, opts backend.
 		if targetPane != "" {
 			args = append(args, "-t", targetPane)
 		}
-		if opts.Cwd != "" {
-			args = append(args, "-c", opts.Cwd)
+		if cwd := b.resolveLaunchCwd(ctx, sockPath, targetPane, opts.Cwd, targetPane != ""); cwd != "" {
+			args = append(args, "-c", cwd)
 		}
 		if opts.Title != "" {
 			args = append(args, "-n", opts.Title)
 		}
 	case "os-window":
 		args = []string{"-S", sockPath, "new-session", "-d", "-P", "-F", "#{pane_id}"}
-		if opts.Cwd != "" {
-			args = append(args, "-c", opts.Cwd)
+		if cwd := b.resolveLaunchCwd(ctx, sockPath, targetPane, opts.Cwd, false); cwd != "" {
+			args = append(args, "-c", cwd)
 		}
 		if opts.Title != "" {
 			args = append(args, "-n", opts.Title)
@@ -700,8 +731,8 @@ func (b *Backend) LaunchWindow(ctx context.Context, socket string, opts backend.
 	case "window":
 		if targetPane == "" && opts.Location == "" {
 			args = []string{"-S", sockPath, "new-window", "-P", "-F", "#{pane_id}"}
-			if opts.Cwd != "" {
-				args = append(args, "-c", opts.Cwd)
+			if cwd := b.resolveLaunchCwd(ctx, sockPath, "", opts.Cwd, false); cwd != "" {
+				args = append(args, "-c", cwd)
 			}
 			if opts.Title != "" {
 				args = append(args, "-n", opts.Title)
@@ -717,8 +748,8 @@ func (b *Backend) LaunchWindow(ctx context.Context, socket string, opts backend.
 			if targetPane != "" {
 				args = append(args, "-t", targetPane)
 			}
-			if opts.Cwd != "" {
-				args = append(args, "-c", opts.Cwd)
+			if cwd := b.resolveLaunchCwd(ctx, sockPath, targetPane, opts.Cwd, targetPane != ""); cwd != "" {
+				args = append(args, "-c", cwd)
 			}
 			if opts.Title != "" {
 				setPaneTitleAfter = true
@@ -791,6 +822,14 @@ func (b *Backend) SetWindowTitle(ctx context.Context, socket string, id int, tit
 	return nil
 }
 
+func (b *Backend) inCopyMode(ctx context.Context, sockPath, paneID string) bool {
+	out, err := b.run(ctx, b.tmuxBin, "-S", sockPath, "display-message", "-p", "-t", paneID, "#{pane_in_mode}")
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(string(out)) == "1"
+}
+
 // ScrollWindow scrolls a tmux pane via copy-mode commands.
 func (b *Backend) ScrollWindow(ctx context.Context, socket string, id int, amount any) error {
 	sockPath, err := b.validateAndExtractSocket(socket)
@@ -815,6 +854,9 @@ func (b *Backend) ScrollWindow(ctx context.Context, socket string, id int, amoun
 			_, err = b.run(ctx, b.tmuxBin, "-S", sockPath, "send-keys", "-t", paneID, "-X", "page-up")
 			return err
 		case "page_down":
+			if !b.inCopyMode(ctx, sockPath, paneID) {
+				return nil
+			}
 			_, err = b.run(ctx, b.tmuxBin, "-S", sockPath, "send-keys", "-t", paneID, "-X", "page-down")
 			return err
 		case "home", "start":
@@ -824,6 +866,9 @@ func (b *Backend) ScrollWindow(ctx context.Context, socket string, id int, amoun
 			_, err = b.run(ctx, b.tmuxBin, "-S", sockPath, "send-keys", "-t", paneID, "-X", "history-top")
 			return err
 		case "end":
+			if !b.inCopyMode(ctx, sockPath, paneID) {
+				return nil
+			}
 			_, err = b.run(ctx, b.tmuxBin, "-S", sockPath, "send-keys", "-t", paneID, "-X", "cancel")
 			return err
 		}
@@ -841,6 +886,9 @@ func (b *Backend) ScrollWindow(ctx context.Context, socket string, id int, amoun
 			}
 			_, err = b.run(ctx, b.tmuxBin, "-S", sockPath, "send-keys", "-t", paneID, "-X", "-N", strconv.Itoa(-delta), "scroll-up")
 			return err
+		}
+		if !b.inCopyMode(ctx, sockPath, paneID) {
+			return nil
 		}
 		_, err = b.run(ctx, b.tmuxBin, "-S", sockPath, "send-keys", "-t", paneID, "-X", "-N", strconv.Itoa(delta), "scroll-down")
 		return err
