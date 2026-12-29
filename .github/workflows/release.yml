@@ -158,6 +158,22 @@ jobs:
           sha256sum "$apk" > "$apk.sha256"
           gh release upload "$GITHUB_REF_NAME" "$apk" "$apk.sha256" --clobber
 
+      - name: Validate App Store metadata
+        if: matrix.platform == 'ios'
+        run: |
+          app_version=$(jq -er '.expo.version' app.json)
+          store_version=$(jq -er '.apple.version' store.config.json)
+          if [[ "$store_version" != "$app_version" ]]; then
+            echo "::error::mobile/store.config.json apple.version ($store_version) does not match mobile/app.json expo.version ($app_version)"
+            exit 1
+          fi
+          lint_output=$(bunx eas-cli@28.3.1 metadata:lint --json)
+          if ! jq -e 'type == "array" and length == 0' >/dev/null <<< "$lint_output"; then
+            echo "::error::EAS metadata lint failed: $lint_output"
+            exit 1
+          fi
+          node --test scripts/store-metadata.test.mjs
+
       - name: Build and submit to App Store Connect
         if: matrix.platform == 'ios'
         env:
@@ -165,3 +181,14 @@ jobs:
         run: |
           : "${EXPO_TOKEN:?Set the EXPO_TOKEN Actions secret before releasing}"
           bunx eas-cli@28.3.1 build -p ios -e production --auto-submit --non-interactive --wait
+
+      # Optional: set repository variable EAS_METADATA_AUTO_PUSH=true once an App Store Connect
+      # API key is configured in EAS credentials (or via EXPO_ASC_API_KEY_* secrets) to sync
+      # mobile/store.config.json automatically on each release tag.
+      - name: Push App Store metadata
+        if: matrix.platform == 'ios' && vars.EAS_METADATA_AUTO_PUSH == 'true'
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          : "${EXPO_TOKEN:?Set the EXPO_TOKEN Actions secret before releasing}"
+          bunx eas-cli@28.3.1 metadata:push -e production --non-interactive

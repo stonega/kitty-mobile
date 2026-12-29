@@ -1,14 +1,75 @@
 {
   "configVersion": 0,
   "apple": {
-    "version": "0.23.0",
-    "categories": ["DEVELOPER_TOOLS"],
+    "version": "0.23.1",
+    "copyright": "2026 Kitty Mobile Contributors",
+    "release": {
+      "automaticRelease": true
+    },
+    "categories": ["DEVELOPER_TOOLS", "PRODUCTIVITY"],
     "info": {
       "en-US": {
-        "title": "Kitty Mobile",
-        "subtitle": "Control your desktop terminal",
-        "description": "Check a build, read the last lines of a log or reply to a coding agent from your iPhone or iPad. Kitty Mobile connects to the Kitty terminal sessions already running on your Mac or Linux computer.\n\nScan a pairing code to see your sessions in a grid or list. Open a window to scroll through its output, send keystrokes or pick up an unfinished draft. Save prompts you use often, attach a screenshot or dictate a message with optional on-device speech recognition.\n\nTap a file path to request a preview from your computer. You can also open a development site running on your desktop and check the result on your device.\n\nRequires Kitty and the open-source kitty-bridge companion on macOS or Linux. Start on the same trusted Wi-Fi network, or configure remote access with Tailscale or Cloudflare Tunnel. No Kitty Mobile account is required.",
-        "keywords": ["shell", "console", "developer", "command line", "linux", "mac", "coding", "logs", "dictation", "remote"],
+        "title": "Kitty Mobile: Remote Terminal",
+        "subtitle": "Desktop Shell & Coding Agents",
+        "promoText": "Control desktop Kitty sessions & AI coding agents from iPhone or iPad. Live slash commands, file editor, on-device voice dictation & zero-account pairing.",
+        "description": "Pick up any desktop Kitty terminal session from your iPhone or iPad. Check a build, review a diff, or steer a coding agent without walking back to your desk.\n\nBUILT FOR AI CODING AGENTS & INTERACTIVE CLIS\n• Live coding-agent detection with tailored slash command pickers for Claude Code, Codex, Gemini CLI, OpenCode, Aider, and Antigravity.\n• Contextual 1-tap Yes/No approval bar when an agent asks for confirmation.\n• Saved prompt templates, command autocomplete, and 40-item history recall.\n• Background local notifications when a long-running task finishes or awaits approval.\n\nFULL-POWER MOBILE TERMINAL\n• View all open Kitty windows in a 2-column Grid or List, and swipe across the input bar to switch sessions.\n• Live Kitty color theme sync, pinch-to-zoom font sizing, and bounded pull-up scrollback history.\n• Raw key mode for vim, fzf, and lazygit, plus customizable Shortcuts and an inline Numpad with Auto-Enter.\n• Plain-text reader with search, line filtering, and transcript sharing.\n\nVOICE, FILES & LIVE PREVIEWS\n• Optional on-device voice dictation with downloadable offline speech models and a live dot-matrix display.\n• Built-in file browser, text file editor, and rich file preview—tap any path in terminal output to inspect code, Markdown, media, or inline Kitty images (kitten icat).\n• Upload screenshots, clipboard images, or any file up to 50 MB directly into the active terminal.\n• Preview local development sites running on your computer right on your device.\n\nPRIVATE & FLEXIBLE CONNECTIONS\n• Requires Kitty and the open-source kitty-bridge companion on macOS or Linux.\n• Scan one pairing QR code to connect over trusted local Wi-Fi, or remotely via Tailscale, Headscale, or Cloudflare Tunnel with automatic route failover.\n• No Kitty Mobile account, subscription, ads, or analytics.",
+        "releaseNotes": "• Added full 6-language iOS localization support (English, Simplified Chinese, Japanese, Korean, German, and Spanish).\n• Refined the app icon for sharper contrast on dark and light iOS Home Screens.\n• Faster cold startup with local preference hydration and lazy-loaded screens.\n• Includes v0.23 coding-agent detection, per-tool slash command catalogs, bounded pull-up scrollback, and Yes/No approval prompt improvements.",
+        "keywords": ["ssh", "tmux", "cli", "console", "linux", "macos", "logs", "dictation", "voice", "code", "prompt", "server", "tunnel", "lan", "tui", "vim", "dev", "ai"],
+        "marketingUrl": "https://github.com/stonega/kitty-mobile",
+        "supportUrl": "https://github.com/stonega/kitty-mobile/issues",
+        "privacyPolicyUrl": "https://github.com/stonega/kitty-mobile/blob/main/mobile/PRIVACY.md"
+      },
+      "zh-Hans": {
+        "title": "Kitty Mobile: 远程桌面终端",
+        "subtitle": "手机控制Linux/Mac终端与AI编程",
+        "promoText": "在 iPhone 和 iPad 上远程控制电脑 Kitty 终端与 AI 编程助手。支持实时斜杠指令、文件浏览与编辑、离线语音听写，免账号扫码即连。",
+        "description": "在 iPhone 或 iPad 上随时接管电脑中运行着的 Kitty 终端会话。查看构建日志、审查代码变更，或继续指挥你的 AI 编程助手，无需回到桌前。\n\n专为 AI 编程助手与交互式命令行打造\n• 实时识别当前运行的编程代理，内置 Claude Code、Codex、Gemini CLI、OpenCode、Aider 与 Antigravity 专属斜杠指令目录，支持手动切换。\n• 检测到确认提示时自动弹出 Yes/No 快捷确认栏，一键放行或取消。\n• 常用提示词模板、命令自动补全与 40 条历史记录快速复用。\n• 后台任务完成或等待审批时发送本地通知提醒。\n\n全功能移动终端体验\n• 支持双列网格与列表视图浏览全部 Kitty 窗口，在输入栏左右滑动即可切换会话。\n• 自动同步桌面 Kitty 配色主题，支持双指缩放字号与上拉加载历史回滚。\n• 内置 RAW 按键直通模式，流畅操作 vim、fzf、lazygit；支持自定义快捷栏与带自动回车的数字键盘。\n• 纯文本阅读器支持关键词搜索、按行筛选与一键分享导出。\n\n离线语音、文件管理与开发预览\n• 可选端侧离线语音听写，支持按需下载多语言模型与点阵实时字幕，音频不上传云端。\n• 内置文件浏览器、文本编辑器与文件预览器——轻点终端中的路径即可查看代码、Markdown、图片、视频及 Kitty 内联图像（kitten icat）。\n• 支持发送截图、剪贴板图片或最大 50 MB 任意文件到电脑并自动注入路径。\n• 直接在手机上预览电脑运行的本地开发网页。\n\n私密且灵活的连接方式\n• 需在 macOS 或 Linux 电脑上配合 Kitty 与开源组件 kitty-bridge 使用。\n• 扫一次配对二维码即可通过可信局域网直连，或使用 Tailscale、Headscale、Cloudflare Tunnel 远程访问并自动切换最优线路。\n• 无需注册 Kitty Mobile 账号，无订阅、无广告、无数据追踪。",
+        "releaseNotes": "• 正式声明 iOS 6 种语言本地化支持（简体中文、英文、日文、韩文、德文、西班牙文），支持系统级应用语言切换。\n• 精修应用图标，显著提升深色桌面与小尺寸下的轮廓清晰度。\n• 优化冷启动速度与本地偏好初始化，切换更流畅。\n• 包含 v0.23 实时编程代理识别、工具专属斜杠指令目录、顶部上拉历史回滚与 Yes/No 快捷审批优化。",
+        "keywords": ["ssh", "tmux", "命令行", "shell", "开发者", "服务器", "日志", "语音输入", "代码", "提示词", "远程控制", "内网穿透", "cli", "ai代理", "远程开发", "编辑器", "控制台", "局域网", "终端工具"],
+        "marketingUrl": "https://github.com/stonega/kitty-mobile",
+        "supportUrl": "https://github.com/stonega/kitty-mobile/issues",
+        "privacyPolicyUrl": "https://github.com/stonega/kitty-mobile/blob/main/mobile/PRIVACY.md"
+      },
+      "ja": {
+        "title": "Kitty Mobile: リモート端末",
+        "subtitle": "デスクトップ端末とAI開発を手元で",
+        "promoText": "iPhone・iPadからMacやLinuxのKitty端末とAIコーディングを操作。スラッシュコマンド、ファイル編集、オフライン音声入力対応、アカウント不要。",
+        "description": "MacやLinuxで稼働中のKittyターミナルセッションをiPhoneやiPadからそのまま操作。ビルド確認、ログ閲覧、AIコーディングエージェントへの指示出しをデスクを離れても続けられます。\n\nAIコーディング＆CLIワークフローに最適化\n• 実行中のエージェントを自動検出し、Claude Code・Codex・Gemini CLI・OpenCode・Aider・Antigravity向けのスラッシュコマンドを提示。\n• 確認プロンプト検出時にワンタップのYes/No承認バーを表示。\n• よく使うプロンプトテンプレート、コマンド補完、履歴40件の再利用に対応。\n• 長時間タスクの完了や承認待ちをローカル通知でお知らせ。\n\n快適なモバイルターミナル体験\n• 2列グリッド／リスト表示で全セッションを一覧し、入力バーのスワイプで素早く切替。\n• デスクトップKittyの配色を自動同期、ピンチズーム、上スワイプでのスクロールバック履歴取得に対応。\n• vim・fzf・lazygit向けのRAWキー入力モード、カスタムショートカット、自動Enter付きテンキーを搭載。\n• 検索・行フィルタ・共有が可能なプレーンテキストリーダーを内蔵。\n\n音声入力・ファイル編集・プレビュー\n• 端末内処理のオフライン音声入力（言語パックはオンデマンド取得）とドットマトリクス表示。\n• ファイルブラウザ・テキストエディタ・ファイルプレビューを内蔵。端末出力のパスをタップしてコードや画像、Kittyインライン画像（kitten icat）を確認。\n• スクリーンショット、クリップボード画像、最大50MBの任意ファイルをPCへ送信。\n• PC上で動くローカル開発サイトをそのまま端末でプレビュー。\n\n安全で柔軟な接続\n• macOSまたはLinuxのKittyとオープンソースのkitty-bridgeが必要です。\n• QRコード1回でLAN直結、さらにTailscale・Headscale・Cloudflare Tunnelによるリモート接続と自動経路切替に対応。\n• アカウント登録・サブスクリプション・広告・トラッキングなし。",
+        "releaseNotes": "• iOSの6言語ローカライズ（英語・簡体字中国語・日本語・韓国語・ドイツ語・スペイン語）を正式宣言。\n• ダークモードおよび小サイズ表示での視認性を高めるためアプリアイコンを刷新。\n• 設定読み込みと画面の遅延ロードにより起動速度を改善。\n• v0.23のコーディングエージェント自動検出、ツール別スラッシュコマンド、上部プル履歴取得、Yes/No承認検出を含みます。",
+        "keywords": ["ssh", "tmux", "シェル", "ターミナル", "開発", "コマンド", "linux", "macos", "ログ", "音声入力", "コード", "プロンプト", "サーバー", "トンネル", "cli", "vim", "tui", "エディタ"],
+        "marketingUrl": "https://github.com/stonega/kitty-mobile",
+        "supportUrl": "https://github.com/stonega/kitty-mobile/issues",
+        "privacyPolicyUrl": "https://github.com/stonega/kitty-mobile/blob/main/mobile/PRIVACY.md"
+      },
+      "ko": {
+        "title": "Kitty Mobile: 원격 데스크톱 터미널",
+        "subtitle": "모바일로 제어하는 셸과 AI 코딩",
+        "promoText": "iPhone과 iPad에서 Mac·Linux Kitty 터미널과 AI 코딩 에이전트를 제어하세요. 슬래시 명령어, 파일 편집, 온디바이스 음성 받아쓰기, 계정 불필요.",
+        "description": "Mac이나 Linux에서 실행 중인 Kitty 터미널 세션을 iPhone과 iPad에서 바로 이어서 제어하세요. 자리에서 벗어나도 빌드 확인, 로그 점검, 코딩 에이전트 응답을 간편하게 처리할 수 있습니다.\n\nAI 코딩 에이전트와 CLI에 최적화\n• 실행 중인 코딩 에이전트를 실시간 감지해 Claude Code, Codex, Gemini CLI, OpenCode, Aider, Antigravity 전용 슬래시 명령어 목록을 제공합니다.\n• 승인 요청이 감지되면 원탭 Yes/No 확인 바를 즉시 표시합니다.\n• 자주 쓰는 프롬프트 템플릿, 명령어 자동 완성, 최근 40개 명령 기록을 지원합니다.\n• 백그라운드 작업 완료나 승인 대기 시 로컬 알림을 보냅니다.\n\n완성도 높은 모바일 터미널\n• 모든 Kitty 창을 2열 그리드 또는 목록으로 확인하고 입력 바 스와이프로 세션을 전환하세요.\n• 데스크톱 Kitty 색상 테마 자동 동기화, 핀치 줌 글꼴 크기 조절, 상단 당겨서 스크롤백 불러오기를 지원합니다.\n• vim, fzf, lazygit용 RAW 키 모드와 사용자 지정 단축키, 자동 Enter 숫자 패드를 제공합니다.\n• 검색·행 필터·공유가 가능한 일반 텍스트 리더를 내장했습니다.\n\n음성 입력, 파일 편집 및 미리보기\n• 오프라인 음성 모델 기반 온디바이스 받아쓰기와 실시간 도트 매트릭스 화면을 제공합니다.\n• 내장 파일 브라우저, 텍스트 편집기, 파일 미리보기로 터미널 경로를 탭해 코드, 문서, 미디어, Kitty 인라인 이미지(kitten icat)를 확인하세요.\n• 스크린샷, 클립보드 이미지 및 최대 50MB 일반 파일을 PC로 전송할 수 있습니다.\n• 컴퓨터에서 실행 중인 로컬 개발 웹사이트를 기기에서 바로 미리볼 수 있습니다.\n\n안전하고 유연한 연결\n• macOS 또는 Linux용 Kitty 및 오픈소스 kitty-bridge가 필요합니다.\n• QR 코드 한 번으로 로컬 Wi-Fi에 연결하고 Tailscale, Headscale, Cloudflare Tunnel로 원격 자동 경로 전환을 지원합니다.\n• 계정 가입, 구독, 광고, 분석 추적이 없습니다.",
+        "releaseNotes": "• iOS 6개 언어 현지화(영어, 중국어 간체, 일본어, 한국어, 독일어, 스페인어) 공식 선언 및 앱별 언어 전환 지원.\n• 다크 모드와 작은 크기에서도 선명하도록 앱 아이콘 대비와 비율을 개선.\n• 로컬 설정 동기화와 화면 지연 로드로 콜드 스타트 속도를 향상.\n• v0.23 코딩 에이전트 감지, 도구별 슬래시 명령어, 스크롤백 불러오기 및 Yes/No 승인 감지 개선 포함.",
+        "keywords": ["ssh", "tmux", "콘솔", "리눅스", "맥", "개발자", "명령줄", "로그", "음성입력", "프롬프트", "서버", "터널", "cli", "vim", "tui", "편집기", "원격제어", "코드", "셸"],
+        "marketingUrl": "https://github.com/stonega/kitty-mobile",
+        "supportUrl": "https://github.com/stonega/kitty-mobile/issues",
+        "privacyPolicyUrl": "https://github.com/stonega/kitty-mobile/blob/main/mobile/PRIVACY.md"
+      },
+      "de-DE": {
+        "title": "Kitty Mobile: Remote Terminal",
+        "subtitle": "Desktop-Shell & Coding-Agenten",
+        "promoText": "Steuere Kitty-Terminalsitzungen und KI-Coding-Agenten per iPhone oder iPad. Slash-Befehle, Dateieditor, Offline-Diktat und QR-Kopplung ohne Konto.",
+        "description": "Übernehme deine laufenden Kitty-Terminalsitzungen auf Mac oder Linux direkt vom iPhone oder iPad. Prüfe Builds, lies Logs oder antworte einem Coding-Agenten, ohne an den Schreibtisch zurückzukehren.\n\nFÜR KI-CODING-AGENTEN & INTERAKTIVE CLIS\n• Live-Erkennung aktiver Coding-Agenten mit passenden Slash-Befehlskatalogen für Claude Code, Codex, Gemini CLI, OpenCode, Aider und Antigravity.\n• Kontextuelle Ein-Tipp-Leiste (Yes/No) für Bestätigungsabfragen.\n• Gespeicherte Prompt-Vorlagen, Befehls-Autovervollständigung und Verlauf für 40 letzte Eingaben.\n• Lokale Benachrichtigungen, sobald Hintergrund-Tasks abgeschlossen sind oder eine Freigabe benötigen.\n\nVOLLWERTIGES MOBILES TERMINAL\n• Alle offenen Kitty-Fenster im 2-Spalten-Raster oder als Liste; wische über die Eingabeleiste zum Wechseln.\n• Live-Synchronisierung des Kitty-Farbschemas, Pinch-to-Zoom-Schriftgröße und nachladbarer Scrollback-Verlauf.\n• RAW-Tastenmodus für vim, fzf und lazygit sowie anpassbare Kurzbefehle und ein Ziffernblock mit Auto-Enter.\n• Klartext-Reader mit Suche, Zeilenfilter und Teilen-Funktion.\n\nSPRACHE, DATEIEN & LIVE-VORSCHAU\n• Optionale On-Device-Spracheingabe mit herunterladbaren Offline-Modellen und Dot-Matrix-Anzeige.\n• Integrierter Dateibrowser, Texteditor und Dateivorschau – tippe auf Pfade im Terminal, um Code, Markdown, Medien oder Inline-Bilder (kitten icat) anzusehen.\n• Lade Screenshots, Zwischenablage-Bilder oder beliebige Dateien bis 50 MB direkt ins aktive Terminal hoch.\n• Öffne lokale Entwicklungs-Websites deines Rechners direkt auf dem Gerät.\n\nPRIVAT & FLEXIBEL VERBUNDEN\n• Erfordert Kitty und die Open-Source-Brücke kitty-bridge auf macOS oder Linux.\n• Ein QR-Code genügt für vertrauenswürdiges WLAN oder Fernzugriff über Tailscale, Headscale oder Cloudflare Tunnel mit automatischem Routenwechsel.\n• Kein Kitty-Mobile-Konto, kein Abo, keine Werbung, kein Tracking.",
+        "releaseNotes": "• Vollständige iOS-Lokalisierung in 6 Sprachen (Englisch, Chinesisch, Japanisch, Koreanisch, Deutsch und Spanisch) deklariert.\n• App-Icon für stärkeren Kontrast auf dunklen und hellen iOS-Home-Bildschirmen überarbeitet.\n• Schnellerer Kaltstart durch lokale Einstellungs-Hydration und verzögertes Laden von Ansichten.\n• Enthält v0.23 Coding-Agent-Erkennung, Slash-Befehlskataloge, Scrollback-Nachladen und Yes/No-Freigaben.",
+        "keywords": ["ssh", "tmux", "cli", "konsole", "linux", "macos", "logs", "diktat", "sprache", "code", "prompt", "server", "tunnel", "lan", "tui", "vim", "ki", "editor"],
+        "marketingUrl": "https://github.com/stonega/kitty-mobile",
+        "supportUrl": "https://github.com/stonega/kitty-mobile/issues",
+        "privacyPolicyUrl": "https://github.com/stonega/kitty-mobile/blob/main/mobile/PRIVACY.md"
+      },
+      "es-ES": {
+        "title": "Kitty Mobile: Terminal Remoto",
+        "subtitle": "Shell de escritorio e IA",
+        "promoText": "Controla tus sesiones de Kitty y agentes de código desde iPhone o iPad. Comandos slash, editor de archivos, dictado local por voz y emparejado sin cuenta.",
+        "description": "Retoma cualquier sesión de Kitty que ya esté abierta en tu Mac o Linux desde tu iPhone o iPad. Revisa compilaciones, consulta registros o guía a tu agente de programación sin volver al escritorio.\n\nDISEÑADO PARA AGENTES DE CÓDIGO Y CLIS\n• Detección en vivo de agentes con catálogos de comandos slash para Claude Code, Codex, Gemini CLI, OpenCode, Aider y Antigravity.\n• Barra rápida de confirmación Sí/No con un toque cuando un agente pide permiso.\n• Plantillas de prompts guardadas, autocompletado de comandos e historial de 40 entradas.\n• Notificaciones locales en segundo plano cuando una tarea termina o espera aprobación.\n\nTERMINAL MÓVIL COMPLETO\n• Visualiza todas las ventanas de Kitty en cuadrícula o lista y desliza la barra de entrada para cambiar de sesión.\n• Sincronización en vivo del tema de color de Kitty, zoom con pellizco e historial de desplazamiento bajo demanda.\n• Modo de teclas directas (RAW) para vim, fzf y lazygit, además de atajos personalizables y teclado numérico con Auto-Enter.\n• Lector de texto plano con búsqueda, filtro por líneas y exportación.\n\nVOZ, ARCHIVOS Y VISTA PREVIA\n• Dictado opcional en el dispositivo con modelos sin conexión y pantalla matricial en vivo.\n• Explorador de archivos, editor de texto y visor integrados: toca cualquier ruta en el terminal para inspeccionar código, Markdown, multimedia o imágenes en línea (kitten icat).\n• Sube capturas, imágenes del portapapeles o cualquier archivo de hasta 50 MB al terminal activo.\n• Abre sitios web de desarrollo locales de tu ordenador directamente en el móvil.\n\nCONEXIÓN PRIVADA Y FLEXIBLE\n• Requiere Kitty y el complemento abierto kitty-bridge en macOS o Linux.\n• Escanea un único código QR para conectar en Wi-Fi local de confianza o a distancia con Tailscale, Headscale o Cloudflare Tunnel y cambio automático de ruta.\n• Sin cuenta de Kitty Mobile, sin suscripciones, sin anuncios ni analíticas.",
+        "releaseNotes": "• Soporte oficial de localización de iOS en 6 idiomas (inglés, chino simplificado, japonés, coreano, alemán y español).\n• Icono de la app refinado para mayor contraste en pantallas de inicio oscuras y claras.\n• Inicio en frío más rápido mediante carga diferida de pantallas y preferencias locales.\n• Incluye detección de agentes de código v0.23, catálogos de comandos slash, historial desplazable y confirmaciones Sí/No.",
+        "keywords": ["ssh", "tmux", "cli", "consola", "linux", "macos", "logs", "dictado", "voz", "codigo", "prompt", "servidor", "tunel", "lan", "tui", "vim", "editor"],
         "marketingUrl": "https://github.com/stonega/kitty-mobile",
         "supportUrl": "https://github.com/stonega/kitty-mobile/issues",
         "privacyPolicyUrl": "https://github.com/stonega/kitty-mobile/blob/main/mobile/PRIVACY.md"

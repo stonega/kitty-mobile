@@ -45,13 +45,13 @@ export const de: TranslationMap = {
   'common.exitToast': 'Zum Beenden erneut Zurück drücken',
 
   'theme.rackCyan.label': 'Rack Cyan',
-  'theme.rackCyan.desc': 'Netzwerk-Switch / Ubiquiti Präzisions-Cyan',
+  'theme.rackCyan.desc': 'Netzwerk-Switch / Präzisions-Cyan',
   'theme.rackAmber.label': 'Amber Konsole',
-  'theme.rackAmber.desc': 'Teenage Engineering / Industrie-Bernstein',
+  'theme.rackAmber.desc': 'Hardware-Konsole / Industrie-Bernstein',
   'theme.rackPhosphor.label': 'Phosphor Grün',
   'theme.rackPhosphor.desc': 'Rechenzentrum / Oszilloskop-Grün',
   'theme.rackSilver.label': 'Eloxiert Silber',
-  'theme.rackSilver.desc': 'Alu-Frontplatte / Braun Hell-Industrie',
+  'theme.rackSilver.desc': 'Alu-Frontplatte / Hell-Industrie',
 
   'notif.channelName': 'AI-Abschluss & Freigabe',
   'notif.completedTitle': 'AI-Aufgabe abgeschlossen',

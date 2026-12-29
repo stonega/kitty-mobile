@@ -46,13 +46,13 @@ export const zh = {
 
   // Themes
   'theme.rackCyan.label': '冷青机架',
-  'theme.rackCyan.desc': '现代交换机 / Ubiquiti 精密冷青',
+  'theme.rackCyan.desc': '现代交换机 / 精密冷青',
   'theme.rackAmber.label': '琥珀控制台',
-  'theme.rackAmber.desc': 'Teenage Engineering / 工业琥珀',
+  'theme.rackAmber.desc': '精密硬件 / 工业琥珀',
   'theme.rackPhosphor.label': '示波器绿',
   'theme.rackPhosphor.desc': '机房运维 / 荧光示波器冷绿',
   'theme.rackSilver.label': '阳极铝银',
-  'theme.rackSilver.desc': '机架金属面板 / Braun 浅银工业',
+  'theme.rackSilver.desc': '机架金属面板 / 浅银工业',
 
   // Notifications
   'notif.channelName': 'AI 任务完成与审批提醒',

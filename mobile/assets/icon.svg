@@ -1,73 +1,82 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <!-- magick icon.svg -background "#0b0f15" -alpha remove -alpha off -strip PNG24:icon.png -->
+  <!-- magick icon.svg -background "#1f2d42" -alpha remove -alpha off -colorspace sRGB -profile /usr/share/color/icc/colord/sRGB.icc PNG24:icon.png -->
   <!-- Pixel cat head matches mobile/assets/splash-icon.svg (kittyHead in server/cmd/kitty-bridge/qr_image.go). -->
   <defs>
-    <radialGradient id="bg" cx="50%" cy="45%" r="65%">
-      <stop offset="0%" stop-color="#171e29"/>
-      <stop offset="55%" stop-color="#10151e"/>
-      <stop offset="100%" stop-color="#0b0f15"/>
+    <!-- Anodized dark-slate rack faceplate: lifts cleanly off #000000 and #1C1C1E dark iOS backgrounds -->
+    <linearGradient id="bg" x1="0.14" y1="0.06" x2="0.86" y2="0.94">
+      <stop offset="0%" stop-color="#31445f"/>
+      <stop offset="48%" stop-color="#25354c"/>
+      <stop offset="100%" stop-color="#1d2a3e"/>
+    </linearGradient>
+
+    <radialGradient id="bgSheen" cx="50%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#5676a3" stop-opacity="0.22"/>
+      <stop offset="65%" stop-color="#24344d" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#0d1522" stop-opacity="0.18"/>
     </radialGradient>
 
+    <!-- Machined titanium/slate outer bezel (slimmer wall for larger cat mark) -->
     <linearGradient id="bezelOuter" x1="0.18" y1="0.08" x2="0.82" y2="0.92">
-      <stop offset="0%" stop-color="#5d6b80"/>
-      <stop offset="28%" stop-color="#36404f"/>
-      <stop offset="65%" stop-color="#1f2631"/>
-      <stop offset="100%" stop-color="#3c4758"/>
+      <stop offset="0%" stop-color="#7c8fa8"/>
+      <stop offset="28%" stop-color="#48576c"/>
+      <stop offset="68%" stop-color="#283242"/>
+      <stop offset="100%" stop-color="#4f6078"/>
     </linearGradient>
 
     <linearGradient id="bezelInner" x1="0.2" y1="0.1" x2="0.8" y2="0.9">
-      <stop offset="0%" stop-color="#11161f"/>
-      <stop offset="50%" stop-color="#222a36"/>
-      <stop offset="100%" stop-color="#4e5c70"/>
+      <stop offset="0%" stop-color="#121822"/>
+      <stop offset="52%" stop-color="#252f3f"/>
+      <stop offset="100%" stop-color="#5d6f88"/>
     </linearGradient>
 
-    <radialGradient id="cavity" cx="50%" cy="48%" r="54%">
-      <stop offset="0%" stop-color="#111a28"/>
-      <stop offset="62%" stop-color="#090e16"/>
-      <stop offset="100%" stop-color="#05070b"/>
+    <!-- Deep obsidian optical cavity for maximum cyan contrast -->
+    <radialGradient id="cavity" cx="50%" cy="50%" r="54%">
+      <stop offset="0%" stop-color="#0e1827"/>
+      <stop offset="64%" stop-color="#070c14"/>
+      <stop offset="100%" stop-color="#03060a"/>
     </radialGradient>
 
-    <radialGradient id="catAmbient" cx="50%" cy="52%" r="44%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.22"/>
-      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.06"/>
+    <radialGradient id="catAmbient" cx="50%" cy="52%" r="48%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#38bdf8" stop-opacity="0.07"/>
       <stop offset="100%" stop-color="#000000" stop-opacity="0"/>
     </radialGradient>
 
-    <linearGradient id="glassSpec" x1="0.2" y1="0.0" x2="0.65" y2="0.85">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.46"/>
-      <stop offset="38%" stop-color="#d8ecff" stop-opacity="0.18"/>
-      <stop offset="78%" stop-color="#b8dcff" stop-opacity="0.03"/>
+    <!-- Clean top crescent glass reflection (kept above ears so 60px stays crisp, never muddy) -->
+    <linearGradient id="glassSpec" x1="0.3" y1="0.0" x2="0.55" y2="0.95">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.44"/>
+      <stop offset="45%" stop-color="#d8ecff" stop-opacity="0.14"/>
       <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
 
-    <linearGradient id="glassEdgeTop" x1="0.15" y1="0.05" x2="0.7" y2="0.65">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.58"/>
-      <stop offset="45%" stop-color="#cfe6ff" stop-opacity="0.16"/>
+    <linearGradient id="glassEdgeTop" x1="0.15" y1="0.05" x2="0.72" y2="0.62">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.66"/>
+      <stop offset="45%" stop-color="#cfe6ff" stop-opacity="0.18"/>
       <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
     </linearGradient>
 
-    <linearGradient id="glassBounce" x1="0.85" y1="0.92" x2="0.35" y2="0.45">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.26"/>
-      <stop offset="45%" stop-color="#38bdf8" stop-opacity="0.07"/>
+    <linearGradient id="glassBounce" x1="0.82" y1="0.94" x2="0.35" y2="0.52">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#38bdf8" stop-opacity="0.09"/>
       <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
     </linearGradient>
 
     <radialGradient id="domeVignette" cx="50%" cy="50%" r="50%">
-      <stop offset="70%" stop-color="#000000" stop-opacity="0"/>
-      <stop offset="92%" stop-color="#02050a" stop-opacity="0.34"/>
-      <stop offset="100%" stop-color="#000000" stop-opacity="0.64"/>
+      <stop offset="76%" stop-color="#000000" stop-opacity="0"/>
+      <stop offset="93%" stop-color="#02050a" stop-opacity="0.32"/>
+      <stop offset="100%" stop-color="#000000" stop-opacity="0.62"/>
     </radialGradient>
 
     <clipPath id="domeClip">
-      <circle cx="512" cy="512" r="372"/>
+      <circle cx="512" cy="512" r="414"/>
     </clipPath>
 
     <filter id="bezelShadow" x="-15%" y="-15%" width="130%" height="130%">
-      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#000000" flood-opacity="0.65"/>
+      <feDropShadow dx="0" dy="16" stdDeviation="20" flood-color="#000000" flood-opacity="0.55"/>
     </filter>
 
     <filter id="catGlow" x="-30%" y="-30%" width="160%" height="160%">
-      <feGaussianBlur stdDeviation="0.65" result="blur"/>
+      <feGaussianBlur stdDeviation="0.55" result="blur"/>
       <feMerge>
         <feMergeNode in="blur"/>
         <feMergeNode in="SourceGraphic"/>
@@ -75,28 +84,30 @@
     </filter>
 
     <filter id="softSpecBlur" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur stdDeviation="6"/>
+      <feGaussianBlur stdDeviation="4.5"/>
     </filter>
   </defs>
 
+  <!-- Full-bleed opaque rack faceplate -->
   <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#bgSheen)"/>
 
-  <!-- Glass dome bezel frame -->
+  <!-- Slimmer glass dome bezel frame -->
   <g filter="url(#bezelShadow)">
-    <circle cx="512" cy="512" r="434" fill="url(#bezelOuter)"/>
-    <circle cx="512" cy="512" r="432" fill="none" stroke="url(#glassEdgeTop)" stroke-width="3" opacity="0.7"/>
-    <circle cx="512" cy="512" r="402" fill="#121720"/>
-    <circle cx="512" cy="512" r="396" fill="url(#bezelInner)"/>
+    <circle cx="512" cy="512" r="456" fill="url(#bezelOuter)"/>
+    <circle cx="512" cy="512" r="454" fill="none" stroke="url(#glassEdgeTop)" stroke-width="3.5" opacity="0.78"/>
+    <circle cx="512" cy="512" r="434" fill="#131a25"/>
+    <circle cx="512" cy="512" r="429" fill="url(#bezelInner)"/>
   </g>
 
   <!-- Glass dome interior & specular reflections -->
   <g clip-path="url(#domeClip)">
-    <circle cx="512" cy="512" r="372" fill="url(#cavity)"/>
-    <circle cx="512" cy="512" r="372" fill="url(#catAmbient)"/>
+    <circle cx="512" cy="512" r="414" fill="url(#cavity)"/>
+    <circle cx="512" cy="512" r="414" fill="url(#catAmbient)"/>
 
-    <!-- Pixel cat head from splash-icon.svg -->
-    <g transform="translate(512 518) scale(28) translate(-10.5 -6)">
-      <g opacity="0.45" filter="url(#catGlow)">
+    <!-- Pixel cat head from splash-icon.svg, scaled +14.3% (scale 28 -> 32) for 60px punch -->
+    <g transform="translate(512 522) scale(32) translate(-10.5 -6)">
+      <g opacity="0.48" filter="url(#catGlow)">
         <path shape-rendering="crispEdges" fill="none" stroke="#38bdf8" stroke-width="1"
               d="M4 0h1 M16 0h1
                  M3 1h3 M15 1h3
@@ -128,17 +139,17 @@
                M6 12h9"/>
     </g>
 
-    <circle cx="512" cy="512" r="372" fill="url(#domeVignette)"/>
+    <circle cx="512" cy="512" r="414" fill="url(#domeVignette)"/>
 
-    <path d="M 205 395 C 248 215, 445 148, 635 190 C 565 230, 448 258, 342 325 C 282 362, 240 402, 205 395 Z"
+    <!-- Tight top crescent reflection kept above the pixel cat silhouette -->
+    <path d="M 220 302 C 296 150, 504 102, 706 168 C 594 176, 446 206, 314 274 C 272 296, 240 310, 220 302 Z"
           fill="url(#glassSpec)" filter="url(#softSpecBlur)"/>
-    <path d="M 236 346 C 286 226, 422 170, 560 186 C 470 202, 360 250, 272 344 Z"
-          fill="url(#glassSpec)" opacity="0.65"/>
 
-    <path d="M 806 608 C 764 762, 608 846, 446 832 C 588 806, 718 730, 806 608 Z"
+    <!-- Subtle bottom cyan bounce reflection -->
+    <path d="M 818 656 C 760 820, 588 906, 412 882 C 566 864, 718 784, 818 656 Z"
           fill="url(#glassBounce)" filter="url(#softSpecBlur)"/>
 
-    <circle cx="512" cy="512" r="369" fill="none" stroke="url(#glassEdgeTop)" stroke-width="5"/>
-    <circle cx="512" cy="512" r="369" fill="none" stroke="url(#glassBounce)" stroke-width="4" opacity="0.9"/>
+    <circle cx="512" cy="512" r="411" fill="none" stroke="url(#glassEdgeTop)" stroke-width="5"/>
+    <circle cx="512" cy="512" r="411" fill="none" stroke="url(#glassBounce)" stroke-width="4.5" opacity="0.92"/>
   </g>
 </svg>

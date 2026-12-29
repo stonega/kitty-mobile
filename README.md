@@ -5,22 +5,35 @@
 
 <p align="center">
   <strong>Take your Kitty with you.</strong><br>
-  Start a terminal session on your computer. Pick it up on your phone, right where you left off.
+  Start a terminal session on your computer. Pick it up on your iPhone, iPad, or Android phone, right where you left off.
+</p>
+
+<p align="center">
+  <a href="https://apps.apple.com/app/id6847439976">
+    <img src="https://img.shields.io/badge/App_Store-Download_($4.99)-0D96F6?style=for-the-badge&logo=apple&logoColor=white" alt="Download on the App Store ($4.99)">
+  </a>
+  &nbsp;
+  <a href="https://github.com/stonega/kitty-mobile/releases/latest">
+    <img src="https://img.shields.io/badge/Android-Download_APK-3DDC84?style=for-the-badge&logo=android&logoColor=black" alt="Download Android APK">
+  </a>
 </p>
 
 <p align="center">
   <a href="#quick-start">Quick start</a> ·
-  <a href="https://apps.apple.com/app/id6847439976">iOS App Store</a> ·
-  <a href="https://github.com/stonega/kitty-mobile/releases/latest">Android APK</a> ·
   <a href="docs/guide.md">Guide</a> ·
-  <a href="docs/quickstart.zh-CN.md">中文</a>
+  <a href="docs/quickstart.zh-CN.md">中文</a> ·
+  <a href="mobile/PRIVACY.md">Privacy</a>
+</p>
+
+<p align="center">
+  <sub>iPhone &amp; iPad app is a one-time $4.99 purchase on the App Store (outside Mainland China; <a href="docs/quickstart.zh-CN.md#手机配对">see China / self-build options</a>). No account or subscription required.</sub>
 </p>
 
 <p align="center">
   <a href="docs/media/kitty-mobile.mp4?raw=true">
     <picture>
       <source media="(prefers-reduced-motion: no-preference)" srcset="docs/media/kitty-mobile.webp">
-      <img src="docs/media/kitty-mobile.jpg" width="704" alt="Kitty Mobile on Android. Swipe between sessions, preview a screenshot, send it to the terminal and dictate a prompt.">
+      <img src="docs/media/kitty-mobile.jpg" width="704" alt="Kitty Mobile demo. Swipe between sessions, preview a screenshot, send it to the terminal and dictate a prompt.">
     </picture>
   </a>
   <br>
@@ -36,7 +49,7 @@
 
 ## Quick start
 
-You need [Kitty](https://sw.kovidgoyal.net/kitty/) on Linux or macOS (x86-64 or ARM64) and an Android phone or iPhone. Connect over a trusted local network or [remotely](#remote-access) via Tailscale or Cloudflare Tunnel.
+You need [Kitty](https://sw.kovidgoyal.net/kitty/) on Linux or macOS (x86-64 or ARM64) and an iPhone, iPad, or Android phone. Connect over a trusted local network or [remotely](#remote-access) via Tailscale, Headscale, or Cloudflare Tunnel.
 
 ### Start the desktop bridge
 
@@ -54,7 +67,7 @@ The installer shows the installation folder at the end (default `~/.local/bin`).
 
 ### Pair your phone
 
-1. On iPhone, install [Kitty Mobile from the App Store](https://apps.apple.com/app/id6847439976). On Android, install the `.apk` under **Assets** on the [latest release](https://github.com/stonega/kitty-mobile/releases/latest). On either platform, you can [build the native app](docs/reference.md#manual-builds) or [try Expo Go](docs/guide.md#run-the-app-with-expo-go). Built-in dictation requires the native app.
+1. On iPhone or iPad, install [Kitty Mobile from the App Store](https://apps.apple.com/app/id6847439976) ($4.99 one-time purchase; not currently listed on the Mainland China App Store — see [self-build / China options](docs/quickstart.zh-CN.md#手机配对)). On Android, install the `.apk` under **Assets** on the [latest release](https://github.com/stonega/kitty-mobile/releases/latest). On either platform, you can also [build the native app](docs/reference.md#manual-builds) or [try Expo Go](docs/guide.md#run-the-app-with-expo-go). Built-in dictation requires the native app.
 2. In Kitty Mobile, tap **Configure Connection** for your first computer or **Settings → Add** for another. Tap **Scan kitty-bridge Pairing QR**, scan the code and tap **Test & Add**.
 3. Open an idle shell on your phone and run `pwd`. Check that the output also appears in the same Kitty session on your computer.
 

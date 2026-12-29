@@ -45,13 +45,13 @@ export const ja: TranslationMap = {
   'common.exitToast': 'もう一度戻ると Kitty Mobile を終了します',
 
   'theme.rackCyan.label': 'ラックシアン',
-  'theme.rackCyan.desc': '最新スイッチ / Ubiquiti 精密シアン',
+  'theme.rackCyan.desc': '最新スイッチ / 精密シアン',
   'theme.rackAmber.label': 'アンバー卓',
-  'theme.rackAmber.desc': 'Teenage Engineering / 工業アンバー',
+  'theme.rackAmber.desc': 'ハードウェア機器 / 工業アンバー',
   'theme.rackPhosphor.label': 'オシロ緑',
   'theme.rackPhosphor.desc': 'サーバールーム / 蛍光オシロスコープ',
   'theme.rackSilver.label': 'アルマイト銀',
-  'theme.rackSilver.desc': 'アルミパネル / Braun ライト工業風',
+  'theme.rackSilver.desc': 'アルミパネル / ライト工業風',
 
   'notif.channelName': 'AI 完了・承認通知',
   'notif.completedTitle': 'AI タスク完了',

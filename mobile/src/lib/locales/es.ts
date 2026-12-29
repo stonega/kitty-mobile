@@ -45,13 +45,13 @@ export const es: TranslationMap = {
   'common.exitToast': 'Pulsa atrás de nuevo para salir de Kitty Mobile',
 
   'theme.rackCyan.label': 'Rack Cian',
-  'theme.rackCyan.desc': 'Switch moderno / cian de precisión Ubiquiti',
+  'theme.rackCyan.desc': 'Switch moderno / cian de precisión',
   'theme.rackAmber.label': 'Consola Ámbar',
-  'theme.rackAmber.desc': 'Teenage Engineering / ámbar industrial',
+  'theme.rackAmber.desc': 'Hardware de precisión / ámbar industrial',
   'theme.rackPhosphor.label': 'Osciloscopio',
   'theme.rackPhosphor.desc': 'Centro de datos / verde fósforo',
   'theme.rackSilver.label': 'Aluminio Plata',
-  'theme.rackSilver.desc': 'Panel metálico / Braun industrial claro',
+  'theme.rackSilver.desc': 'Panel metálico / industrial claro',
 
   'notif.channelName': 'Alertas de AI y aprobación',
   'notif.completedTitle': 'Tarea de AI completada',

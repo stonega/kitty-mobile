@@ -4,7 +4,7 @@
     "slug": "kitty-mobile",
     "owner": "stonegate",
     "scheme": "kitty-mobile",
-    "version": "0.23.0",
+    "version": "0.23.1",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -17,19 +17,19 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.stone.kittymobile",
-      "buildNumber": "23",
+      "buildNumber": "24",
       "config": {
         "usesNonExemptEncryption": false
       },
       "infoPlist": {
+        "CFBundleLocalizations": ["en", "zh-Hans", "ja", "ko", "de", "es"],
         "NSLocalNetworkUsageDescription": "Connect to your Kitty bridge and development servers on the local network.",
-        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true },
-        "NSCameraUsageDescription": "Allow Kitty Mobile to use the camera to scan pairing QR codes."
+        "NSAppTransportSecurity": { "NSAllowsLocalNetworking": true }
       }
     },
     "android": {
       "package": "com.stone.kittymobile",
-      "versionCode": 25,
+      "versionCode": 26,
       "adaptiveIcon": {
         "backgroundColor": "#0d1117",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -54,7 +54,7 @@
         "expo-media-library",
         {
           "granularPermissions": ["photo"],
-          "photosPermission": "Allow Kitty Mobile to preview new screenshots and camera photos in your terminal draft. You choose when to send.",
+          "photosPermission": "Allow Kitty Mobile to attach chosen photos and preview recent screenshots or camera photos in your terminal draft. You choose when to send.",
           "savePhotosPermission": "Allow Kitty Mobile to save images and videos you select to your photos.",
           "preventAutomaticLimitedAccessAlert": true
         }
@@ -79,7 +79,7 @@
         }
       ],
       "expo-video",
-      ["expo-audio", { "enableBackgroundPlayback": false, "microphonePermission": "Allow Kitty Mobile to transcribe speech on this device." }],
+      ["expo-audio", { "enableBackgroundPlayback": false, "microphonePermission": "Allow Kitty Mobile to transcribe speech on this device for terminal input." }],
       "expo-sharing",
       "expo-image",
       "expo-font",

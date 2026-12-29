@@ -2,7 +2,9 @@
 
 [English](../README.md) · [Tailscale](#tailscale) · [固定域名与已有隧道](guide.md#cloudflare-tunnel) · [重装与卸载](#重装与卸载) · [参数](reference.md)
 
-电脑需要 Linux 或 macOS（AMD64 或 ARM64）和 [Kitty](https://sw.kovidgoyal.net/kitty/)。手动安装和交给 Agent 二选一。
+电脑需要 Linux 或 macOS（AMD64 或 ARM64）和 [Kitty](https://sw.kovidgoyal.net/kitty/)，移动设备支持 iPhone、iPad 或 Android 手机。手动安装和交给 Agent 二选一。
+
+> **iOS 获取说明**：Kitty Mobile iOS（支持 iPhone 与 iPad）已在**非中国大陆区 App Store** 上架（一次性买断 **$4.99**，无订阅、免账号：[App Store 链接](https://apps.apple.com/app/id6847439976)），**暂未在中国大陆区 App Store 提供**。中国大陆 iOS 用户可使用非大陆区 Apple ID 购买，或通过下方[源码构建 / Expo Go](#手机配对)方式体验；Android 用户可直接从 [GitHub Releases](https://github.com/stonega/kitty-mobile/releases/latest) 下载免费 APK。
 
 ## 手动安装
 
@@ -73,7 +75,10 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 ## 手机配对
 
 1. 在新的 Kitty 窗口中运行要共享的会话。如果修改配置后没有自动打开窗口，macOS 上运行 `open -na kitty`，Linux 上运行 `kitty --detach`。旧进程中新开的标签页仍沿用原来的套接字设置，正在运行的任务可以保留。
-2. 打开 Kitty Mobile。还没有应用时，在手机安装 [Expo Go](https://expo.dev/go)。电脑安装 Git、Node.js 和 [Bun](https://bun.sh/) 后，另开一个终端运行下面的命令，扫 Expo 二维码打开应用。
+2. 安装并打开 Kitty Mobile：
+   - **iPhone / iPad**：在**非中国大陆区** [App Store 购买下载](https://apps.apple.com/app/id6847439976)（一次性买断 $4.99；中国大陆区暂未上架，大陆用户可切换非大陆区 Apple ID，或选择下方的[自行构建原生应用](reference.md#manual-builds) / Expo Go 体验）。
+   - **Android**：在 [最新 Release](https://github.com/stonega/kitty-mobile/releases/latest) 的 **Assets** 中下载 `.apk` 安装。
+   - **Expo Go 临时体验**（不含离线语音听写）：在手机安装 [Expo Go](https://expo.dev/go)，电脑安装 Git、Node.js 和 [Bun](https://bun.sh/) 后，另开一个终端运行下面的命令，扫 Expo 二维码打开应用。
 
    ```sh
    git clone https://github.com/stonega/kitty-mobile.git

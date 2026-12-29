@@ -45,13 +45,13 @@ export const ko: TranslationMap = {
   'common.exitToast': '한 번 더 누르면 Kitty Mobile이 종료됩니다',
 
   'theme.rackCyan.label': '랙 시안',
-  'theme.rackCyan.desc': '모던 스위치 / Ubiquiti 정밀 시안',
+  'theme.rackCyan.desc': '모던 스위치 / 정밀 시안',
   'theme.rackAmber.label': '앰버 콘솔',
-  'theme.rackAmber.desc': 'Teenage Engineering / 인더스트리얼 앰버',
+  'theme.rackAmber.desc': '정밀 하드웨어 / 인더스트리얼 앰버',
   'theme.rackPhosphor.label': '오실로 그린',
   'theme.rackPhosphor.desc': '서버실 / 형광 오실로스코프 그린',
   'theme.rackSilver.label': '아노다이징 실버',
-  'theme.rackSilver.desc': '랙 알루미늄 / Braun 라이트 인더스트리얼',
+  'theme.rackSilver.desc': '랙 알루미늄 / 라이트 인더스트리얼',
 
   'notif.channelName': 'AI 완료 및 승인 알림',
   'notif.completedTitle': 'AI 작업 완료',
