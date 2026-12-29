@@ -1,4 +1,5 @@
 import type { KittyInstance, KittyWindow, SelectedWindow } from '../types/kitty';
+import { formatInstanceDisplayName } from './backendCapabilities.ts';
 
 export interface CompletionAlert {
   key: string;
@@ -49,9 +50,11 @@ export function detectCompletedWindows(
               title: win.title || tab.title || `Window #${win.id}`,
               selected: {
                 socket: inst.socket,
-                instanceName: inst.name,
+                instanceName: formatInstanceDisplayName(inst.socket, inst.backend, inst.name),
                 tabTitle: tab.title,
                 window: win,
+                ...(inst.backend ? { backend: inst.backend } : {}),
+                ...(inst.capabilities ? { capabilities: inst.capabilities } : {}),
               },
             });
           }

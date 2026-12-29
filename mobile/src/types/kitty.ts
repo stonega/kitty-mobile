@@ -53,10 +53,24 @@ export interface KittyOSWindow {
   tabs: KittyTab[];
 }
 
+export interface BackendCapabilities {
+  ansi_capture: boolean;
+  scrollback: boolean;
+  colors: boolean;
+  graphics: boolean;
+  scroll: boolean;
+  tabs: boolean;
+  splits: boolean;
+  window_title: boolean;
+}
+
 export interface KittyInstance {
   socket: string;
   name: string;
   os_windows: KittyOSWindow[];
+  error?: string;
+  backend?: 'kitty' | 'tmux' | string;
+  capabilities?: BackendCapabilities;
 }
 
 export interface SessionsResponse {
@@ -98,6 +112,7 @@ export interface ServerMetrics {
   uptime_sec: number;
   active_ws_clients: number;
   discovered_sockets: number;
+  backends?: string[];
   timestamp: number;
 }
 
@@ -106,6 +121,8 @@ export interface SelectedWindow {
   instanceName: string;
   tabTitle: string;
   window: KittyWindow;
+  backend?: string;
+  capabilities?: BackendCapabilities;
 }
 
 export interface TerminalThemeColors {

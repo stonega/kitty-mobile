@@ -13,6 +13,12 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { ButtonLoader } from './ButtonLoader';
 import { KittyLoader } from './KittyLoader';
 import { fetchSessions, formatCwd, getPrimaryProcessName } from '../lib/api';
+import {
+  formatInstanceDisplayName,
+  getBackendShortBadge,
+  isNonKittyBackend,
+  shouldShowBackendBadge,
+} from '../lib/backendCapabilities';
 import { isWindowRunning } from '../lib/completionMonitor';
 import { draftKey, hasDraft, promptDrafts } from '../lib/promptDrafts';
 import { useI18n } from '../lib/i18n';
@@ -64,9 +70,11 @@ export function SessionSwitcherSheet({
             for (const win of tab.windows || []) {
               flattened.push({
                 socket: instance.socket,
-                instanceName: instance.name || instance.socket,
+                instanceName: formatInstanceDisplayName(instance.socket, instance.backend, instance.name),
                 tabTitle: tab.title || `Tab #${tab.id}`,
                 window: win,
+                ...(instance.backend ? { backend: instance.backend } : {}),
+                ...(instance.capabilities ? { capabilities: instance.capabilities } : {}),
               });
             }
           }
@@ -80,6 +88,11 @@ export function SessionSwitcherSheet({
       setLoading(false);
     }
   }, [config, initialWindows, onWindowsLoaded]);
+
+  const showBackendBadges = React.useMemo(
+    () => shouldShowBackendBadge(windows),
+    [windows]
+  );
 
   const handlePick = (item: SelectedWindow) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -130,16 +143,16 @@ export function SessionSwitcherSheet({
       ) : windows.length === 0 ? (
         <View style={styles.centerState}>
           <Ionicons name="terminal-outline" size={30} color={palette.textMuted} />
-          <Text style={styles.emptyTitle}>No open Kitty windows</Text>
+          <Text style={styles.emptyTitle}>{t('sessions.noActiveWindows')}</Text>
           <Text style={styles.stateSubtitle}>
-            Open a window on your host to see it here.
+            {t('sessions.remoteControlHint')}
           </Text>
         </View>
       ) : (
         <FlatList
           nestedScrollEnabled
           data={windows}
-          keyExtractor={(item) => `${item.socket}:${item.window.id}`}
+          keyExtractor={(item) => `${item.socket}::${item.window.id}`}
           style={styles.list}
           contentContainerStyle={styles.listContent}
           renderItem={({ item }) => {
@@ -173,6 +186,23 @@ export function SessionSwitcherSheet({
                     >
                       {item.window.title || item.tabTitle || `Window #${item.window.id}`}
                     </Text>
+                    {showBackendBadges && (
+                      <View
+                        style={[
+                          styles.backendBadge,
+                          isNonKittyBackend(item) && styles.backendBadgeAlt,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.backendBadgeText,
+                            isNonKittyBackend(item) && styles.backendBadgeTextAlt,
+                          ]}
+                        >
+                          {getBackendShortBadge(item)}
+                        </Text>
+                      </View>
+                    )}
                     {isCurrent && (
                       <View style={styles.activeBadge}>
                         <Text style={styles.activeBadgeText}>ACTIVE</Text>
@@ -271,6 +301,27 @@ const createStyles = (palette: AppPalette) => StyleSheet.create({
     fontSize: 9,
     fontWeight: '700',
     letterSpacing: 0.4,
+  },
+  backendBadge: {
+    backgroundColor: palette.surfaceElevated,
+    borderWidth: 1,
+    borderColor: palette.border,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  backendBadgeAlt: {
+    backgroundColor: `${palette.accent}18`,
+    borderColor: `${palette.accent}55`,
+  },
+  backendBadgeText: {
+    color: palette.textMuted,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  backendBadgeTextAlt: {
+    color: palette.accent,
   },
   winMeta: {
     color: palette.textMuted,

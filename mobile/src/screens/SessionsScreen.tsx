@@ -35,12 +35,20 @@ import { isTailnet } from '../lib/serverProfiles';
 import {
   filterLaunchCommandHistory,
   findLaunchedWindow,
+  getAvailableLaunchModes,
   getLaunchTarget,
   LAUNCH_MODES,
   pushLaunchCommandHistory,
   removeLaunchCommandHistory,
   type LaunchMode,
 } from '../lib/sessionLaunch';
+import {
+  formatInstanceDisplayName,
+  getBackendShortBadge,
+  getInstanceCapabilities,
+  isNonKittyBackend,
+  shouldShowBackendBadge,
+} from '../lib/backendCapabilities';
 import {
   loadLaunchCommandHistory,
   recordLaunchCommandHistory,
@@ -338,6 +346,16 @@ export function SessionsScreen({
   const [launchCommand, setLaunchCommand] = useState('');
   const [launchCommandHistory, setLaunchCommandHistory] = useState<string[]>([]);
   const [launching, setLaunching] = useState(false);
+
+  const availableLaunchModes = useMemo(
+    () => (launchTarget ? getAvailableLaunchModes(launchTarget.capabilities) : LAUNCH_MODES),
+    [launchTarget]
+  );
+
+  const showBackendBadges = useMemo(
+    () => shouldShowBackendBadge(instances),
+    [instances]
+  );
 
   const launchCommandCandidates = useMemo(
     () => filterLaunchCommandHistory(launchCommandHistory, launchCommand),
@@ -696,17 +714,25 @@ export function SessionsScreen({
             matchingWindowCount += tab.windows.length;
           }
         }
-        const shortName = inst.name.trim() || 'Kitty';
+        const displayInstanceName = formatInstanceDisplayName(
+          inst.socket,
+          inst.backend,
+          inst.name
+        );
         const label = !multiInstance
-          ? `Window ${idx + 1}`
+          ? (isNonKittyBackend(inst) && multiOsWindows
+            ? `${displayInstanceName} · S${idx + 1}`
+            : !isNonKittyBackend(inst)
+              ? `Window ${idx + 1}`
+              : displayInstanceName)
           : multiOsWindows
-            ? `${shortName} · W${idx + 1}`
-            : shortName;
+            ? `${displayInstanceName} · W${idx + 1}`
+            : displayInstanceName;
 
         items.push({
           key,
           socket: inst.socket,
-          instanceName: inst.name,
+          instanceName: displayInstanceName,
           inst,
           osWindow: osw,
           filteredOsWindow,
@@ -996,8 +1022,10 @@ export function SessionsScreen({
   const openLaunchDialog = (inst: KittyInstance, selected?: KittyOSWindow) => {
     // Classic groups omit pinned and filtered panes, including the active one.
     const original = instances.find((item) => item.socket === inst.socket) ?? inst;
-    setLaunchTarget(getLaunchTarget(original, selected));
-    setLaunchMode('tab');
+    const target = getLaunchTarget(original, selected);
+    const modes = getAvailableLaunchModes(target.capabilities);
+    setLaunchTarget(target);
+    setLaunchMode(modes[0]?.id ?? 'window');
     setLaunchTitle('');
     setLaunchCwd('');
     setLaunchCommand('');
@@ -1008,7 +1036,8 @@ export function SessionsScreen({
     setLaunching(true);
     setError(null);
     try {
-      const modeConfig = LAUNCH_MODES.find((m) => m.id === launchMode) ?? LAUNCH_MODES[0];
+      const modes = getAvailableLaunchModes(launchTarget.capabilities);
+      const modeConfig = modes.find((m) => m.id === launchMode) ?? modes[0] ?? LAUNCH_MODES[0];
       const initialCmd = launchCommand.trim();
       const { id = 0 } = await launchWindow(config, launchTarget.socket, {
         sourceWindowId: launchTarget.sourceWindowId,
@@ -1175,6 +1204,8 @@ export function SessionsScreen({
     showTabBadge = false
   ) => {
     const badge = getWindowBadge(win);
+    const caps = getInstanceCapabilities(inst);
+    const displayInstanceName = formatInstanceDisplayName(inst.socket, inst.backend, inst.name);
     const winKey = getWindowKey(inst.socket, win.id);
     const busyKey = `${inst.socket}-${win.id}`;
     const isBusy = busyWindowKey === busyKey;
@@ -1195,9 +1226,11 @@ export function SessionsScreen({
           }
           onSelectWindow({
             socket: inst.socket,
-            instanceName: inst.name,
+            instanceName: displayInstanceName,
             tabTitle: tab.title,
             window: win,
+            ...(inst.backend ? { backend: inst.backend } : {}),
+            ...(inst.capabilities ? { capabilities: inst.capabilities } : {}),
           });
         }}
         style={[
@@ -1254,6 +1287,30 @@ export function SessionsScreen({
                 {badge.label}
               </Text>
             </View>
+            {showBackendBadges && (
+              <View
+                style={[
+                  styles.backendBadge,
+                  {
+                    backgroundColor: isNonKittyBackend(inst)
+                      ? `${palette.accent}18`
+                      : palette.surfaceElevated,
+                    borderColor: isNonKittyBackend(inst)
+                      ? `${palette.accent}55`
+                      : palette.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    styles.backendBadgeText,
+                    { color: isNonKittyBackend(inst) ? palette.accent : palette.textMuted },
+                  ]}
+                >
+                  {getBackendShortBadge(inst)}
+                </Text>
+              </View>
+            )}
             {win.is_focused && <Text style={[styles.focusedTag, { color: palette.success }]}>ACTIVE</Text>}
           </View>
           <View style={styles.cardTopRight}>
@@ -1279,7 +1336,7 @@ export function SessionsScreen({
           <View style={styles.sessionContext}>
             <Ionicons name={showInstanceTag ? 'server-outline' : 'browsers-outline'} size={12} color={palette.textMuted} />
             <Text style={[styles.sessionContextText, { color: palette.textMuted }]} numberOfLines={1}>
-              {[showInstanceTag && inst.name, displayTabBadge && cleanTabTitle].filter(Boolean).join(' · ')}
+              {[showInstanceTag && displayInstanceName, displayTabBadge && cleanTabTitle].filter(Boolean).join(' · ')}
             </Text>
           </View>
         )}
@@ -1333,17 +1390,19 @@ export function SessionsScreen({
                 >
                   <Ionicons name="desktop-outline" size={17} color={palette.textMuted} />
                 </TouchableOpacity>
-                <TouchableOpacity
-                  onPress={() => openRenameDialog(inst.socket, win, tab.title)}
-                  style={[
-                    styles.cardActionBtn,
-                    { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
-                  ]}
-                  hitSlop={3}
-                  accessibilityLabel="Rename Window"
-                >
-                  <Ionicons name="create-outline" size={17} color={palette.textMuted} />
-                </TouchableOpacity>
+                {caps.window_title && (
+                  <TouchableOpacity
+                    onPress={() => openRenameDialog(inst.socket, win, tab.title)}
+                    style={[
+                      styles.cardActionBtn,
+                      { backgroundColor: palette.surfaceElevated, borderColor: palette.border },
+                    ]}
+                    hitSlop={3}
+                    accessibilityLabel="Rename Window"
+                  >
+                    <Ionicons name="create-outline" size={17} color={palette.textMuted} />
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   onPress={() => handleCloseWindow(inst.socket, win, tab.title)}
                   style={[
@@ -1371,6 +1430,7 @@ export function SessionsScreen({
     showTabBadge = false
   ) => {
     const badge = getWindowBadge(win);
+    const displayInstanceName = formatInstanceDisplayName(inst.socket, inst.backend, inst.name);
     const winKey = getWindowKey(inst.socket, win.id);
     const isPinned = pinnedSet.has(winKey);
     const isSelected = selectedSet.has(winKey);
@@ -1397,9 +1457,11 @@ export function SessionsScreen({
           }
           onSelectWindow({
             socket: inst.socket,
-            instanceName: inst.name,
+            instanceName: displayInstanceName,
             tabTitle: tab.title,
             window: win,
+            ...(inst.backend ? { backend: inst.backend } : {}),
+            ...(inst.capabilities ? { capabilities: inst.capabilities } : {}),
           });
         }}
         style={[
@@ -1499,7 +1561,7 @@ export function SessionsScreen({
           </Text>
           <Text style={[styles.gridCardCwd, { color: palette.textMuted }]} numberOfLines={1} ellipsizeMode="middle">
             {showInstanceTag && !win.cwd
-              ? inst.name
+              ? displayInstanceName
               : win.cwd
                 ? formatCwd(win.cwd)
                 : `${win.columns}×${win.lines}`}
@@ -1950,6 +2012,22 @@ export function SessionsScreen({
                       ]}
                     />
                   )}
+                  {showBackendBadges && (
+                    <Text
+                      style={[
+                        styles.osTabBackendTag,
+                        {
+                          color: isActive
+                            ? palette.accentText
+                            : isNonKittyBackend(item.inst)
+                              ? palette.accent
+                              : palette.textMuted,
+                        },
+                      ]}
+                    >
+                      {getBackendShortBadge(item.inst)}
+                    </Text>
+                  )}
                   <Text
                     style={[
                       styles.osTabLabel,
@@ -2229,6 +2307,7 @@ export function SessionsScreen({
                         if (tab.windows.length > 1) {
                           const tabBusyKey = `${targetOsWindow.socket}-tab-${tab.id}`;
                           const isTabBusy = busyWindowKey === tabBusyKey;
+                          const tabCaps = getInstanceCapabilities(targetOsWindow.inst);
                           return (
                             <View
                               key={`tab-${tab.id}`}
@@ -2250,6 +2329,7 @@ export function SessionsScreen({
                                     {tab.windows.length} panes
                                   </Text>
                                 </View>
+                                {tabCaps.tabs && (
                                 <View style={styles.kittyTabGroupActions}>
                                   {isTabBusy ? (
                                     <ButtonLoader />
@@ -2288,6 +2368,7 @@ export function SessionsScreen({
                                     </>
                                   )}
                                 </View>
+                                )}
                               </View>
                               <View style={styles.kittyTabGroupBody}>
                                 {tab.windows.map((win) =>
@@ -2464,19 +2545,50 @@ export function SessionsScreen({
                 const instWindows = inst.os_windows.flatMap((osw) =>
                   osw.tabs.flatMap((tab) => tab.windows.map((win) => ({ tab, win })))
                 );
+                const displayInstanceName = formatInstanceDisplayName(
+                  inst.socket,
+                  inst.backend,
+                  inst.name
+                );
                 return (
                   <View key={inst.socket} style={styles.instanceSection}>
                     <View style={styles.instanceHeaderRow}>
-                      <Text style={[styles.instanceHeader, { color: palette.textMuted }]} numberOfLines={1}>
-                        {inst.name}
-                      </Text>
+                      <View style={styles.instanceHeaderTitleRow}>
+                        <Text style={[styles.instanceHeader, { color: palette.textMuted }]} numberOfLines={1}>
+                          {displayInstanceName}
+                        </Text>
+                        {showBackendBadges && (
+                          <View
+                            style={[
+                              styles.backendBadge,
+                              {
+                                backgroundColor: isNonKittyBackend(inst)
+                                  ? `${palette.accent}18`
+                                  : palette.surfaceElevated,
+                                borderColor: isNonKittyBackend(inst)
+                                  ? `${palette.accent}55`
+                                  : palette.border,
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.backendBadgeText,
+                                { color: isNonKittyBackend(inst) ? palette.accent : palette.textMuted },
+                              ]}
+                            >
+                              {getBackendShortBadge(inst)}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
                       <TouchableOpacity
                         onPress={() => openLaunchDialog(inst)}
                         style={[
                           styles.launchTabBtn,
                           { backgroundColor: `${palette.accent}22`, borderColor: `${palette.accent}55` },
                         ]}
-                        accessibilityLabel={`New window or tab in ${inst.name}`}
+                        accessibilityLabel={`New window or tab in ${displayInstanceName}`}
                       >
                         <Ionicons name="add" size={18} color={palette.accent} />
                       </TouchableOpacity>
@@ -2703,7 +2815,7 @@ export function SessionsScreen({
               <View style={styles.modalField}>
                 <Text style={[styles.modalLabel, { color: palette.text }]}>{t('sessions.launchMode')}</Text>
                 <View style={styles.segmentedRow}>
-                  {LAUNCH_MODES.map((m) => {
+                  {availableLaunchModes.map((m) => {
                     const selected = launchMode === m.id;
                     return (
                       <TouchableOpacity
@@ -3490,6 +3602,13 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 4,
+    gap: 8,
+  },
+  instanceHeaderTitleRow: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   instanceHeader: {
     color: '#8b949e',
@@ -3497,7 +3616,26 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.6,
-    flex: 1,
+    flexShrink: 1,
+  },
+  backendBadge: {
+    borderWidth: 1,
+    borderRadius: 4,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  backendBadgeText: {
+    fontFamily: MONO_FONT,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+  },
+  osTabBackendTag: {
+    fontFamily: MONO_FONT,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    opacity: 0.85,
   },
   launchTabBtn: {
     width: 28,
