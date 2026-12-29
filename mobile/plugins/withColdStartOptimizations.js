@@ -1,7 +1,10 @@
+const fs = require('node:fs');
+const path = require('node:path');
 const {
   AndroidConfig,
   createRunOncePlugin,
   withAndroidManifest,
+  withDangerousMod,
   withGradleProperties,
 } = require('expo/config-plugins');
 
@@ -9,6 +12,10 @@ const TOOLS_NAMESPACE = 'http://schemas.android.com/tools';
 const FIREBASE_INIT_PROVIDER = 'com.google.firebase.provider.FirebaseInitProvider';
 const FIREBASE_INIT_AUTHORITY = '${applicationId}.firebaseinitprovider';
 const DOCUMENT_SCANNER_PROP = 'expo.camera.document-scanner-enabled';
+const RAW_KEEP_XML = `<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+  tools:keep="@raw/assets_*" />
+`;
 
 /**
  * Removes FirebaseInitProvider from the merged AndroidManifest.xml.
@@ -87,9 +94,31 @@ const withDisableCameraDocumentScanner = (config) =>
     return modConfig;
   });
 
+const withKeepExternalizedRawAssets = (config) =>
+  withDangerousMod(config, [
+    'android',
+    async (modConfig) => {
+      const rawDir = path.join(
+        modConfig.modRequest.platformProjectRoot,
+        'app',
+        'src',
+        'main',
+        'res',
+        'raw'
+      );
+      fs.mkdirSync(rawDir, { recursive: true });
+      const keepFile = path.join(rawDir, 'keep.xml');
+      if (!fs.existsSync(keepFile) || fs.readFileSync(keepFile, 'utf8') !== RAW_KEEP_XML) {
+        fs.writeFileSync(keepFile, RAW_KEEP_XML, 'utf8');
+      }
+      return modConfig;
+    },
+  ]);
+
 const withColdStartOptimizations = (config) => {
   config = withRemoveFirebaseInitProvider(config);
   config = withDisableCameraDocumentScanner(config);
+  config = withKeepExternalizedRawAssets(config);
   return config;
 };
 

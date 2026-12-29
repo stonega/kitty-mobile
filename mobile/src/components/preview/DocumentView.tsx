@@ -50,22 +50,28 @@ function Page({
     (['markdown', 'notebook'].includes(file.kind) && data.text.includes('mermaid'));
   const database = file.kind === 'sqlite';
   const [html, setHtml] = useState<string | null>(() => getCachedPreviewPage(p, diagram, database));
+  const htmlRef = useRef<string | null>(html);
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     const cached = getCachedPreviewPage(p, diagram, database);
     if (cached !== null) {
-      setHtml((prev) => {
-        if (prev !== cached) setLoaded(false);
-        return cached;
-      });
+      if (htmlRef.current !== cached) {
+        htmlRef.current = cached;
+        setLoaded(false);
+        setHtml(cached);
+      }
       return;
     }
     let cancelled = false;
+    htmlRef.current = null;
     setLoaded(false);
     setHtml(null);
     void loadPreviewPage(p, diagram, database)
       .then((nextHtml) => {
-        if (!cancelled) setHtml(nextHtml);
+        if (!cancelled) {
+          htmlRef.current = nextHtml;
+          setHtml(nextHtml);
+        }
       })
       .catch(() => {
         if (!cancelled) {

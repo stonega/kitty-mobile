@@ -355,8 +355,10 @@ export default function App() {
           const savedLanguage = readSettled(languageResult, () => getAppLanguageSync(), 'app language');
           const savedNotifications = readSettled(notificationsResult, () => getNotificationsEnabledSync(), 'notifications');
 
-          profilesRef.current = savedProfiles;
-          setProfiles(savedProfiles);
+          const latestProfiles =
+            profilesRef.current.length > 0 ? profilesRef.current : savedProfiles;
+          profilesRef.current = latestProfiles;
+          setProfiles(latestProfiles);
           setActiveProfileId(activeId);
           setHomeLayout(savedLayout);
           setDisplayMode(savedDisplay);
