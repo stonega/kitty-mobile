@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
+import { prefsStore } from './prefsStore';
 import { secureCollections } from './secureCollections';
 import { cloneDefaultShortcuts, normalizeShortcuts, type ShortcutItem } from './shortcuts';
 import {
@@ -104,22 +105,7 @@ const collectionKeys = new Set([
   KEY_CUSTOM_SLASH_COMMANDS,
 ]);
 
-async function setItem(key: string, value: string): Promise<void> {
-  try {
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.setItem(key, value);
-      }
-      return;
-    }
-    if (collectionKeys.has(key)) return await collections.set(key, value);
-    await SecureStore.setItemAsync(key, value);
-  } catch {
-    console.warn('Could not save preference', key);
-  }
-}
-
-async function getItem(key: string): Promise<string | null> {
+async function readLegacyItem(key: string): Promise<string | null> {
   try {
     if (Platform.OS === 'web') {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -134,16 +120,25 @@ async function getItem(key: string): Promise<string | null> {
   }
 }
 
+async function setItem(key: string, value: string): Promise<void> {
+  try {
+    await prefsStore.set(key, value);
+  } catch {
+    console.warn('Could not save preference', key);
+  }
+}
+
+async function getItem(key: string): Promise<string | null> {
+  try {
+    return await prefsStore.getOrMigrate(key, () => readLegacyItem(key));
+  } catch {
+    return null;
+  }
+}
+
 async function deleteItem(key: string): Promise<void> {
   try {
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        window.localStorage.removeItem(key);
-      }
-      return;
-    }
-    if (collectionKeys.has(key)) return await collections.set(key, null);
-    await SecureStore.deleteItemAsync(key);
+    await prefsStore.delete(key);
   } catch {
     console.warn('Could not remove preference', key);
   }
@@ -277,20 +272,26 @@ export async function removeLaunchCommandHistoryItem(command: string): Promise<s
   return next;
 }
 
-export async function loadTerminalTheme(): Promise<TerminalThemeId> {
-  const raw = await getItem(KEY_TERMINAL_THEME);
+function parseTerminalTheme(raw: string | null): TerminalThemeId {
   if (raw && VALID_THEME_IDS.has(raw)) {
     return raw as TerminalThemeId;
   }
   return 'kitty-sync';
 }
 
+export function getTerminalThemeSync(): TerminalThemeId {
+  return parseTerminalTheme(prefsStore.getSync(KEY_TERMINAL_THEME));
+}
+
+export async function loadTerminalTheme(): Promise<TerminalThemeId> {
+  return parseTerminalTheme(await getItem(KEY_TERMINAL_THEME));
+}
+
 export async function saveTerminalTheme(theme: TerminalThemeId): Promise<void> {
   await setItem(KEY_TERMINAL_THEME, theme);
 }
 
-export async function loadTerminalFontSize(): Promise<number> {
-  const raw = await getItem(KEY_TERMINAL_FONT_SIZE);
+function parseTerminalFontSize(raw: string | null): number {
   if (!raw) return DEFAULT_TERMINAL_FONT_SIZE;
   const parsed = Number.parseInt(raw, 10);
   if (
@@ -303,12 +304,25 @@ export async function loadTerminalFontSize(): Promise<number> {
   return DEFAULT_TERMINAL_FONT_SIZE;
 }
 
+export function getTerminalFontSizeSync(): number {
+  return parseTerminalFontSize(prefsStore.getSync(KEY_TERMINAL_FONT_SIZE));
+}
+
+export async function loadTerminalFontSize(): Promise<number> {
+  return parseTerminalFontSize(await getItem(KEY_TERMINAL_FONT_SIZE));
+}
+
 export async function saveTerminalFontSize(size: number): Promise<void> {
   const clamped = Math.max(
     MIN_TERMINAL_FONT_SIZE,
     Math.min(MAX_TERMINAL_FONT_SIZE, Math.round(size))
   );
   await setItem(KEY_TERMINAL_FONT_SIZE, String(clamped));
+}
+
+export function getKeepAwakeSync(): boolean {
+  const raw = prefsStore.getSync(KEY_KEEP_AWAKE);
+  return raw === '1' || raw === 'true';
 }
 
 export async function loadKeepAwake(): Promise<boolean> {
@@ -318,6 +332,10 @@ export async function loadKeepAwake(): Promise<boolean> {
 
 export async function saveKeepAwake(enabled: boolean): Promise<void> {
   await setItem(KEY_KEEP_AWAKE, enabled ? '1' : '0');
+}
+
+export function getVoiceFirstSync(): boolean {
+  return prefsStore.getSync(KEY_VOICE_FIRST) === '1';
 }
 
 export async function loadVoiceFirst(): Promise<boolean> {
@@ -344,6 +362,12 @@ export async function saveCaptureSince(time: number): Promise<void> {
   await setItem(KEY_CAPTURE_SINCE, String(time));
 }
 
+export function getNotificationsEnabledSync(): boolean {
+  const raw = prefsStore.getSync(KEY_NOTIFICATIONS_ENABLED);
+  if (raw === null) return true;
+  return raw === '1' || raw === 'true';
+}
+
 export async function loadNotificationsEnabled(): Promise<boolean> {
   const raw = await getItem(KEY_NOTIFICATIONS_ENABLED);
   if (raw === null) return true;
@@ -354,14 +378,21 @@ export async function saveNotificationsEnabled(enabled: boolean): Promise<void> 
   await setItem(KEY_NOTIFICATIONS_ENABLED, enabled ? '1' : '0');
 }
 
-export async function loadShortcuts(): Promise<ShortcutItem[]> {
-  const raw = await getItem(KEY_SHORTCUTS);
+function parseShortcuts(raw: string | null): ShortcutItem[] {
   if (!raw) return cloneDefaultShortcuts();
   try {
     return normalizeShortcuts(JSON.parse(raw));
   } catch {
     return cloneDefaultShortcuts();
   }
+}
+
+export function getShortcutsSync(): ShortcutItem[] {
+  return parseShortcuts(prefsStore.getSync(KEY_SHORTCUTS));
+}
+
+export async function loadShortcuts(): Promise<ShortcutItem[]> {
+  return parseShortcuts(await getItem(KEY_SHORTCUTS));
 }
 
 export async function saveShortcuts(items: ShortcutItem[]): Promise<void> {

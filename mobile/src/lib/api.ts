@@ -6,7 +6,12 @@ import type {
   TerminalThemeColors,
 } from '../types/kitty';
 import { getServerUrls, isLanUrl, isTailnet } from './serverProfiles.ts';
-import { DeviceUnreachableError, resolveDevice, type VerifiedRoutes } from './deviceRoutes.ts';
+import {
+  DeviceUnreachableError,
+  resolveDevice,
+  type ResolveDeviceOptions,
+  type VerifiedRoutes,
+} from './deviceRoutes.ts';
 import { rememberVerifiedEndpoint } from './endpointCache.ts';
 export { isLanUrl } from './serverProfiles.ts';
 
@@ -16,6 +21,7 @@ function normalizeBaseUrl(url: string): string {
 
 const LAN_PROBE_TIMEOUT_MS = 650;
 const REMOTE_PROBE_TIMEOUT_MS = 1500;
+const MANUAL_LAN_PREFERENCE_WINDOW_MS = 150;
 
 export interface ResolvedEndpoint {
   url: string;
@@ -26,21 +32,33 @@ export interface ResolvedEndpoint {
 
 function probeEndpoints(
   urls: string[],
-  timeoutMs: number
+  timeoutMs: number,
+  externalSignal?: AbortSignal
 ): Promise<{ url: string; latencyMs: number } | undefined> {
   if (!urls.length) return Promise.resolve(undefined);
   // All LAN candidates share one deadline. Stop as soon as one bridge responds.
   return new Promise((resolve) => {
     const controller = new AbortController();
     const startedAt = Date.now();
-    const timer = setTimeout(() => finish(), timeoutMs);
     let pending = urls.length;
+
+    const onExternalAbort = () => finish();
+    const timer = setTimeout(() => finish(), timeoutMs);
 
     function finish(url?: string) {
       if (controller.signal.aborted) return;
       clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
       controller.abort();
       resolve(url ? { url, latencyMs: Math.max(1, Date.now() - startedAt) } : undefined);
+    }
+
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        finish();
+        return;
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
     }
 
     for (const url of urls) {
@@ -67,9 +85,12 @@ export async function resolveForPairing(cfg: ServerConfig, isNew: boolean) {
   }
 }
 
-export async function resolveBestEndpoint(cfg: ServerConfig): Promise<ResolvedEndpoint> {
+export async function resolveBestEndpoint(
+  cfg: ServerConfig,
+  options?: ResolveDeviceOptions
+): Promise<ResolvedEndpoint> {
   if (cfg.deviceId) {
-    const resolved = await resolveDevice(cfg);
+    const resolved = await resolveDevice(cfg, false, options);
     rememberVerifiedEndpoint(cfg, resolved);
     return resolved;
   }
@@ -83,6 +104,83 @@ export async function resolveBestEndpoint(cfg: ServerConfig): Promise<ResolvedEn
     if (probed) rememberVerifiedEndpoint(cfg, resolved);
     return resolved;
   }
+
+  const hintOrigin =
+    options?.lastRouteHint?.routeKind === 'remote'
+      ? normalizeBaseUrl(options.lastRouteHint.origin)
+      : '';
+  let remoteOrigin = '';
+  if (remoteUrl) {
+    try {
+      remoteOrigin = new URL(remoteUrl).origin;
+    } catch {
+      remoteOrigin = normalizeBaseUrl(remoteUrl);
+    }
+  }
+  if (hintOrigin && remoteUrl && localUrls.length > 0 && hintOrigin === remoteOrigin) {
+    const startedAt = Date.now();
+    const lanCancel = new AbortController();
+    const remoteCancel = new AbortController();
+    const lanPromise = probeEndpoints(localUrls, LAN_PROBE_TIMEOUT_MS, lanCancel.signal);
+    const remotePromise = probeEndpoints([remoteUrl], REMOTE_PROBE_TIMEOUT_MS, remoteCancel.signal);
+    const winner = await Promise.race([
+      lanPromise.then((result) => ({ kind: 'lan' as const, result })),
+      remotePromise.then((result) => ({ kind: 'remote' as const, result })),
+    ]);
+    if (winner.kind === 'lan') {
+      if (winner.result) {
+        remoteCancel.abort();
+        const resolved: ResolvedEndpoint = { ...winner.result, route: 'lan' };
+        rememberVerifiedEndpoint(cfg, resolved);
+        return resolved;
+      }
+      const remoteResult = await remotePromise;
+      if (remoteResult) {
+        const resolved: ResolvedEndpoint = { ...remoteResult, route: 'remote' };
+        rememberVerifiedEndpoint(cfg, resolved);
+        return resolved;
+      }
+    } else if (winner.result) {
+      const remainingLanWindow = Math.max(0, MANUAL_LAN_PREFERENCE_WINDOW_MS - (Date.now() - startedAt));
+      let lanWithinWindow: Awaited<typeof lanPromise> = undefined;
+      if (remainingLanWindow > 0) {
+        lanWithinWindow = await new Promise<Awaited<typeof lanPromise>>((resolve) => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              resolve(undefined);
+            }
+          }, remainingLanWindow);
+          void lanPromise.then((result) => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve(result);
+            }
+          });
+        });
+      }
+      if (lanWithinWindow) {
+        const resolved: ResolvedEndpoint = { ...lanWithinWindow, route: 'lan' };
+        rememberVerifiedEndpoint(cfg, resolved);
+        return resolved;
+      }
+      lanCancel.abort();
+      const resolved: ResolvedEndpoint = { ...winner.result, route: 'remote' };
+      rememberVerifiedEndpoint(cfg, resolved);
+      return resolved;
+    } else {
+      const lanResult = await lanPromise;
+      if (lanResult) {
+        const resolved: ResolvedEndpoint = { ...lanResult, route: 'lan' };
+        rememberVerifiedEndpoint(cfg, resolved);
+        return resolved;
+      }
+    }
+    return { url: remoteUrl, route: 'remote' };
+  }
+
   const lan = await probeEndpoints(localUrls, LAN_PROBE_TIMEOUT_MS);
   if (lan) {
     const resolved: ResolvedEndpoint = { ...lan, route: 'lan' };

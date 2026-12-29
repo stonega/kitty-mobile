@@ -1,14 +1,55 @@
-import { ed25519 } from '@noble/curves/ed25519.js';
-import { hmac } from '@noble/hashes/hmac.js';
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import type { ServerConfig, ServerProfile } from '../types/kitty';
+import type { LastRouteHint } from './prefsStore.ts';
 import { deviceConfig, deviceOrigin, isLanUrl, isQuickTunnel, isTailnet } from './serverProfiles.ts';
 
 export interface VerifiedRoutes {
   config: ServerConfig;
   name: string;
 }
+
+export interface ResolveDeviceOptions {
+  lastRouteHint?: LastRouteHint | null;
+}
+
+interface NobleCrypto {
+  ed25519: typeof import('@noble/curves/ed25519.js').ed25519;
+  hmac: typeof import('@noble/hashes/hmac.js').hmac;
+  sha256: typeof import('@noble/hashes/sha2.js').sha256;
+  bytesToHex: typeof import('@noble/hashes/utils.js').bytesToHex;
+  hexToBytes: typeof import('@noble/hashes/utils.js').hexToBytes;
+  utf8ToBytes: typeof import('@noble/hashes/utils.js').utf8ToBytes;
+}
+
+let cachedCrypto: NobleCrypto | null = null;
+
+async function loadCrypto(): Promise<NobleCrypto> {
+  if (cachedCrypto) return cachedCrypto;
+  if (typeof require === 'function') {
+    const { ed25519 } = require('@noble/curves/ed25519.js') as typeof import('@noble/curves/ed25519.js');
+    const { hmac } = require('@noble/hashes/hmac.js') as typeof import('@noble/hashes/hmac.js');
+    const { sha256 } = require('@noble/hashes/sha2.js') as typeof import('@noble/hashes/sha2.js');
+    const { bytesToHex, hexToBytes, utf8ToBytes } = require('@noble/hashes/utils.js') as typeof import('@noble/hashes/utils.js');
+    cachedCrypto = { ed25519, hmac, sha256, bytesToHex, hexToBytes, utf8ToBytes };
+    return cachedCrypto;
+  }
+  const [curves, hmacMod, sha2Mod, utilsMod] = await Promise.all([
+    import('@noble/curves/ed25519.js'),
+    import('@noble/hashes/hmac.js'),
+    import('@noble/hashes/sha2.js'),
+    import('@noble/hashes/utils.js'),
+  ]);
+  cachedCrypto = {
+    ed25519: curves.ed25519,
+    hmac: hmacMod.hmac,
+    sha256: sha2Mod.sha256,
+    bytesToHex: utilsMod.bytesToHex,
+    hexToBytes: utilsMod.hexToBytes,
+    utf8ToBytes: utilsMod.utf8ToBytes,
+  };
+  return cachedCrypto;
+}
+
+const LAN_PREFERENCE_WINDOW_MS = 150;
 
 let sequence = 0;
 
@@ -20,6 +61,7 @@ export class DeviceUnreachableError extends Error {}
 // sending the bearer credential, and verify the device before using the URL.
 export async function verifyRoutes(cfg: ServerConfig, origin: string, signal: AbortSignal): Promise<VerifiedRoutes> {
   if (!cfg.deviceId || deviceOrigin(origin) !== origin) throw new Error('Invalid device origin');
+  const { ed25519, hmac, sha256, bytesToHex, hexToBytes, utf8ToBytes } = await loadCrypto();
   const mac = (value: string) => bytesToHex(hmac(sha256, utf8ToBytes(cfg.token), utf8ToBytes(value)));
   const nonce = mac(`kitty-nonce-v2\n${Date.now()}\n${++sequence}\n${Math.random()}`);
   const proof = mac(`kitty-routes-v2\n${nonce}\n${origin}`);
@@ -48,7 +90,11 @@ export async function verifyRoutes(cfg: ServerConfig, origin: string, signal: Ab
   };
 }
 
-export async function resolveDevice(cfg: ServerConfig, remoteOnly = false) {
+export async function resolveDevice(
+  cfg: ServerConfig,
+  remoteOnly = false,
+  options?: ResolveDeviceOptions,
+) {
   const localUrls = remoteOnly ? [] : cfg.localUrls ?? (cfg.localUrl ? [cfg.localUrl] : []);
   const remotes = cfg.remoteUrls ?? [];
   const publicUrls = remotes.filter(url => !isTailnet(url));
@@ -58,12 +104,21 @@ export async function resolveDevice(cfg: ServerConfig, remoteOnly = false) {
   let attempted = 0;
   // Race only addresses in the same tier. A reachable LAN should never
   // require a request through a VPN or public tunnel.
-  async function probe(route: 'lan' | 'remote', urls: string[]) {
+  async function probe(route: 'lan' | 'remote', urls: string[], externalSignal?: AbortSignal) {
     if (!urls.length) return null;
     attempted += urls.length;
     const controller = new AbortController();
     const started = Date.now();
     const timer = setTimeout(() => controller.abort(), route === 'lan' ? 1000 : 3000);
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        clearTimeout(timer);
+        controller.abort();
+        return null;
+      }
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
     try {
       return await Promise.any(urls.map(async url => {
         const verified = await verifyRoutes(cfg, url, controller.signal).catch(error => {
@@ -78,6 +133,7 @@ export async function resolveDevice(cfg: ServerConfig, remoteOnly = false) {
       return null;
     } finally {
       clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
       controller.abort();
     }
   }
@@ -89,12 +145,81 @@ export async function resolveDevice(cfg: ServerConfig, remoteOnly = false) {
     }
     throw new Error('Cannot verify this device. Scan a new pairing QR to reconnect.');
   }
-  const lan = await probe('lan', localUrls);
-  if (lan) return lan;
+
+  // On cold start when the last known good route was remote (e.g. Tailscale or
+  // Cloudflare while off home Wi-Fi), probe LAN and that last-known-good remote
+  // in parallel, giving LAN a short preference window so LAN still wins on home
+  // Wi-Fi without blocking 1000ms on cellular. Always require full Ed25519 verification.
+  const hintOrigin =
+    !remoteOnly && options?.lastRouteHint?.routeKind === 'remote'
+      ? deviceOrigin(options.lastRouteHint.origin)
+      : '';
+  const validHintRemote = hintOrigin && remotes.includes(hintOrigin) ? hintOrigin : '';
+  const probedRemoteUrls = new Set<string>();
+
+  if (validHintRemote && localUrls.length > 0) {
+    probedRemoteUrls.add(validHintRemote);
+    const startedAt = Date.now();
+    const lanCancel = new AbortController();
+    const remoteCancel = new AbortController();
+    const lanPromise = probe('lan', localUrls, lanCancel.signal);
+    const remotePromise = probe('remote', [validHintRemote], remoteCancel.signal);
+
+    const winner = await Promise.race([
+      lanPromise.then(result => ({ kind: 'lan' as const, result })),
+      remotePromise.then(result => ({ kind: 'remote' as const, result })),
+    ]);
+
+    if (winner.kind === 'lan') {
+      if (winner.result) {
+        remoteCancel.abort();
+        return winner.result;
+      }
+      const remoteResult = await remotePromise;
+      if (remoteResult) {
+        const discovered = remoteResult.verified.config.localUrls?.filter(url => !localUrls.includes(url));
+        return (await probe('lan', discovered ?? [])) ?? remoteResult;
+      }
+    } else if (winner.result) {
+      const remainingLanWindow = Math.max(0, LAN_PREFERENCE_WINDOW_MS - (Date.now() - startedAt));
+      let lanWithinWindow: Awaited<typeof lanPromise> = null;
+      if (remainingLanWindow > 0) {
+        lanWithinWindow = await new Promise<Awaited<typeof lanPromise>>(resolve => {
+          let settled = false;
+          const timer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              resolve(null);
+            }
+          }, remainingLanWindow);
+          void lanPromise.then(result => {
+            if (!settled) {
+              settled = true;
+              clearTimeout(timer);
+              resolve(result);
+            }
+          });
+        });
+      }
+      if (lanWithinWindow) {
+        return lanWithinWindow;
+      }
+      lanCancel.abort();
+      const discovered = winner.result.verified.config.localUrls?.filter(url => !localUrls.includes(url));
+      return (await probe('lan', discovered ?? [])) ?? winner.result;
+    } else {
+      const lanResult = await lanPromise;
+      if (lanResult) return lanResult;
+    }
+  } else {
+    const lan = await probe('lan', localUrls);
+    if (lan) return lan;
+  }
+
   for (const urls of [
-    remotes.filter(isTailnet),
-    publicUrls.filter(url => !isQuickTunnel(url)),
-    publicUrls.filter(isQuickTunnel),
+    remotes.filter(url => isTailnet(url) && !probedRemoteUrls.has(url)),
+    publicUrls.filter(url => !isQuickTunnel(url) && !probedRemoteUrls.has(url)),
+    publicUrls.filter(url => isQuickTunnel(url) && !probedRemoteUrls.has(url)),
   ]) {
     const remote = await probe('remote', urls);
     if (!remote) continue;
@@ -114,7 +239,7 @@ type DeviceConnection = Awaited<ReturnType<typeof resolveDevice>>;
 
 // Replace the advertised set, including withdrawn LAN addresses. The device
 // cannot change the user's name or credentials.
-function syncedProfile(profile: ServerProfile, { config }: VerifiedRoutes): ServerProfile {
+export function syncedProfile(profile: ServerProfile, { config }: VerifiedRoutes): ServerProfile {
   if (JSON.stringify(config.localUrls) === JSON.stringify(profile.localUrls) &&
       JSON.stringify(config.remoteUrls) === JSON.stringify(profile.remoteUrls) &&
       JSON.stringify(config.cloudflareNamed) === JSON.stringify(profile.cloudflareNamed) &&
@@ -126,10 +251,12 @@ export async function refreshPairedProfiles(
   profiles: ServerProfile[],
   activeId: string,
   onActive: (result: DeviceConnection) => void,
+  options?: { skipActive?: boolean },
 ): Promise<ServerProfile[]> {
   const next = await Promise.all(profiles.map(async profile => {
     if (!profile.deviceId) return profile;
     const active = profile.id === activeId;
+    if (active && options?.skipActive) return profile;
     // Inactive computers can advertise their new LAN over a remote route.
     // Don't probe old private addresses on the phone's current Wi-Fi for them.
     if (!active && !profile.remoteUrls?.length) return profile;
