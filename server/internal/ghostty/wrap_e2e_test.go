@@ -3,12 +3,23 @@
 package ghostty
 
 import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"fmt"
+	"image/color"
+	"image/png"
 	"net"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/stonega/kitty-mobile/server/internal/backend"
+	ansikitty "github.com/charmbracelet/x/ansi/kitty"
+	"golang.org/x/sys/unix"
 )
 
 // TestWrapSessionLivePTYEndToEnd spawns a real PTY + /bin/sh through
@@ -346,4 +357,313 @@ func TestWrapSessionOuterStdinEOFCleansUpSocket(t *testing.T) {
 	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
 		t.Fatalf("expected wrapper socket %s to be removed after outer stdin EOF, stat err=%v", sockPath, err)
 	}
+}
+
+// TestWrapSessionLiveColorsAndStrayKeystrokesE2E connects StartWrapSession to
+// a real outer PTY (raw mode active), answers the OSC 10/11/12 + OSC 4(0..15)
+// probe with interleaved user keystrokes and a DA1 sentinel, and verifies
+// GhosttyBackend.GetColors returns the live theme while the child shell
+// receives the typed keystrokes cleanly without OSC garbage.
+func TestWrapSessionLiveColorsAndStrayKeystrokesE2E(t *testing.T) {
+	sockDir, err := os.MkdirTemp("/tmp", "km-gh-col-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	outerMaster, outerSlave, _, err := openPTY()
+	if err != nil {
+		t.Fatalf("openPTY outer: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = outerMaster.Close()
+		_ = outerSlave.Close()
+	})
+	_ = setWinSize(int(outerSlave.Fd()), &unix.Winsize{
+		Col: 80, Row: 24, Xpixel: 800, Ypixel: 480,
+	})
+
+	// Simulate Ghostty responding to OSC color queries + DA1, with user typing
+	// during the probe window.
+	probeReplied := make(chan struct{})
+	go func() {
+		var acc bytes.Buffer
+		buf := make([]byte, 4096)
+		replied := false
+		for {
+			n, rerr := outerMaster.Read(buf)
+			if n > 0 && !replied {
+				acc.Write(buf[:n])
+				if strings.Contains(acc.String(), "\x1b[c") {
+					replied = true
+					reply := "\x1b]10;rgb:d8d8/dede/e9e9\x1b\\" +
+						"echo " +
+						"\x1b]11;rgb:2e2e/3434/4040\x1b\\" +
+						"\x1b]12;rgb:8888/c0c0/d0d0\x1b\\" +
+						"\x1b]4;0;rgb:3b3b/4242/5252\x1b\\" +
+						"\x1b]4;1;rgb:bfbf/6161/6a6a\x1b\\" +
+						"\x1b]4;15;rgb:ecec/efef/f4f4\x1b\\" +
+						"STRAY_KEY_OK\r" +
+						"\x1b[?62;22c"
+					_, _ = outerMaster.Write([]byte(reply))
+					close(probeReplied)
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	start := time.Now()
+	sess, err := StartWrapSession(WrapOptions{
+		Command:           "/bin/sh",
+		IsCustom:          true,
+		SockDir:           sockDir,
+		Stdin:             outerSlave,
+		Stdout:            outerSlave,
+		Cwd:               t.TempDir(),
+		Env:               []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "PS1=$ "},
+		ColorProbeTimeout: 500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("StartWrapSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	if elapsed := time.Since(start); elapsed > 400*time.Millisecond {
+		t.Fatalf("expected fast DA1 early stop, StartWrapSession took %v", elapsed)
+	}
+	<-probeReplied
+
+	b := NewBackend()
+	b.sockDir = sockDir
+	b.disableAppleScript = true
+
+	ctx := t.Context()
+	insts, err := b.ListInstances(ctx)
+	if err != nil || len(insts) != 1 {
+		t.Fatalf("ListInstances: %+v, %v", insts, err)
+	}
+	winID := insts[0].OSWindows[0].Tabs[0].Windows[0].ID
+
+	colors, err := b.GetColors(ctx, DefaultTarget, winID)
+	if err != nil || colors == nil {
+		t.Fatalf("GetColors = %+v, %v", colors, err)
+	}
+	if colors.Foreground != "#d8dee9" || colors.Background != "#2e3440" || colors.Cursor != "#88c0d0" ||
+		colors.Black != "#3b4252" || colors.Red != "#bf616a" || colors.BrightWhite != "#eceff4" {
+		t.Fatalf("unexpected live Ghostty colors: %+v", colors)
+	}
+
+	// Verify stray user keystrokes typed during the probe reached /bin/sh cleanly.
+	deadline := time.Now().Add(4 * time.Second)
+	var lastScreen string
+	for time.Now().Before(deadline) {
+		txt, err := b.GetText(ctx, DefaultTarget, winID, "screen", false, false)
+		if err == nil {
+			lastScreen = txt
+			if strings.Contains(txt, "STRAY_KEY_OK") {
+				break
+			}
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+	if !strings.Contains(lastScreen, "STRAY_KEY_OK") {
+		t.Fatalf("expected buffered stray keystrokes to run in child shell; screen:\n%q", lastScreen)
+	}
+	if strings.Contains(lastScreen, "rgb:") {
+		t.Fatalf("OSC color garbage leaked into child shell:\n%q", lastScreen)
+	}
+}
+
+// TestWrapSessionLiveGraphicsAndWatchE2E verifies live PTY Kitty Graphics
+// Protocol interception (t=d PNG, t=t temp file unlinked by outer Ghostty the
+// instant ST reaches stdout, a=t + a=p + a=d, and U=1 Unicode placeholders)
+// together with GhosttyBackend.WatchGraphics emit and clear events.
+func TestWrapSessionLiveGraphicsAndWatchE2E(t *testing.T) {
+	sockDir, err := os.MkdirTemp("/tmp", "km-gh-gfx-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = outR.Close()
+		_ = outW.Close()
+	})
+
+	// Simulate Ghostty unlinking a t=t temp file the instant the terminating ST
+	// reaches outer stdout — proving wrap reads t=t BEFORE forwarding to stdout.
+	tempImgDir := t.TempDir()
+	tempImgPath := filepath.Join(tempImgDir, "tty-graphics-protocol-e2e.png")
+	redPNG := makeTestPNG(t, 20, 40, color.NRGBA{R: 255, G: 0, B: 0, A: 255})
+	greenPNG := makeTestPNG(t, 30, 40, color.NRGBA{R: 0, G: 255, B: 0, A: 255})
+	bluePNG := makeTestPNG(t, 20, 40, color.NRGBA{R: 0, G: 0, B: 255, A: 255})
+	if err := os.WriteFile(tempImgPath, greenPNG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tempPathB64 := base64.StdEncoding.EncodeToString([]byte(tempImgPath))
+
+	var (
+		unlinkedMu sync.Mutex
+		unlinked   bool
+	)
+	go func() {
+		var acc bytes.Buffer
+		buf := make([]byte, 8192)
+		for {
+			n, rerr := outR.Read(buf)
+			if n > 0 {
+				acc.Write(buf[:n])
+				if strings.Contains(acc.String(), tempPathB64+"\x1b\\") {
+					unlinkedMu.Lock()
+					if !unlinked {
+						unlinked = true
+						_ = os.Remove(tempImgPath)
+					}
+					unlinkedMu.Unlock()
+				}
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
+	sess, err := StartWrapSession(WrapOptions{
+		Command:      "/bin/sh",
+		IsCustom:     true,
+		SockDir:      sockDir,
+		Stdout:       outW,
+		Cols:         80,
+		Rows:         24,
+		CellWidthPx:  10,
+		CellHeightPx: 20,
+		Cwd:          tempImgDir,
+		Env:          []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=en_US.UTF-8", "LC_CTYPE=UTF-8", "PS1=$ "},
+		NoRawMode:    true,
+	})
+	if err != nil {
+		t.Fatalf("StartWrapSession: %v", err)
+	}
+	t.Cleanup(func() { sess.Close() })
+
+	b := NewBackend()
+	b.sockDir = sockDir
+	b.disableAppleScript = true
+	b.graphicsPollInterval = 25 * time.Millisecond
+
+	ctx := t.Context()
+	insts, err := b.ListInstances(ctx)
+	if err != nil || len(insts) != 1 {
+		t.Fatalf("ListInstances: %+v, %v", insts, err)
+	}
+	winID := insts[0].OSWindows[0].Tabs[0].Windows[0].ID
+
+	updates := make(chan *backend.Graphics, 32)
+	watchCtx, watchCancel := context.WithCancel(ctx)
+	watchDone := make(chan struct{})
+	defer func() {
+		watchCancel()
+		<-watchDone
+	}()
+	go func() {
+		defer close(watchDone)
+		b.WatchGraphics(watchCtx, DefaultTarget, winID, func(g *backend.Graphics) error {
+			updates <- g
+			return nil
+		})
+	}()
+
+	waitEvent := func(wantNonNil bool, desc string) *backend.Graphics {
+		t.Helper()
+		deadline := time.After(4 * time.Second)
+		for {
+			select {
+			case g := <-updates:
+				if (g != nil) == wantNonNil {
+					return g
+				}
+			case <-deadline:
+				t.Fatalf("timed out waiting for WatchGraphics %s (wantNonNil=%v)", desc, wantNonNil)
+				return nil
+			}
+		}
+	}
+
+	runShell := func(shCmd string) {
+		t.Helper()
+		if err := b.SendText(ctx, DefaultTarget, winID, shCmd, "no"); err != nil {
+			t.Fatalf("SendText %q: %v", shCmd, err)
+		}
+		if err := b.SendKey(ctx, DefaultTarget, winID, []string{"enter"}); err != nil {
+			t.Fatalf("SendKey enter: %v", err)
+		}
+	}
+
+	// 1. Direct PNG (t=d, a=T).
+	redB64 := base64.StdEncoding.EncodeToString(redPNG)
+	runShell(fmt.Sprintf(`printf '\033[1;1H\033_Ga=T,f=100,i=1,C=1;%s\033\\'`, redB64))
+	g1 := waitEvent(true, "direct PNG")
+	if g1.Width != 2 || g1.Height != 2 {
+		t.Fatalf("unexpected direct PNG bounds: %+v", g1)
+	}
+
+	// 2. Clear via a=d,d=A -> WatchGraphics emits nil.
+	runShell(`printf '\033_Ga=d,d=A\033\\'`)
+	waitEvent(false, "clear after direct PNG")
+
+	// 3. t=t temp file (unlinked immediately by simulated outer Ghostty upon receiving ST).
+	runShell(fmt.Sprintf(`printf '\033[2;3H\033_Ga=T,f=100,t=t,i=2,C=1;%s\033\\'`, tempPathB64))
+	g2 := waitEvent(true, "t=t temp file")
+	if g2.X != 2 || g2.Y != 1 || g2.Width != 3 || g2.Height != 2 {
+		t.Fatalf("unexpected t=t bounds: %+v", g2)
+	}
+	img2, err := png.Decode(bytes.NewReader(g2.PNG))
+	if err != nil {
+		t.Fatalf("decode t=t composite: %v", err)
+	}
+	if px := color.NRGBAModel.Convert(img2.At(10, 10)); px != (color.NRGBA{G: 255, A: 255}) {
+		t.Fatalf("unexpected t=t green pixel: %v", px)
+	}
+	// Confirm simulated Ghostty did unlink it afterwards.
+	unlinkedMu.Lock()
+	wasUnlinked := unlinked
+	unlinkedMu.Unlock()
+	if !wasUnlinked {
+		t.Fatal("expected simulated outer Ghostty to have unlinked t=t file after receiving ST")
+	}
+
+	// Clear before U=1 test.
+	runShell(`printf '\033_Ga=d,d=A\033\\'`)
+	waitEvent(false, "clear after t=t")
+
+	// 4. U=1 Unicode placeholder + CSI 2J screen clear.
+	blueB64 := base64.StdEncoding.EncodeToString(bluePNG)
+	ph := string(ansikitty.Placeholder)
+	r0 := string(ansikitty.Diacritic(0))
+	r1 := string(ansikitty.Diacritic(1))
+	c0 := string(ansikitty.Diacritic(0))
+	runShell(fmt.Sprintf(`printf '\033_Ga=T,f=100,U=1,i=7,c=2,r=2;%s\033\\'`, blueB64))
+	runShell(fmt.Sprintf(`printf '\033[38;5;7m\033[3;5H%s%s%s%s\033[4;5H%s%s%s%s\033[0m'`, ph, r0, c0, ph, ph, r1, c0, ph))
+	g3 := waitEvent(true, "U=1 placeholder")
+	if g3.X != 4 || g3.Y != 2 || g3.Width != 2 || g3.Height != 2 {
+		t.Fatalf("unexpected U=1 bounds: %+v", g3)
+	}
+	img3, err := png.Decode(bytes.NewReader(g3.PNG))
+	if err != nil {
+		t.Fatalf("decode U=1 composite: %v", err)
+	}
+	if px := color.NRGBAModel.Convert(img3.At(5, 5)); px != (color.NRGBA{B: 255, A: 255}) {
+		t.Fatalf("unexpected U=1 blue pixel: %v", px)
+	}
+
+	// Clear screen via CSI 2J -> WatchGraphics emits nil.
+	runShell(`printf '\033[2J'`)
+	waitEvent(false, "clear after CSI 2J")
 }

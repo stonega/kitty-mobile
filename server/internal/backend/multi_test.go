@@ -146,7 +146,7 @@ func TestMultiBackendDispatchAndCapabilities(t *testing.T) {
 		t.Fatal("expected Kitty target to have colors and graphics")
 	}
 	ghCaps := mb.CapabilitiesFor("ghostty:local")
-	if !ghCaps.ANSICapture || !ghCaps.Scrollback || ghCaps.Colors || ghCaps.Graphics || !ghCaps.Splits {
+	if !ghCaps.ANSICapture || !ghCaps.Scrollback || !ghCaps.Colors || !ghCaps.Graphics || !ghCaps.Splits {
 		t.Fatalf("unexpected ghostty capabilities: %+v", ghCaps)
 	}
 	tmuxCaps := mb.CapabilitiesFor("tmux:/tmp/tmux-501/default")
@@ -161,7 +161,7 @@ func TestMultiBackendDispatchAndCapabilities(t *testing.T) {
 	if instances[0].Backend != "kitty" || instances[0].Capabilities == nil || !instances[0].Capabilities.Graphics {
 		t.Fatalf("unexpected kitty instance metadata: %+v", instances[0])
 	}
-	if instances[1].Backend != "ghostty" || instances[1].Capabilities == nil || instances[1].Capabilities.Graphics || !instances[1].Capabilities.ANSICapture {
+	if instances[1].Backend != "ghostty" || instances[1].Capabilities == nil || !instances[1].Capabilities.Graphics || !instances[1].Capabilities.Colors || !instances[1].Capabilities.ANSICapture {
 		t.Fatalf("unexpected ghostty instance metadata: %+v", instances[1])
 	}
 	if instances[2].Backend != "tmux" || instances[2].Capabilities == nil || instances[2].Capabilities.Graphics || !instances[2].Capabilities.ANSICapture {
@@ -181,8 +181,8 @@ func TestMultiBackendDispatchAndCapabilities(t *testing.T) {
 	if err != nil || txt != "kitty-screen" {
 		t.Fatalf("GetText kitty = %q, %v", txt, err)
 	}
-	if _, err := mb.GetColors(t.Context(), "ghostty:local", 1); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("expected ErrUnsupported for ghostty GetColors, got %v", err)
+	if cols, err := mb.GetColors(t.Context(), "ghostty:local", 1); err != nil || cols == nil || cols.Background != "#000000" {
+		t.Fatalf("GetColors ghostty = %+v, %v", cols, err)
 	}
 	if _, err := mb.GetColors(t.Context(), "tmux:/tmp/tmux-501/default", 1); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("expected ErrUnsupported for tmux GetColors, got %v", err)

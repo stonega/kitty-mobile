@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/url"
 	"os"
@@ -22,25 +23,29 @@ import (
 
 	"charm.land/cvt"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/stonega/kitty-mobile/server/internal/backend"
 	"golang.org/x/term"
 )
 
 // WrapOptions configures a `kitty-bridge wrap` PTY proxy session.
 // Zero values use sensible defaults from the current process environment.
 type WrapOptions struct {
-	Command   string
-	Args      []string
-	IsCustom  bool // true when explicit `-- <cmd>` was passed
-	SockDir   string
-	Stdin     *os.File
-	Stdout    *os.File
-	OuterTTY  string
-	LaunchID  string
-	Cols      int
-	Rows      int
-	Cwd       string
-	Env       []string
-	NoRawMode bool
+	Command           string
+	Args              []string
+	IsCustom          bool // true when explicit `-- <cmd>` was passed
+	SockDir           string
+	Stdin             *os.File
+	Stdout            *os.File
+	OuterTTY          string
+	LaunchID          string
+	Cols              int
+	Rows              int
+	CellWidthPx       float64
+	CellHeightPx      float64
+	Cwd               string
+	Env               []string
+	NoRawMode         bool
+	ColorProbeTimeout time.Duration
 }
 
 // ParseWrapArgs splits arguments after `kitty-bridge wrap`.
@@ -84,9 +89,13 @@ type WrapSession struct {
 
 	emuMu sync.Mutex
 	emu   *cvt.Emulator
+	gfx   *graphicsTracker
 
 	writeMu  sync.Mutex
 	stdoutMu sync.Mutex
+
+	colorsMu sync.RWMutex
+	colors   *backend.ThemeColors
 
 	metaMu         sync.RWMutex
 	meta           wrapperMeta
@@ -171,7 +180,13 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 		}
 	}()
 
-	syncInitialWinSize(master, stdin, cols, rows)
+	cellW, cellH := syncInitialWinSize(master, stdin, cols, rows)
+	if opts.CellWidthPx > 0 {
+		cellW = opts.CellWidthPx
+	}
+	if opts.CellHeightPx > 0 {
+		cellH = opts.CellHeightPx
+	}
 
 	cwd := opts.Cwd
 	if cwd == "" {
@@ -213,6 +228,8 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 
 	emu := cvt.NewEmulator(cols, rows)
 	emu.SetScrollbackSize(cvt.DefaultScrollbackSize)
+	emu.SetCellSize(max(1, int(math.Round(cellW))), max(1, int(math.Round(cellH))))
+	gfx := newGraphicsTracker(cellW, cellH)
 
 	sess := &WrapSession{
 		sockPath: sockPath,
@@ -221,6 +238,7 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 		cmd:      cmd,
 		listener: listener,
 		emu:      emu,
+		gfx:      gfx,
 		stdinFd:  -1,
 		stopCh:   make(chan struct{}),
 		ioDone:   make(chan struct{}),
@@ -285,7 +303,29 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 		_, _ = io.Copy(io.Discard, emu)
 	}()
 
+	// Put outer stdin into raw mode and probe live terminal theme colors via
+	// OSC 10/11/12 + OSC 4(0..15) + DA1 sentinel right BEFORE spawning the
+	// child shell. Any non-response user keystrokes typed during the brief
+	// probe are buffered and forwarded to the child PTY once spawned.
+	var initialInput []byte
+	if !opts.NoRawMode && stdin != nil && term.IsTerminal(int(stdin.Fd())) {
+		if st, err := term.MakeRaw(int(stdin.Fd())); err == nil {
+			sess.stdinFd = int(stdin.Fd())
+			sess.savedState = st
+			if stdout != nil {
+				probed, leftover := probeTerminalColors(int(stdin.Fd()), stdout, opts.ColorProbeTimeout)
+				if probed != nil {
+					sess.colorsMu.Lock()
+					sess.colors = probed
+					sess.colorsMu.Unlock()
+				}
+				initialInput = leftover
+			}
+		}
+	}
+
 	if err := cmd.Start(); err != nil {
+		sess.restoreTerminal()
 		_ = listener.Close()
 		_ = os.Remove(sockPath)
 		_ = emu.Close()
@@ -298,11 +338,8 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 	sess.meta.ChildPID = cmd.Process.Pid
 	sess.metaMu.Unlock()
 
-	if !opts.NoRawMode && stdin != nil && term.IsTerminal(int(stdin.Fd())) {
-		if st, err := term.MakeRaw(int(stdin.Fd())); err == nil {
-			sess.stdinFd = int(stdin.Fd())
-			sess.savedState = st
-		}
+	if len(initialInput) > 0 {
+		_ = sess.writeToMaster(initialInput)
 	}
 
 	// Serve control socket RPCs.
@@ -319,7 +356,10 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 	}
 	go sess.handleSignals(sigStdinFd, sigIsTTY)
 
-	// Pump PTY master -> outer stdout + VT emulator.
+	// Pump PTY master -> VT emulator + graphics tracker -> outer stdout.
+	// CRITICAL: Inspect/decode Kitty Graphics Protocol APC G chunks BEFORE
+	// forwarding to outer Ghostty stdout so Ghostty cannot unlink a t=t temp
+	// file before wrap has read it.
 	go func() {
 		defer close(sess.ioDone)
 		buf := make([]byte, 32*1024)
@@ -327,14 +367,15 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 			n, rerr := master.Read(buf)
 			if n > 0 {
 				chunk := buf[:n]
+				sess.emuMu.Lock()
+				sess.gfx.processOutput(sess.emu, chunk)
+				sess.emuMu.Unlock()
+
 				if stdout != nil {
 					sess.stdoutMu.Lock()
 					_, _ = stdout.Write(chunk)
 					sess.stdoutMu.Unlock()
 				}
-				sess.emuMu.Lock()
-				_, _ = sess.emu.Write(chunk)
-				sess.emuMu.Unlock()
 
 				sess.metaMu.Lock()
 				sess.meta.Activity = true
@@ -485,8 +526,11 @@ func (s *WrapSession) handleSignals(stdinFd int, isTTY bool) {
 				c, r, ws, err := getWinSize(stdinFd)
 				if err == nil && c > 0 && r > 0 {
 					_ = setWinSize(int(s.master.Fd()), ws)
+					cw, ch := cellSizeFromWinsize(ws)
 					s.emuMu.Lock()
 					s.emu.Resize(c, r)
+					s.emu.SetCellSize(max(1, int(math.Round(cw))), max(1, int(math.Round(ch))))
+					s.gfx.setCellSize(cw, ch)
 					s.emuMu.Unlock()
 					s.metaMu.Lock()
 					s.meta.Cols = c
@@ -544,6 +588,22 @@ func (s *WrapSession) handleRPCConn(conn net.Conn) {
 	case rpcGetText:
 		text := s.snapshotText(req.Extent, req.ANSI, req.Cursor)
 		writeRPCResp(conn, rpcResponse{OK: true, Text: text})
+
+	case rpcGetColors:
+		s.colorsMu.RLock()
+		colorsCopy := cloneThemeColors(s.colors)
+		s.colorsMu.RUnlock()
+		writeRPCResp(conn, rpcResponse{OK: true, Colors: colorsCopy})
+
+	case rpcGetGraphics:
+		s.emuMu.Lock()
+		rev, gfx := s.gfx.snapshot(s.emu)
+		s.emuMu.Unlock()
+		if req.HasKnownRev && rev == req.KnownRevision {
+			writeRPCResp(conn, rpcResponse{OK: true, Revision: rev, Unchanged: true})
+			return
+		}
+		writeRPCResp(conn, rpcResponse{OK: true, Revision: rev, Graphics: gfx})
 
 	case rpcSendText:
 		data := s.formatSendText(req.Text, req.BracketedPaste)

@@ -114,7 +114,7 @@ func TestGhosttyBackendAppleScript14JoinAndMutations(t *testing.T) {
 	if len(insts) != 1 || insts[0].Socket != DefaultTarget || insts[0].Backend != "ghostty" {
 		t.Fatalf("unexpected instances: %+v", insts)
 	}
-	if insts[0].Capabilities == nil || !insts[0].Capabilities.ANSICapture || insts[0].Capabilities.Graphics || insts[0].Capabilities.Colors {
+	if insts[0].Capabilities == nil || !insts[0].Capabilities.ANSICapture || !insts[0].Capabilities.Graphics || !insts[0].Capabilities.Colors {
 		t.Fatalf("unexpected capabilities: %+v", insts[0].Capabilities)
 	}
 	if len(insts[0].OSWindows) != 1 || len(insts[0].OSWindows[0].Tabs) != 1 || len(insts[0].OSWindows[0].Tabs[0].Windows) != 2 {
@@ -156,8 +156,8 @@ func TestGhosttyBackendAppleScript14JoinAndMutations(t *testing.T) {
 	if err := b.ScrollWindow(ctx, DefaultTarget, w1.ID, 3); err != nil {
 		t.Fatalf("ScrollWindow +3: %v", err)
 	}
-	if _, err := b.GetColors(ctx, DefaultTarget, w1.ID); !errors.Is(err, backend.ErrUnsupported) {
-		t.Fatalf("expected ErrUnsupported from GetColors, got %v", err)
+	if cols, err := b.GetColors(ctx, DefaultTarget, w1.ID); err != nil || cols == nil || cols.Background != "#1e1e2e" {
+		t.Fatalf("GetColors(w1) = %+v, %v", cols, err)
 	}
 
 	// Launch split with cwd="current" resolves source Cwd (/Users/dev/project-a) and returns new ID.
@@ -338,13 +338,13 @@ func TestGhosttyBackend13LaunchIDBindingAndWrapCommand(t *testing.T) {
 
 func TestGhosttyLinuxLaunchHelperAndCapabilities(t *testing.T) {
 	darwinCaps := backend.GhosttyCapabilitiesForOS("darwin")
-	if !darwinCaps.ANSICapture || !darwinCaps.Scrollback || darwinCaps.Colors || darwinCaps.Graphics ||
+	if !darwinCaps.ANSICapture || !darwinCaps.Scrollback || !darwinCaps.Colors || !darwinCaps.Graphics ||
 		!darwinCaps.Scroll || !darwinCaps.Tabs || !darwinCaps.Splits || !darwinCaps.WindowTitle {
 		t.Fatalf("unexpected darwin capabilities: %+v", darwinCaps)
 	}
 
 	linuxCaps := backend.GhosttyCapabilitiesForOS("linux")
-	if !linuxCaps.ANSICapture || !linuxCaps.Scrollback || linuxCaps.Colors || linuxCaps.Graphics ||
+	if !linuxCaps.ANSICapture || !linuxCaps.Scrollback || !linuxCaps.Colors || !linuxCaps.Graphics ||
 		linuxCaps.Scroll || linuxCaps.Tabs || linuxCaps.Splits || !linuxCaps.WindowTitle {
 		t.Fatalf("unexpected linux capabilities: %+v", linuxCaps)
 	}
@@ -807,6 +807,8 @@ func startMockWrapper(t *testing.T, dir, name string, meta wrapperMeta, screenTe
 					writeRPCResp(c, rpcResponse{OK: true, Meta: &m})
 				case strings.Contains(line, `"op":"get_text"`):
 					writeRPCResp(c, rpcResponse{OK: true, Text: screenText})
+				case strings.Contains(line, `"op":"get_colors"`):
+					writeRPCResp(c, rpcResponse{OK: true, Colors: &backend.ThemeColors{Background: "#1e1e2e", Foreground: "#cdd6f4"}})
 				case strings.Contains(line, `"op":"set_title"`):
 					meta.TitleOverride = "Renamed"
 					writeRPCResp(c, rpcResponse{OK: true})

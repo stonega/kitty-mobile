@@ -1,6 +1,7 @@
 package ghostty
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -66,8 +67,9 @@ type Backend struct {
 	lookPath           func(string) (string, error)
 	startDetached      func(name string, args []string, env []string) error
 	disableAppleScript bool
-	launchPollTimeout  time.Duration
-	closeWaitTimeout   time.Duration
+	launchPollTimeout    time.Duration
+	closeWaitTimeout     time.Duration
+	graphicsPollInterval time.Duration
 
 	mu             sync.Mutex
 	asDialect      int
@@ -1216,11 +1218,105 @@ func (b *Backend) ScrollWindow(ctx context.Context, socket string, id int, amoun
 	return b.performActionAS(ctx, entry.ASTermID, action)
 }
 
-// GetColors is not supported by Ghostty.
-func (b *Backend) GetColors(_ context.Context, _ string, _ int) (*backend.ThemeColors, error) {
-	return nil, backend.ErrUnsupported
+const defaultGhosttyGraphicsPollInterval = 300 * time.Millisecond
+
+func isTransientWrapperErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
-// WatchGraphics is a no-op for Ghostty.
-func (b *Backend) WatchGraphics(_ context.Context, _ string, _ int, _ func(*backend.Graphics) error) {
+func sameBackendGraphics(a, b *backend.Graphics) bool {
+	return a == b || (a != nil && b != nil &&
+		a.X == b.X && a.Y == b.Y &&
+		a.Width == b.Width && a.Height == b.Height &&
+		bytes.Equal(a.PNG, b.PNG))
+}
+
+// GetColors fetches the live Ghostty theme colors probed by the wrapper at startup.
+func (b *Backend) GetColors(ctx context.Context, socket string, id int) (*backend.ThemeColors, error) {
+	entry, err := b.resolveEntry(ctx, socket, id)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := callWrapper(ctx, entry.SockPath, rpcRequest{Op: rpcGetColors})
+	if err != nil {
+		return nil, fmt.Errorf("ghostty get_colors %d: %w", id, err)
+	}
+	return resp.Colors, nil
+}
+
+// WatchGraphics polls the wrapper's Kitty Graphics Protocol compositor every
+// ~300ms and emits only when the visible composite changes (emitting nil when
+// cleared or when the session closes).
+func (b *Backend) WatchGraphics(ctx context.Context, socket string, id int, emit func(*backend.Graphics) error) {
+	if emit == nil {
+		return
+	}
+	entry, err := b.resolveEntry(ctx, socket, id)
+	if err != nil {
+		return
+	}
+
+	pollInterval := b.graphicsPollInterval
+	if pollInterval <= 0 {
+		pollInterval = defaultGhosttyGraphicsPollInterval
+	}
+
+	var (
+		hasPolled   bool
+		lastRev     uint64
+		lastEmitted *backend.Graphics
+	)
+
+	for ctx.Err() == nil {
+		pollCtx, pollCancel := context.WithTimeout(ctx, 2*time.Second)
+		resp, callErr := callWrapper(pollCtx, entry.SockPath, rpcRequest{
+			Op:            rpcGetGraphics,
+			HasKnownRev:   hasPolled,
+			KnownRevision: lastRev,
+		})
+		pollCancel()
+
+		if callErr != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if isTransientWrapperErr(callErr) {
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(pollInterval):
+				}
+				continue
+			}
+			if lastEmitted != nil {
+				_ = emit(nil)
+			}
+			return
+		}
+
+		hasPolled = true
+		if !resp.Unchanged {
+			lastRev = resp.Revision
+			next := resp.Graphics
+			if !sameBackendGraphics(lastEmitted, next) {
+				if ctx.Err() != nil || emit(next) != nil {
+					return
+				}
+				lastEmitted = next
+			}
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(pollInterval):
+		}
+	}
 }

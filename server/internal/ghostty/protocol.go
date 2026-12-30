@@ -10,18 +10,22 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/stonega/kitty-mobile/server/internal/backend"
 )
 
 const (
 	envLaunchID = "KITTY_BRIDGE_LAUNCH_ID"
 
-	rpcMeta     = "meta"
-	rpcGetText  = "get_text"
-	rpcSendText = "send_text"
-	rpcSendKey  = "send_key"
-	rpcSetTitle = "set_title"
-	rpcClear    = "clear"
-	rpcClose    = "close"
+	rpcMeta        = "meta"
+	rpcGetText     = "get_text"
+	rpcGetColors   = "get_colors"
+	rpcGetGraphics = "get_graphics"
+	rpcSendText    = "send_text"
+	rpcSendKey     = "send_key"
+	rpcSetTitle    = "set_title"
+	rpcClear       = "clear"
+	rpcClose       = "close"
 )
 
 type rpcRequest struct {
@@ -33,6 +37,8 @@ type rpcRequest struct {
 	BracketedPaste string   `json:"bracketed_paste,omitempty"`
 	Keys           []string `json:"keys,omitempty"`
 	Title          string   `json:"title,omitempty"`
+	KnownRevision  uint64   `json:"known_revision,omitempty"`
+	HasKnownRev    bool     `json:"has_known_rev,omitempty"`
 }
 
 type wrapperMeta struct {
@@ -54,10 +60,14 @@ type wrapperMeta struct {
 }
 
 type rpcResponse struct {
-	OK    bool         `json:"ok"`
-	Error string       `json:"error,omitempty"`
-	Meta  *wrapperMeta `json:"meta,omitempty"`
-	Text  string       `json:"text,omitempty"`
+	OK        bool                 `json:"ok"`
+	Error     string               `json:"error,omitempty"`
+	Meta      *wrapperMeta         `json:"meta,omitempty"`
+	Text      string               `json:"text,omitempty"`
+	Colors    *backend.ThemeColors `json:"colors,omitempty"`
+	Graphics  *backend.Graphics    `json:"graphics,omitempty"`
+	Revision  uint64               `json:"revision,omitempty"`
+	Unchanged bool                 `json:"unchanged,omitempty"`
 }
 
 // DefaultSocketDir returns the per-user private directory for kitty-bridge

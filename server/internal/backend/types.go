@@ -57,8 +57,8 @@ func GhosttyCapabilitiesForOS(goos string) Capabilities {
 	return Capabilities{
 		ANSICapture: true,
 		Scrollback:  true,
-		Colors:      false,
-		Graphics:    false,
+		Colors:      true,
+		Graphics:    true,
 		Scroll:      hasAppleScript,
 		Tabs:        hasAppleScript,
 		Splits:      hasAppleScript,

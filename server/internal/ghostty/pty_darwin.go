@@ -79,15 +79,23 @@ func setWinSize(fd int, ws *unix.Winsize) error {
 	return unix.IoctlSetWinsize(fd, unix.TIOCSWINSZ, ws)
 }
 
-func syncInitialWinSize(master, stdin *os.File, cols, rows int) {
+func cellSizeFromWinsize(ws *unix.Winsize) (float64, float64) {
+	if ws != nil && ws.Col > 0 && ws.Row > 0 && ws.Xpixel > 0 && ws.Ypixel > 0 {
+		return float64(ws.Xpixel) / float64(ws.Col), float64(ws.Ypixel) / float64(ws.Row)
+	}
+	return defaultCellWidthPx, defaultCellHeightPx
+}
+
+func syncInitialWinSize(master, stdin *os.File, cols, rows int) (float64, float64) {
 	if stdin != nil {
 		if _, _, ws, err := getWinSize(int(stdin.Fd())); err == nil && ws != nil && ws.Col > 0 && ws.Row > 0 {
 			_ = setWinSize(int(master.Fd()), ws)
-			return
+			return cellSizeFromWinsize(ws)
 		}
 	}
 	_ = setWinSize(int(master.Fd()), &unix.Winsize{
 		Col: uint16(cols),
 		Row: uint16(rows),
 	})
+	return defaultCellWidthPx, defaultCellHeightPx
 }
