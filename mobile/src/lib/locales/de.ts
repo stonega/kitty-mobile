@@ -168,6 +168,7 @@ export const de: TranslationMap = {
   'settings.privacyPolicy': 'Datenschutzerklärung',
   'settings.credits': 'Open-Source-Danksagung',
   'settings.github': 'Kitty Mobile auf GitHub',
+  'settings.rateApp': 'Kitty Mobile im App Store bewerten',
   'settings.creditsThanks': 'Vielen Dank an alle, die diese Projekte entwickeln und pflegen und damit Kitty Mobile ermöglichen.',
   'settings.creditsKitty': 'Desktop-Terminal · Kovid Goyal und Mitwirkende',
   'settings.creditsSearch': 'Projekte oder Lizenzen suchen',

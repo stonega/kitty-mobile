@@ -168,6 +168,7 @@ export const ko: TranslationMap = {
   'settings.privacyPolicy': '개인정보 처리방침',
   'settings.credits': '오픈 소스 기여자',
   'settings.github': 'GitHub에서 Kitty Mobile 보기',
+  'settings.rateApp': 'App Store에서 Kitty Mobile 평가하기',
   'settings.creditsThanks': 'Kitty Mobile을 가능하게 해 주신 오픈 소스 프로젝트 개발자와 기여자 여러분께 감사드립니다.',
   'settings.creditsKitty': '데스크톱 터미널 · Kovid Goyal 및 기여자',
   'settings.creditsSearch': '프로젝트 또는 라이선스 검색',

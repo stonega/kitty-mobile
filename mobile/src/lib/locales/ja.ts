@@ -168,6 +168,7 @@ export const ja: TranslationMap = {
   'settings.privacyPolicy': 'プライバシーポリシー',
   'settings.credits': 'オープンソースへの謝辞',
   'settings.github': 'GitHub で Kitty Mobile を見る',
+  'settings.rateApp': 'App Store で Kitty Mobile を評価',
   'settings.creditsThanks': 'Kitty Mobile を支えるオープンソースプロジェクトの開発者と貢献者の皆様に感謝します。',
   'settings.creditsKitty': 'デスクトップ端末 · Kovid Goyal と貢献者の皆様',
   'settings.creditsSearch': 'プロジェクトまたはライセンスを検索',
