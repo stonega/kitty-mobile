@@ -446,73 +446,92 @@ func saveToken(tokenPath, t string) error {
 	if err := os.MkdirAll(filepath.Dir(tokenPath), 0o700); err != nil {
 		return err
 	}
-	return os.WriteFile(tokenPath, []byte(t+"\n"), 0o600)
+	f, err := os.CreateTemp(filepath.Dir(tokenPath), ".token-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.WriteString(t + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), tokenPath)
 }
 
 var (
 	inspectServiceFn   = func() service.State { return service.Inspect(service.Config{}) }
 	controlServiceFn   = func(action string) error { return service.Control(service.Config{}, action) }
 	stopSetupBridgesFn = stopSetupBridges
-	rotateTokenFn      = rotateToken
+	generateTokenFn    = generateToken
 )
 
-func rotateAuthToken() (string, error) {
-	oldToken := existingToken("")
+func rotateAuthToken() (newToken string, err error) {
+	tokenPath, err := tokenFilePath()
+	if err != nil {
+		return "", fmt.Errorf("resolve config dir: %w", err)
+	}
+	raw, err := os.ReadFile(tokenPath)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("read current auth token: %w", err)
+	}
+	oldToken := strings.TrimSpace(string(raw))
+	saved, err := savedConnections(oldToken)
+	if err != nil {
+		return "", fmt.Errorf("read saved connections before rotating auth token: %w", err)
+	}
+
 	svcState := inspectServiceFn()
-	svcRunning := svcState == service.Running || svcState == service.Loaded
-	if svcRunning {
+	if svcState == service.Running || svcState == service.Loaded {
 		// Stop the user service before rotating so launchd KeepAlive cannot respawn
 		// a daemon with the old token and systemd is cleanly restarted afterward.
 		if err := controlServiceFn(stopCommand); err != nil {
 			return "", fmt.Errorf("stop user service before rotating auth token: %w", err)
 		}
+		defer func() {
+			if restartErr := controlServiceFn(startCommand); restartErr != nil {
+				if err == nil {
+					newToken = ""
+					err = fmt.Errorf("rotated auth token but could not restart user service: %w", restartErr)
+				} else {
+					err = errors.Join(err, fmt.Errorf("restart user service after failed rotation: %w", restartErr))
+				}
+			}
+		}()
 	}
 	if err := stopSetupBridgesFn(oldToken); err != nil {
 		return "", err
 	}
-	var saved []setupChoice
-	var oldChoicesPath string
-	if oldToken != "" {
-		if choices, err := savedConnections(oldToken); err == nil && len(choices) > 0 {
-			saved = choices
-			if reg, err := registryFor(oldToken); err == nil {
-				oldChoicesPath = reg.choicesPath
-			}
-		}
-	}
-	newToken, err := rotateTokenFn()
+	newToken, err = generateTokenFn()
 	if err != nil {
-		return "", fmt.Errorf("failed to rotate auth token: %w", err)
+		return "", fmt.Errorf("failed to generate auth token: %w", err)
 	}
+
+	// The token file selects the active setup. Publish it atomically only once
+	// the new setup is ready, so every failure leaves the old pair usable.
 	if len(saved) > 0 {
 		if err := saveConnections(newToken, saved); err != nil {
-			return "", fmt.Errorf("rotated auth token but could not migrate saved connections: %w", err)
-		}
-		if oldChoicesPath != "" {
-			_ = os.Remove(oldChoicesPath)
+			return "", fmt.Errorf("migrate saved connections: %w", err)
 		}
 	}
-	if svcRunning {
-		if err := controlServiceFn(startCommand); err != nil {
-			return "", fmt.Errorf("rotated auth token but could not restart user service: %w", err)
+	if err := saveToken(tokenPath, newToken); err != nil {
+		if len(saved) > 0 {
+			removeSavedConnections(newToken)
 		}
+		return "", fmt.Errorf("write token file %s: %w", tokenPath, err)
+	}
+	if len(saved) > 0 {
+		removeSavedConnections(oldToken)
 	}
 	return newToken, nil
 }
 
-func rotateToken() (string, error) {
-	t, err := generateToken()
-	if err != nil {
-		return "", err
+func removeSavedConnections(token string) {
+	if reg, err := registryFor(token); err == nil {
+		_ = os.Remove(reg.choicesPath)
 	}
-	tokenPath, err := tokenFilePath()
-	if err != nil {
-		return "", fmt.Errorf("resolve config dir: %w", err)
-	}
-	if err := saveToken(tokenPath, t); err != nil {
-		return "", fmt.Errorf("write token file %s: %w", tokenPath, err)
-	}
-	return t, nil
 }
 
 func existingToken(explicit string) string {
