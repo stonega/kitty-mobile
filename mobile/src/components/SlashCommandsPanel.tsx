@@ -16,6 +16,7 @@ import {
   type SlashAgentId,
 } from '../lib/agentDetect';
 import { useI18n } from '../lib/i18n';
+import { getInlineSlashQuery } from '../lib/commandAutocomplete';
 import {
   filterSlashCommands,
   mergeSlashCommands,
@@ -98,17 +99,10 @@ export function SlashCommandsPanel({
     [onSelectAgent]
   );
 
-  const inlineQuery = useMemo(() => {
-    const trimmed = currentText.trim();
-    if (!trimmed.startsWith('/')) return '';
-    // Stop filtering once the user starts typing arguments after a space.
-    if (trimmed.includes(' ')) return '';
-    // Keep the full list visible if the input already matches an exact command.
-    if (allCommands.some((item) => item.command.toLowerCase() === trimmed.toLowerCase())) {
-      return '';
-    }
-    return trimmed;
-  }, [currentText, allCommands]);
+  const inlineQuery = useMemo(
+    () => getInlineSlashQuery(currentText, allCommands),
+    [currentText, allCommands]
+  );
 
   const activeCategory: CategoryFilter =
     category === 'custom' && customCommands.length === 0 ? 'all' : category;

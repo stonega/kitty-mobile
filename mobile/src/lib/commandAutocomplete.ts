@@ -521,6 +521,22 @@ export function analyzeCommandInput(input: string): AutocompleteAnalysis {
   };
 }
 
+export function getInlineSlashQuery(input: string, commands: readonly SlashCommandItem[]): string {
+  if (!input.trimStart().startsWith('/')) return '';
+  const analysis = analyzeCommandInput(input);
+  if (analysis.mode !== 'slash') return '';
+
+  const query = analysis.tokenRaw.replace(/\s+/g, ' ');
+  const lower = query.toLowerCase();
+  // An exact selection or the start of arguments restores the full panel.
+  if (commands.some((item) => item.command.toLowerCase() === lower)) return '';
+  if (lower.includes(' ') && !commands.some((item) =>
+    item.command.toLowerCase().startsWith(lower) ||
+    item.aliases?.some((alias) => alias.toLowerCase().startsWith(lower))
+  )) return '';
+  return query;
+}
+
 function scoreMatch(candidate: string, prefix: string): number {
   if (!prefix) return 1;
   if (candidate.startsWith(prefix)) return 3;

@@ -5,9 +5,10 @@ import {
   buildLocalSuggestions,
   buildPathSuggestions,
   escapeShellPath,
+  getInlineSlashQuery,
   mergeSuggestions,
 } from '../src/lib/commandAutocomplete.ts';
-import { BUILTIN_SLASH_COMMANDS } from '../src/lib/slashCommands.ts';
+import { BUILTIN_SLASH_COMMANDS, filterSlashCommands, mergeSlashCommands } from '../src/lib/slashCommands.ts';
 
 const SAMPLE_ENTRIES = [
   { name: '.github', path: '/repo/.github', is_dir: true, size: 0, modified: 1 },
@@ -151,6 +152,20 @@ test('command, subcommand, git path, slash, and history completions stay relevan
   assert.deepEqual(merged.map((i) => i.nextText), ['cd mobile/', 'cd mobile && npm test']);
   assert.equal(escapeShellPath('a b', null), 'a\\ b');
   assert.equal(escapeShellPath('a"b', '"'), 'a\\"b');
+});
+
+test('slash panel keeps multi-word prefixes for inline and sheet search until arguments begin', () => {
+  const commands = mergeSlashCommands([], 'agy');
+  for (const input of ['/swarm b', '  /SWARM  B']) {
+    const query = getInlineSlashQuery(input, commands);
+    assert.equal(query.toLowerCase(), '/swarm b');
+    assert.deepEqual(filterSlashCommands(commands, { query }).map((item) => item.command), ['/swarm board']);
+  }
+  assert.equal(getInlineSlashQuery('/sw', commands), '/sw');
+  assert.equal(getInlineSlashQuery('/swarm b', BUILTIN_SLASH_COMMANDS), '');
+  for (const input of ['/swarm', '/swarm board', '/swarm hello', '/swarm board extra', '/model gpt', 'cd /tmp']) {
+    assert.equal(getInlineSlashQuery(input, commands), '', input);
+  }
 });
 
 test('agent-aware slash autocomplete suggests agent-specific commands, subcommands, and aliases', () => {
