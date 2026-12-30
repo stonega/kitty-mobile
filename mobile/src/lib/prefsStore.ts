@@ -267,26 +267,30 @@ export function createPrefsStore(adapter?: PrefsFileAdapter): PrefsStore {
       if (existing) return existing;
 
       const migration = (async () => {
+        let legacyValue: string | null;
         try {
-          const legacyValue = await readLegacy().catch(() => null);
-          const current = ensureLoaded();
-          // Don't overwrite a value written concurrently while legacy read was in flight.
-          if (Object.prototype.hasOwnProperty.call(current.values, key)) {
-            return current.values[key];
-          }
-          current.migratedKeys[key] = true;
-          if (legacyValue !== null && legacyValue !== undefined) {
-            current.values[key] = legacyValue;
-          }
-          void scheduleFlush();
-          return legacyValue ?? null;
-        } finally {
-          inFlightMigrations.delete(key);
+          legacyValue = await readLegacy();
+        } catch {
+          // Only a successful null read means the legacy key is absent.
+          return ensureLoaded().values[key] ?? null;
         }
+        const current = ensureLoaded();
+        // A concurrent set or delete takes precedence over the legacy snapshot.
+        if (current.migratedKeys[key] === true || current.migratedLegacy) {
+          return current.values[key] ?? null;
+        }
+        current.migratedKeys[key] = true;
+        if (legacyValue !== null) current.values[key] = legacyValue;
+        void scheduleFlush();
+        return legacyValue;
       })();
 
       inFlightMigrations.set(key, migration);
-      return migration;
+      try {
+        return await migration;
+      } finally {
+        inFlightMigrations.delete(key);
+      }
     },
 
     async set(key: string, value: string): Promise<void> {

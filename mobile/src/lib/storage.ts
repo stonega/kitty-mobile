@@ -73,7 +73,7 @@ async function deleteSecureItem(key: string): Promise<void> {
 }
 
 async function getPrefItem(key: string): Promise<string | null> {
-  return prefsStore.getOrMigrate(key, () => getSecureItem(key));
+  return prefsStore.getOrMigrate(key, () => readRawSecureItem(key));
 }
 
 async function setPrefItem(key: string, value: string): Promise<void> {
