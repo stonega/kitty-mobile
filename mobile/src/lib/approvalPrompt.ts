@@ -156,9 +156,25 @@ function normalizePromptKey(kind: ApprovalPromptKind, matchedLines: readonly str
   return `${kind}:${normalized}`;
 }
 
-function detectApprovalMenu(lines: readonly string[]): string[] | null {
+function detectApprovalMenu(lines: readonly string[]): string | null {
   const windowLines = lines.slice(-6);
   if (windowLines.length < 2) return null;
+
+  function menuKey(matched: Set<number>): string {
+    const indices = [...matched].sort((a, b) => a - b);
+    const first = lines.length - windowLines.length + indices[0];
+    // Codex puts the command below the question, Claude often puts it above.
+    // Preserve case in paths and flags, and keep the moving cursor out of the key.
+    const context = lines.slice(Math.max(0, first - 4), first)
+      .filter((line) => line.startsWith('$ ') || !isTuiFooterLine(line))
+      // Durations on command lines (e.g. sleep 5s) can be real arguments.
+      .map((line) => line.includes('?') || line.match(BRAILLE_SPINNER_RE)
+        ? stripLineEdgeTelemetry(line) : line)
+      .filter(Boolean)
+      .slice(-3);
+    const options = indices.map((i) => windowLines[i].replace(/^[❯›>▸•]\s*/, ''));
+    return [normalizePromptKey('menu', options), ...context].join('\n');
+  }
 
   // 1. Explicit Yes + sibling No/Deny/2. option menu (Claude Code / Codex / Gemini / Antigravity)
   let yesIdx = -1;
@@ -183,11 +199,7 @@ function detectApprovalMenu(lines: readonly string[]): string[] | null {
         matchedIndices.add(i);
       }
     }
-    if (matchedIndices.size >= 2) {
-      return [...matchedIndices]
-        .sort((a, b) => a - b)
-        .map((i) => windowLines[i]);
-    }
+    if (matchedIndices.size >= 2) return menuKey(matchedIndices);
   }
 
   // 2. Explicit Allow once / Allow always / Deny menu
@@ -206,11 +218,7 @@ function detectApprovalMenu(lines: readonly string[]): string[] | null {
         matchedIndices.add(i);
       }
     }
-    if (matchedIndices.size >= 2) {
-      return [...matchedIndices]
-        .sort((a, b) => a - b)
-        .map((i) => windowLines[i]);
-    }
+    if (matchedIndices.size >= 2) return menuKey(matchedIndices);
   }
 
   return null;
@@ -257,13 +265,8 @@ export function detectApprovalPrompt(
 
   // Rule (d): Interactive AI CLI approval menus (checked before single-line confirm
   // so menus with a "Do you want to run ...?" header classify as 'menu').
-  const menuLines = detectApprovalMenu(lines);
-  if (menuLines) {
-    return {
-      kind: 'menu',
-      key: normalizePromptKey('menu', menuLines),
-    };
-  }
+  const menuKey = detectApprovalMenu(lines);
+  if (menuKey) return { kind: 'menu', key: menuKey };
 
   // Inspect only the bottom 1-3 non-footer candidate lines for single-line prompts.
   const candidates = lines.slice(-3);
