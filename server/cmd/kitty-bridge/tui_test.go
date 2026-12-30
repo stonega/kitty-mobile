@@ -16,9 +16,7 @@ import (
 
 func testModel(t *testing.T) *uiModel {
 	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	home := isolateTestHome(t)
 	t.Setenv("PATH", home)
 	m := &uiModel{ctx: t.Context(), version: "vtest", port: "8787", width: 96, height: 34,
 		base: api.Config{Token: strings.Repeat("1234", 12), SocketGlob: filepath.Join(home, "none-*")}}

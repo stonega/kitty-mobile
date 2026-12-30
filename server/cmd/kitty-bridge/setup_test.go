@@ -571,6 +571,7 @@ func TestSetupConfirmKittyOverride(t *testing.T) {
 }
 
 func TestKittyOverrideRespectsSocketGlob(t *testing.T) {
+	isolateTestHome(t)
 	path := filepath.Join(t.TempDir(), "kitty.conf")
 	t.Setenv("KITTY_CONF", path)
 	if err := os.WriteFile(path, []byte("allow_remote_control no\nlisten_on unix:/tmp/custom\n"), 0600); err != nil {

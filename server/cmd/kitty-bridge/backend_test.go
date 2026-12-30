@@ -11,6 +11,7 @@ import (
 )
 
 func TestBuildBackendModes(t *testing.T) {
+	isolateTestHome(t)
 	for _, tc := range []struct {
 		mode string
 		want []string

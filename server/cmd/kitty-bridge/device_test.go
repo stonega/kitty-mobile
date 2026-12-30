@@ -22,9 +22,7 @@ import (
 )
 
 func TestStableDeviceAcrossConcurrentLaunchAndRotation(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", home)
+	isolateTestHome(t)
 	var wg sync.WaitGroup
 	ids := make(chan string, 8)
 	for i := 0; i < 8; i++ {

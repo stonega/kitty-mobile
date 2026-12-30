@@ -5,11 +5,56 @@ import (
 	"errors"
 	"net"
 	"os"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/stonega/kitty-mobile/server/internal/service"
 )
+
+// TestMain redirects HOME/XDG dirs to a temporary directory for the entire test
+// binary as a safety net so no test can ever overwrite the developer's real
+// ~/Library/Application Support/kitty-mobile/ files on macOS or ~/.config on Linux.
+func TestMain(m *testing.M) {
+	os.Exit(runTestMain(m))
+}
+
+func runTestMain(m *testing.M) int {
+	tmpHome, err := os.MkdirTemp("", "kitty-bridge-test-home-*")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(tmpHome)
+	_ = os.Setenv("HOME", tmpHome)
+	_ = os.Setenv("XDG_CONFIG_HOME", filepath.Join(tmpHome, ".config"))
+	_ = os.Setenv("XDG_CACHE_HOME", filepath.Join(tmpHome, ".cache"))
+	_ = os.Setenv("KITTY_CONF", "")
+	_ = os.Setenv("KITTY_CONFIG_DIRECTORY", "")
+	_ = os.Setenv("KITTY_BRIDGE_TOKEN", "")
+	_ = os.Setenv("KITTY_BRIDGE_GHOSTTY_SOCK_DIR", "")
+	return m.Run()
+}
+
+// isolateTestHome redirects HOME, XDG_CONFIG_HOME, XDG_CACHE_HOME, and bridge
+// path overrides to a fresh per-test temp dir. On macOS, os.UserConfigDir()
+// ignores XDG_CONFIG_HOME and writes to $HOME/Library/Application Support, so
+// isolating HOME is mandatory for every test touching config or token files.
+func isolateTestHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(home, ".cache"))
+	t.Setenv("KITTY_CONF", "")
+	t.Setenv("KITTY_CONFIG_DIRECTORY", "")
+	t.Setenv("KITTY_BRIDGE_TOKEN", "")
+	t.Setenv("KITTY_BRIDGE_GHOSTTY_SOCK_DIR", "")
+	if tokPath, err := tokenFilePath(); err != nil || !strings.HasPrefix(tokPath, home+string(os.PathSeparator)) {
+		t.Fatalf("tokenFilePath() = %q (err=%v), expected path inside temp home %q", tokPath, err, home)
+	}
+	return home
+}
 
 func TestResolveListenAddr(t *testing.T) {
 	tests := []struct {
@@ -266,7 +311,7 @@ func TestTailscalePort(t *testing.T) {
 func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 	for _, state := range []service.State{service.Running, service.Loaded} {
 		t.Run("restarts active service after rotating and migrates saved setup", func(t *testing.T) {
-			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			isolateTestHome(t)
 			oldTokenPath, err := tokenFilePath()
 			if err != nil {
 				t.Fatal(err)
@@ -338,7 +383,7 @@ func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 
 	t.Run("does not start stopped or uninstalled service", func(t *testing.T) {
 		for _, state := range []service.State{service.Stopped, service.NotInstalled} {
-			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			isolateTestHome(t)
 			origInspect := inspectServiceFn
 			origControl := controlServiceFn
 			origStopBridges := stopSetupBridgesFn
@@ -365,7 +410,7 @@ func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 	})
 
 	t.Run("aborts rotation if stopping active service fails", func(t *testing.T) {
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		isolateTestHome(t)
 		origInspect := inspectServiceFn
 		origControl := controlServiceFn
 		origStopBridges := stopSetupBridgesFn

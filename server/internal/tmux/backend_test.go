@@ -21,6 +21,8 @@ type recordedCmd struct {
 
 func newTestTmuxBackend(t *testing.T, handler func(name string, args []string) ([]byte, error)) (*Backend, string, *[]recordedCmd, *sync.Mutex) {
 	t.Helper()
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_TMPDIR", "")
 	dir, err := os.MkdirTemp("", "km-tmux-*")
 	if err != nil {
 		t.Fatalf("mkdirtemp: %v", err)
