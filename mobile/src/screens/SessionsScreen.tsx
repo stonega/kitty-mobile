@@ -1000,10 +1000,11 @@ export function SessionsScreen({
   const openLaunchDialog = (inst: KittyInstance, selected?: KittyOSWindow) => {
     // Classic groups omit pinned and filtered panes, including the active one.
     const original = instances.find((item) => item.socket === inst.socket) ?? inst;
-    setLaunchTarget(getLaunchTarget(original, selected));
+    const target = getLaunchTarget(original, selected);
+    setLaunchTarget(target);
     setLaunchMode('tab');
     setLaunchTitle('');
-    setLaunchCwd('');
+    setLaunchCwd(target.cwd);
     setLaunchCommand('');
   };
 

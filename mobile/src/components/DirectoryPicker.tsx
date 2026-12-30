@@ -16,7 +16,9 @@ import { MONO_FONT, useAppTheme } from '../lib/appTheme';
 import {
   buildDirectoryCrumbs,
   filterDirectories,
+  initialBrowsePath,
   shouldFallbackBrowsePath,
+  stripTrailingSlash,
 } from '../lib/directoryPicker';
 import { useI18n } from '../lib/i18n';
 import {
@@ -43,7 +45,7 @@ export function DirectoryPicker({
   const { t, resolvedLanguage } = useI18n();
   const labels = useMemo(() => previewLabels(resolvedLanguage), [resolvedLanguage]);
 
-  const [browsePath, setBrowsePath] = useState('~');
+  const [browsePath, setBrowsePath] = useState(() => initialBrowsePath(value, paneCwd));
   const [homePath, setHomePath] = useState('');
   const [listing, setListing] = useState<DirListing | null>(null);
   const [loading, setLoading] = useState(Boolean(ctx));
@@ -54,8 +56,6 @@ export function DirectoryPicker({
   const [manualMode, setManualMode] = useState(false);
   const [reload, setReload] = useState(0);
 
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
   const manualDirtyRef = useRef(false);
   const fellBackRef = useRef(false);
   const crumbsRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -77,8 +77,10 @@ export function DirectoryPicker({
         if (requestedPath === '~' && data.path) {
           setHomePath(data.path);
         }
-        if (!manualDirtyRef.current && data.path) {
-          onChangeRef.current(data.path);
+        // Absolute paths are already selected. Listing them must not replace
+        // an inherited cwd (including symlinks) with the server's resolved path.
+        if (!requestedPath.startsWith('/') && !manualDirtyRef.current && data.path) {
+          onChange(data.path);
         }
       })
       .catch((err) => {
@@ -95,7 +97,7 @@ export function DirectoryPicker({
         setLoading(false);
       });
     return () => controller.abort();
-  }, [ctx, browsePath, reload, paneCwd, labels]);
+  }, [ctx, browsePath, reload, paneCwd, labels, onChange]);
 
   const navigateTo = useCallback((nextPath: string) => {
     if (Platform.OS !== 'web') {
@@ -106,14 +108,14 @@ export function DirectoryPicker({
     setQuery('');
     setBrowsePath(nextPath);
     if (nextPath && nextPath !== '~') {
-      onChangeRef.current(nextPath);
+      onChange(nextPath);
     }
-  }, []);
+  }, [onChange]);
 
   const handleManualTextChange = useCallback((text: string) => {
     manualDirtyRef.current = true;
-    onChangeRef.current(text);
-  }, []);
+    onChange(text);
+  }, [onChange]);
 
   const commitManualBrowse = useCallback(() => {
     const trimmed = value.trim();
@@ -136,10 +138,10 @@ export function DirectoryPicker({
     [listing?.entries, query, showHidden],
   );
 
-  const normalizedHome = homePath.replace(/\/+$/, '');
-  const normalizedCurrent = currentPath.replace(/\/+$/, '');
-  const normalizedPaneCwd = (paneCwd ?? '').trim().replace(/\/+$/, '');
-  const showHomeChip = Boolean(normalizedHome && normalizedCurrent && normalizedCurrent !== normalizedHome);
+  const normalizedHome = stripTrailingSlash(homePath);
+  const normalizedCurrent = stripTrailingSlash(currentPath);
+  const normalizedPaneCwd = stripTrailingSlash(paneCwd?.trim() ?? '');
+  const showHomeChip = browsePath !== '~' && (!homePath || normalizedCurrent !== normalizedHome);
   const showCurrentChip = Boolean(
     normalizedPaneCwd &&
       normalizedPaneCwd.startsWith('/') &&

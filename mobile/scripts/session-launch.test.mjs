@@ -4,6 +4,7 @@ import { fetchSessions, launchWindow } from '../src/lib/api.ts';
 import {
   buildDirectoryCrumbs,
   filterDirectories,
+  initialBrowsePath,
   shouldFallbackBrowsePath,
 } from '../src/lib/directoryPicker.ts';
 import {
@@ -116,6 +117,12 @@ test('a missing launched pane never falls back to the active pane or a different
 });
 
 test('directory picker builds home-relative breadcrumbs and filters subfolders cleanly', () => {
+  const { cwd } = getLaunchTarget(instance, selected);
+  assert.equal(initialBrowsePath(cwd, cwd), '/projects/kitty mobile');
+  assert.equal(initialBrowsePath('', cwd), '/projects/kitty mobile');
+  assert.equal(initialBrowsePath('/manual', cwd), '/manual');
+  assert.equal(initialBrowsePath('~', cwd), '~');
+  assert.equal(initialBrowsePath('', ''), '~');
   assert.deepEqual(buildDirectoryCrumbs('/home/stone', '/home/stone'), [
     { label: '~', path: '/home/stone' },
   ]);
