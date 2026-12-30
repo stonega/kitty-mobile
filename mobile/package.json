@@ -56,7 +56,10 @@
     "android": "expo run:android",
     "ios": "expo run:ios",
     "web": "expo start --web",
-    "build:xterm": "node scripts/build-xterm-bundle.mjs"
+    "build:xterm": "node scripts/build-xterm-bundle.mjs",
+    "store:screenshots": "node scripts/generate-store-screenshots.mjs",
+    "store:upload-screenshots": "node scripts/upload-store-screenshots.mjs",
+    "store:check": "node --test scripts/store-metadata.test.mjs"
   },
   "private": true
 }

@@ -173,6 +173,7 @@ export const zh = {
   'settings.privacyPolicy': '隐私政策',
   'settings.credits': '开源致谢',
   'settings.github': '在 GitHub 上查看 Kitty Mobile',
+  'settings.rateApp': '在 App Store 为 Kitty Mobile 评分',
   'settings.creditsThanks': '感谢以下开源项目的作者和贡献者，让 Kitty Mobile 成为可能。',
   'settings.creditsKitty': '桌面终端 · Kovid Goyal 及贡献者',
   'settings.creditsSearch': '搜索项目或许可证',

@@ -18,6 +18,11 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.stone.kittymobile",
       "buildNumber": "24",
+      "icon": {
+        "light": "./assets/icon.png",
+        "dark": "./assets/icon-dark.png",
+        "tinted": "./assets/icon-tinted.png"
+      },
       "config": {
         "usesNonExemptEncryption": false
       },
