@@ -729,6 +729,11 @@ func (b *Backend) LaunchWindow(ctx context.Context, socket string, opts backend.
 	if launchType == "" {
 		launchType = "window"
 	}
+	switch launchType {
+	case "window", "tab", "os-window":
+	default:
+		return 0, fmt.Errorf("unsupported launch type %q", launchType)
+	}
 	splitDir := "down"
 	if opts.Location == "vsplit" {
 		splitDir = "right"

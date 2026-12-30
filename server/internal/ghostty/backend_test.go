@@ -173,6 +173,9 @@ func TestGhosttyBackendAppleScript14JoinAndMutations(t *testing.T) {
 	if newID <= 0 || newID == w1.ID || newID == w2.ID {
 		t.Fatalf("unexpected launched window ID: %d", newID)
 	}
+	if _, err := b.LaunchWindow(ctx, DefaultTarget, backend.LaunchOptions{Type: "bogus"}); err == nil {
+		t.Fatal("expected error for unsupported LaunchWindow type")
+	}
 
 	// Verify AppleScript args for scroll and launch.
 	mu.Lock()

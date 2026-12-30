@@ -118,20 +118,57 @@ func FormatWrapCommand(bridgeBin, existingCommand string) string {
 	return fmt.Sprintf("command = %s wrap -- %s", bridgeBin, existing)
 }
 
+// splitFirstCommandToken parses the first shell-like token (supporting
+// double-quoted and single-quoted paths with spaces) and returns it along
+// with the remaining trimmed string.
+func splitFirstCommandToken(s string) (token, rest string) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", ""
+	}
+	if s[0] == '"' || s[0] == '\'' {
+		quote := s[0]
+		var b strings.Builder
+		escaped := false
+		for i := 1; i < len(s); i++ {
+			ch := s[i]
+			if escaped {
+				b.WriteByte(ch)
+				escaped = false
+				continue
+			}
+			if quote == '"' && ch == '\\' {
+				escaped = true
+				continue
+			}
+			if ch == quote {
+				return b.String(), strings.TrimSpace(s[i+1:])
+			}
+			b.WriteByte(ch)
+		}
+		return b.String(), ""
+	}
+	idx := strings.IndexAny(s, " \t")
+	if idx < 0 {
+		return s, ""
+	}
+	return s[:idx], strings.TrimSpace(s[idx+1:])
+}
+
 func isWrapCommand(val string) bool {
 	trimmed := strings.TrimSpace(val)
 	trimmed = strings.TrimPrefix(trimmed, "direct:")
 	trimmed = strings.TrimPrefix(trimmed, "shell:")
-	fields := strings.Fields(trimmed)
-	if len(fields) < 2 {
+	bin, rest := splitFirstCommandToken(trimmed)
+	if bin == "" || rest == "" {
 		return false
 	}
-	bin := strings.Trim(fields[0], `"'`)
+	subcmd, _ := splitFirstCommandToken(rest)
 	base := filepath.Base(bin)
-	return (base == "kitty-bridge" || strings.HasPrefix(base, "kitty-bridge.")) && fields[1] == "wrap"
+	return (base == "kitty-bridge" || strings.HasPrefix(base, "kitty-bridge.")) && subcmd == "wrap"
 }
 
-func parseGhosttyConfigKV(raw string) (commandVal string, hasCommand bool, appleScriptDisabled bool) {
+func parseGhosttyConfigKV(raw string) (commandVal string, sawCommand bool, appleScriptDisabled bool, sawAppleScript bool) {
 	for line := range strings.SplitSeq(raw, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -146,12 +183,13 @@ func parseGhosttyConfigKV(raw string) (commandVal string, hasCommand bool, apple
 		switch key {
 		case "command":
 			commandVal = val
-			hasCommand = val != ""
+			sawCommand = true
 		case "macos-applescript":
 			appleScriptDisabled = strings.EqualFold(val, "false")
+			sawAppleScript = true
 		}
 	}
-	return commandVal, hasCommand, appleScriptDisabled
+	return commandVal, sawCommand, appleScriptDisabled, sawAppleScript
 }
 
 // InspectConfig scans all Ghostty config files in precedence order and builds
@@ -198,15 +236,17 @@ func InspectConfig(bridgeBin string) ConfigPlan {
 		highestExisting = p
 		plan.Exists = true
 		plan.Original = data
-		cmd, hasCmd, disabled := parseGhosttyConfigKV(string(data))
-		if hasCmd {
+		cmd, sawCmd, disabled, sawAS := parseGhosttyConfigKV(string(data))
+		if sawCmd {
 			lastCmd = cmd
-			lastCmdFile = p
+			if cmd != "" {
+				lastCmdFile = p
+			} else {
+				lastCmdFile = ""
+			}
 		}
-		if disabled {
-			asDisabled = true
-		} else if strings.Contains(string(data), "macos-applescript") {
-			asDisabled = false
+		if sawAS {
+			asDisabled = disabled
 		}
 	}
 

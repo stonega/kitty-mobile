@@ -129,9 +129,67 @@ func TestInspectPreservesExistingCommandAndBacksUp(t *testing.T) {
 }
 
 func TestFormatWrapCommandWithSpaces(t *testing.T) {
-	got := FormatWrapCommand("/Applications/My Tools/kitty-bridge", "")
+	bin := "/Applications/My Tools/kitty-bridge"
+	got := FormatWrapCommand(bin, "")
 	want := `command = "/Applications/My Tools/kitty-bridge" wrap`
 	if got != want {
 		t.Fatalf("FormatWrapCommand = %q, want %q", got, want)
+	}
+
+	// Regression: re-inspecting after Apply with spaces in binary path must be idempotent.
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+	plan := InspectConfig(bin)
+	if plan.Err != nil || plan.AlreadyConfigured {
+		t.Fatalf("unexpected initial plan: %+v", plan)
+	}
+	if _, err := plan.Apply(); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	plan2 := InspectConfig(bin)
+	if !plan2.AlreadyConfigured || plan2.ProposedLines != "" || plan2.NeedsConfirm {
+		t.Fatalf("expected idempotent AlreadyConfigured for spaced binary path, got %+v", plan2)
+	}
+}
+
+func TestInspectConfigPrecedenceCommentsAndCommandReset(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, ".config"))
+
+	dir := filepath.Join(tmp, ".config", "ghostty")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Lower-precedence config sets custom command and disables AppleScript.
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(
+		"command = /opt/homebrew/bin/fish\nmacos-applescript = false\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Higher-precedence config.ghostty has only a COMMENT mentioning macos-applescript
+	// and explicitly resets `command =` to empty.
+	if err := os.WriteFile(filepath.Join(dir, "config.ghostty"), []byte(
+		"# macos-applescript = true\ncommand =\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	plan := InspectConfig("/usr/local/bin/kitty-bridge")
+	if plan.Err != nil {
+		t.Fatalf("InspectConfig: %v", plan.Err)
+	}
+	if !plan.AppleScriptDisabled {
+		t.Fatal("comment mentioning macos-applescript in higher-precedence file must not clear AppleScriptDisabled")
+	}
+	if plan.ExistingCommand != "" || plan.NeedsConfirm {
+		t.Fatalf("explicit empty `command =` in higher-precedence file should reset ExistingCommand, got %+v", plan)
+	}
+	if !strings.Contains(plan.ProposedLines, "macos-applescript = true") {
+		t.Fatalf("expected macos-applescript = true in ProposedLines, got %q", plan.ProposedLines)
+	}
+	if strings.Contains(plan.ProposedLines, "fish") {
+		t.Fatalf("reset command should not wrap earlier fish command: %q", plan.ProposedLines)
 	}
 }

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"charm.land/cvt"
+	"github.com/charmbracelet/x/ansi"
 	"golang.org/x/term"
 )
 
@@ -84,8 +85,9 @@ type WrapSession struct {
 
 	writeMu sync.Mutex
 
-	metaMu sync.RWMutex
-	meta   wrapperMeta
+	metaMu         sync.RWMutex
+	meta           wrapperMeta
+	bracketedPaste bool
 
 	stdinFd     int
 	savedState  *term.State
@@ -247,6 +249,20 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 			sess.meta.Bell = true
 			sess.metaMu.Unlock()
 		},
+		EnableMode: func(mode ansi.Mode) {
+			if mode == ansi.ModeBracketedPaste {
+				sess.metaMu.Lock()
+				sess.bracketedPaste = true
+				sess.metaMu.Unlock()
+			}
+		},
+		DisableMode: func(mode ansi.Mode) {
+			if mode == ansi.ModeBracketedPaste {
+				sess.metaMu.Lock()
+				sess.bracketedPaste = false
+				sess.metaMu.Unlock()
+			}
+		},
 	})
 
 	// CRITICAL: Always drain the emulator's response pipe so emu.Write never
@@ -278,10 +294,10 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 	// Serve control socket RPCs.
 	go sess.serveRPC()
 
-	// Handle SIGWINCH & termination signals when running attached to a TTY.
-	if stdin != nil && term.IsTerminal(int(stdin.Fd())) {
-		go sess.handleSignals(stdin)
-	}
+	// Always handle termination signals (SIGINT/SIGTERM/SIGHUP) so the child is
+	// signalled and Wait()+Close() remove the socket and restore raw mode;
+	// also handle SIGWINCH when attached to a TTY.
+	go sess.handleSignals(stdin)
 
 	// Pump PTY master -> outer stdout + VT emulator.
 	go func() {
@@ -390,7 +406,12 @@ func (s *WrapSession) writeToMaster(data []byte) error {
 
 func (s *WrapSession) handleSignals(stdin *os.File) {
 	sigCh := make(chan os.Signal, 4)
-	signal.Notify(sigCh, syscall.SIGWINCH, syscall.SIGTERM, syscall.SIGHUP)
+	isTTY := stdin != nil && term.IsTerminal(int(stdin.Fd()))
+	if isTTY {
+		signal.Notify(sigCh, syscall.SIGWINCH, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	} else {
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	}
 	defer signal.Stop(sigCh)
 	for {
 		select {
@@ -399,6 +420,9 @@ func (s *WrapSession) handleSignals(stdin *os.File) {
 		case sig := <-sigCh:
 			switch sig {
 			case syscall.SIGWINCH:
+				if !isTTY {
+					continue
+				}
 				c, r, ws, err := getWinSize(int(stdin.Fd()))
 				if err == nil && c > 0 && r > 0 {
 					_ = setWinSize(int(s.master.Fd()), ws)
@@ -410,9 +434,16 @@ func (s *WrapSession) handleSignals(stdin *os.File) {
 					s.meta.Rows = r
 					s.metaMu.Unlock()
 				}
-			case syscall.SIGTERM, syscall.SIGHUP:
+			case syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP:
 				if s.cmd != nil && s.cmd.Process != nil {
-					_ = syscall.Kill(-s.cmd.Process.Pid, sig.(syscall.Signal))
+					sysSig, ok := sig.(syscall.Signal)
+					if ok {
+						if err := syscall.Kill(-s.cmd.Process.Pid, sysSig); err != nil {
+							_ = s.cmd.Process.Signal(sysSig)
+						}
+					} else {
+						_ = s.cmd.Process.Signal(sig)
+					}
 				}
 			}
 		}
@@ -456,14 +487,7 @@ func (s *WrapSession) handleRPCConn(conn net.Conn) {
 		writeRPCResp(conn, rpcResponse{OK: true, Text: text})
 
 	case rpcSendText:
-		data := []byte(req.Text)
-		if strings.Contains(req.Text, "\n") && (req.BracketedPaste == "auto" || req.BracketedPaste == "yes") {
-			wrapped := make([]byte, 0, len(data)+12)
-			wrapped = append(wrapped, "\x1b[200~"...)
-			wrapped = append(wrapped, data...)
-			wrapped = append(wrapped, "\x1b[201~"...)
-			data = wrapped
-		}
+		data := s.formatSendText(req.Text, req.BracketedPaste)
 		if err := s.writeToMaster(data); err != nil {
 			writeRPCResp(conn, rpcResponse{OK: false, Error: err.Error()})
 			return
@@ -507,6 +531,32 @@ func (s *WrapSession) handleRPCConn(conn net.Conn) {
 	default:
 		writeRPCResp(conn, rpcResponse{OK: false, Error: fmt.Sprintf("unknown op %q", req.Op)})
 	}
+}
+
+func (s *WrapSession) isBracketedPasteEnabled() bool {
+	s.metaMu.RLock()
+	defer s.metaMu.RUnlock()
+	return s.bracketedPaste
+}
+
+func (s *WrapSession) formatSendText(text, mode string) []byte {
+	wrapPaste := false
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "yes":
+		wrapPaste = true
+	case "auto":
+		wrapPaste = strings.Contains(text, "\n") && s.isBracketedPasteEnabled()
+	}
+	if !wrapPaste {
+		return []byte(text)
+	}
+	// Strip embedded bracketed-paste end sequences to prevent paste breakout.
+	sanitized := strings.ReplaceAll(text, "\x1b[201~", "")
+	wrapped := make([]byte, 0, len(sanitized)+12)
+	wrapped = append(wrapped, "\x1b[200~"...)
+	wrapped = append(wrapped, sanitized...)
+	wrapped = append(wrapped, "\x1b[201~"...)
+	return wrapped
 }
 
 func (s *WrapSession) clearAttention() {

@@ -172,7 +172,43 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 	}
 	waitForText("screen", false, false, "AFTER_SIGINT")
 
-	// 6. SetWindowTitle updates metadata.
+	// 6. Bracketed paste "auto" respects DECSET ?2004 (off vs on) and strips embedded end sequence.
+	if sess.isBracketedPasteEnabled() {
+		t.Fatal("expected bracketed paste mode ?2004 to start disabled")
+	}
+	rawAutoOff := string(sess.formatSendText("line1\nline2", "auto"))
+	if strings.Contains(rawAutoOff, "\x1b[200~") || strings.Contains(rawAutoOff, "\x1b[201~") {
+		t.Fatalf("bracketed_paste=auto must not wrap when ?2004 is off: %q", rawAutoOff)
+	}
+	// Enable ?2004 in live PTY and verify callback tracks it.
+	if err := b.SendText(ctx, DefaultTarget, win.ID, `printf '\033[?2004hBP_ON\n'`, "no"); err != nil {
+		t.Fatalf("SendText ?2004h: %v", err)
+	}
+	if err := b.SendKey(ctx, DefaultTarget, win.ID, []string{"enter"}); err != nil {
+		t.Fatalf("SendKey enter ?2004h: %v", err)
+	}
+	waitForText("screen", false, false, "BP_ON")
+	if !sess.isBracketedPasteEnabled() {
+		t.Fatal("expected bracketed paste mode ?2004 to be enabled after DECSET ?2004h")
+	}
+	rawAutoOn := string(sess.formatSendText("line1\x1b[201~\nline2", "auto"))
+	wantWrapped := "\x1b[200~line1\nline2\x1b[201~"
+	if rawAutoOn != wantWrapped {
+		t.Fatalf("bracketed_paste=auto with ?2004 on = %q, want %q", rawAutoOn, wantWrapped)
+	}
+	// Disable ?2004 again and verify callback flips back off.
+	if err := b.SendText(ctx, DefaultTarget, win.ID, `printf '\033[?2004lBP_OFF\n'`, "no"); err != nil {
+		t.Fatalf("SendText ?2004l: %v", err)
+	}
+	if err := b.SendKey(ctx, DefaultTarget, win.ID, []string{"enter"}); err != nil {
+		t.Fatalf("SendKey enter ?2004l: %v", err)
+	}
+	waitForText("screen", false, false, "BP_OFF")
+	if sess.isBracketedPasteEnabled() {
+		t.Fatal("expected bracketed paste mode ?2004 to be disabled after DECRST ?2004l")
+	}
+
+	// 7. SetWindowTitle updates metadata.
 	if err := b.SetWindowTitle(ctx, DefaultTarget, win.ID, "My Ghostty Pane"); err != nil {
 		t.Fatalf("SetWindowTitle: %v", err)
 	}
@@ -181,7 +217,7 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 		t.Fatalf("GetWindowMeta title = %q, err=%v", meta.Title, err)
 	}
 
-	// 7. Exit child cleanly and verify socket file is removed.
+	// 8. Exit child cleanly and verify socket file is removed.
 	if err := b.SendText(ctx, DefaultTarget, win.ID, "exit 0", "no"); err != nil {
 		t.Fatalf("SendText exit: %v", err)
 	}
