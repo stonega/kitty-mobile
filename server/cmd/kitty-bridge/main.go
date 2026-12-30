@@ -41,7 +41,7 @@ func buildBackend(mode, socketGlob string) (backend.Backend, error) {
 	}
 }
 
-var version = "0.23.0"
+var version = "0.23.2"
 
 type pairingPayload struct {
 	Version         int      `json:"v,omitempty"`
