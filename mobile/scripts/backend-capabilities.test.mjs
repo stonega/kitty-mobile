@@ -58,20 +58,28 @@ test('getInstanceCapabilities defaults to full Kitty capabilities when omitted (
 test('backend inference, labels, badges, and multi-backend visibility work cleanly', () => {
   assert.equal(inferBackendType({ socket: '/tmp/kitty-123' }), 'kitty');
   assert.equal(inferBackendType({ socket: 'tmux:/tmp/tmux-501/default' }), 'tmux');
+  assert.equal(inferBackendType({ socket: 'ghostty:local' }), 'ghostty');
+  assert.equal(inferBackendType({ socket: 'ghostty:work' }), 'ghostty');
   assert.equal(inferBackendType({ socket: 'custom:1', backend: 'Ghostty' }), 'ghostty');
 
   assert.equal(getBackendLabel('kitty'), 'Kitty');
-  assert.equal(getBackendLabel('tmux'), 'tmux / Ghostty');
-  assert.equal(getBackendLabel({ socket: 'tmux:/tmp/tmux-501/default' }), 'tmux / Ghostty');
+  assert.equal(getBackendLabel('tmux'), 'tmux');
+  assert.equal(getBackendLabel({ socket: 'tmux:/tmp/tmux-501/default' }), 'tmux');
   assert.equal(getBackendLabel('ghostty'), 'Ghostty');
+  assert.equal(getBackendLabel({ socket: 'ghostty:local' }), 'Ghostty');
 
   assert.equal(getBackendShortBadge('kitty'), 'KITTY');
   assert.equal(getBackendShortBadge('tmux'), 'TMUX');
+  assert.equal(getBackendShortBadge('ghostty'), 'GHOSTTY');
+  assert.equal(getBackendShortBadge({ socket: 'ghostty:local' }), 'GHOSTTY');
   assert.equal(isNonKittyBackend({ socket: '/tmp/kitty-1' }), false);
   assert.equal(isNonKittyBackend({ socket: 'tmux:default' }), true);
+  assert.equal(isNonKittyBackend({ socket: 'ghostty:local' }), true);
 
   assert.equal(shouldShowBackendBadge([{ socket: '/tmp/kitty-1', backend: 'kitty' }]), false);
   assert.equal(shouldShowBackendBadge([{ socket: 'tmux:/tmp/tmux-501/default', backend: 'tmux' }]), true);
+  assert.equal(shouldShowBackendBadge([{ socket: 'ghostty:local', backend: 'ghostty' }]), true);
+  assert.equal(shouldShowBackendBadge([{ socket: 'ghostty:local' }]), true);
   assert.equal(
     shouldShowBackendBadge([
       { socket: '/tmp/kitty-1', backend: 'kitty' },
@@ -79,9 +87,16 @@ test('backend inference, labels, badges, and multi-backend visibility work clean
     ]),
     true,
   );
+  assert.equal(
+    shouldShowBackendBadge([
+      { socket: '/tmp/kitty-1', backend: 'kitty' },
+      { socket: 'ghostty:local', backend: 'ghostty' },
+    ]),
+    true,
+  );
 });
 
-test('formatInstanceDisplayName formats tmux socket keys cleanly while preserving Kitty names', () => {
+test('formatInstanceDisplayName formats tmux and ghostty socket keys cleanly while preserving Kitty names', () => {
   assert.equal(
     formatInstanceDisplayName('tmux:/tmp/tmux-501/default', 'tmux'),
     'tmux · default',
@@ -93,11 +108,24 @@ test('formatInstanceDisplayName formats tmux socket keys cleanly while preservin
   assert.equal(formatInstanceDisplayName('tmux:default', 'tmux'), 'tmux · default');
   assert.equal(formatInstanceDisplayName('tmux:/tmp/tmux-501/default', 'tmux', 'work'), 'tmux · work');
   assert.equal(formatInstanceDisplayName('tmux:', 'tmux'), 'tmux');
+
+  assert.equal(formatInstanceDisplayName('ghostty:local', 'ghostty'), 'Ghostty');
+  assert.equal(formatInstanceDisplayName('ghostty:local'), 'Ghostty');
+  assert.equal(formatInstanceDisplayName('ghostty:local', 'ghostty', 'ghostty:local'), 'Ghostty');
+  assert.equal(formatInstanceDisplayName('ghostty:local', 'ghostty', 'Ghostty'), 'Ghostty');
+  assert.equal(formatInstanceDisplayName('ghostty:local', 'ghostty', 'local'), 'Ghostty');
+  assert.equal(formatInstanceDisplayName('ghostty:work', 'ghostty'), 'Ghostty · work');
+  assert.equal(formatInstanceDisplayName('ghostty:work', 'ghostty', 'ghostty:work'), 'Ghostty · work');
+  assert.equal(formatInstanceDisplayName('ghostty:local', 'ghostty', 'work'), 'Ghostty · work');
+  assert.equal(formatInstanceDisplayName('ghostty:local', 'ghostty', 'Ghostty · work'), 'Ghostty · work');
+  assert.equal(formatInstanceDisplayName('ghostty:', 'ghostty'), 'Ghostty');
+  assert.equal(formatInstanceDisplayName('ghostty:/tmp/ghostty/dev', 'ghostty'), 'Ghostty · dev');
+
   assert.equal(formatInstanceDisplayName('/tmp/kitty-1234', 'kitty', 'kitty-1234'), 'kitty-1234');
   assert.equal(formatInstanceDisplayName('/tmp/kitty-1234'), 'kitty-1234');
 });
 
-test('buildWindowWsUrl URL-encodes tmux socket keys and gates graphics=1 cleanly', () => {
+test('buildWindowWsUrl URL-encodes tmux and ghostty socket keys and gates graphics=1 cleanly', () => {
   const cfg = { url: 'https://bridge.example.com', token: 'secret' };
   const tmuxSocket = 'tmux:/tmp/tmux-501/default';
 
@@ -109,6 +137,17 @@ test('buildWindowWsUrl URL-encodes tmux socket keys and gates graphics=1 cleanly
   assert.equal(parsedNoGfx.searchParams.get('id'), '2');
   assert.equal(parsedNoGfx.searchParams.get('token'), 'secret');
   assert.equal(parsedNoGfx.searchParams.get('graphics'), null);
+
+  const ghosttySocket = 'ghostty:local';
+  const ghosttyUrl = buildWindowWsUrl(cfg, ghosttySocket, 5, { graphics: false });
+  assert.ok(ghosttyUrl.includes('socket=ghostty%3Alocal'));
+  const parsedGhostty = new URL(ghosttyUrl);
+  assert.equal(parsedGhostty.protocol, 'wss:');
+  assert.equal(parsedGhostty.pathname, '/ws/window');
+  assert.equal(parsedGhostty.searchParams.get('socket'), ghosttySocket);
+  assert.equal(parsedGhostty.searchParams.get('id'), '5');
+  assert.equal(parsedGhostty.searchParams.get('token'), 'secret');
+  assert.equal(parsedGhostty.searchParams.get('graphics'), null);
 
   const defaultUrl = buildWindowWsUrl(cfg, '/tmp/kitty-1', 1);
   const parsedDefault = new URL(defaultUrl);
@@ -214,5 +253,87 @@ test('tmux sessions flow safely through flattenSessionWindows, findLaunchedWindo
   assert.equal(
     draftKey('prof-1', tmuxInst.socket, pane),
     '"prof-1":["tmux:/tmp/tmux-501/default",1,9001]',
+  );
+});
+
+test('ghostty sessions flow safely through flattenSessionWindows, findLaunchedWindow, getLaunchTarget, draftKey, and tracking keys', () => {
+  const ghosttyCaps = {
+    ansi_capture: true,
+    scrollback: true,
+    colors: false,
+    graphics: false,
+    scroll: true,
+    tabs: true,
+    splits: true,
+    window_title: true,
+  };
+  const pane = {
+    id: 7,
+    pid: 4242,
+    title: 'zsh',
+    cwd: '/Users/dev/ghostty-app',
+    columns: 120,
+    lines: 40,
+    cmdline: ['zsh'],
+    foreground_processes: [],
+    is_active: true,
+    is_focused: true,
+    is_self: false,
+    at_prompt: true,
+    in_alternate_screen: false,
+    needs_attention: false,
+    has_activity_since_last_focus: false,
+    last_reported_cmdline: '',
+    session_name: '',
+  };
+  const ghosttyInst = {
+    socket: 'ghostty:local',
+    name: 'ghostty:local',
+    backend: 'ghostty',
+    capabilities: ghosttyCaps,
+    os_windows: [
+      {
+        id: 1,
+        is_active: true,
+        is_focused: true,
+        tabs: [
+          {
+            id: 1,
+            title: 'main',
+            is_active: true,
+            is_focused: true,
+            layout: 'splits',
+            windows: [pane],
+          },
+        ],
+      },
+    ],
+  };
+
+  const flattened = flattenSessionWindows([ghosttyInst]);
+  assert.equal(flattened.length, 1);
+  assert.equal(flattened[0].socket, 'ghostty:local');
+  assert.equal(flattened[0].instanceName, 'Ghostty');
+  assert.equal(flattened[0].backend, 'ghostty');
+  assert.deepEqual(flattened[0].capabilities, ghosttyCaps);
+
+  const launched = findLaunchedWindow([ghosttyInst], 'ghostty:local', 7);
+  assert.ok(launched);
+  assert.equal(launched.instanceName, 'Ghostty');
+  assert.equal(launched.backend, 'ghostty');
+  assert.deepEqual(launched.capabilities, ghosttyCaps);
+
+  const target = getLaunchTarget(ghosttyInst);
+  assert.equal(target.socket, 'ghostty:local');
+  assert.equal(target.name, 'Ghostty');
+  assert.deepEqual(target.capabilities, ghosttyCaps);
+
+  assert.equal(
+    getWindowTrackingKey(ghosttyInst.socket, pane.id),
+    'ghostty:local::7',
+  );
+  assert.equal(
+    draftKey('prof-1', ghosttyInst.socket, pane),
+    '"prof-1":["ghostty:local",7,4242]',
   );
 });

@@ -14,7 +14,7 @@ export const FULL_BACKEND_CAPABILITIES: Readonly<BackendCapabilities> = {
 export interface BackendLike {
   socket?: string;
   name?: string;
-  backend?: string;
+  backend?: 'kitty' | 'tmux' | 'ghostty' | string;
   capabilities?: Partial<BackendCapabilities> | null;
 }
 
@@ -77,6 +77,7 @@ export function inferBackendType(
   if (explicit) return explicit;
   const socket = input?.socket?.trim() || '';
   if (socket.startsWith('tmux:')) return 'tmux';
+  if (socket.startsWith('ghostty:')) return 'ghostty';
   return 'kitty';
 }
 
@@ -94,7 +95,7 @@ export function getBackendLabel(
     case 'kitty':
       return 'Kitty';
     case 'tmux':
-      return 'tmux / Ghostty';
+      return 'tmux';
     case 'ghostty':
       return 'Ghostty';
     default:
@@ -139,8 +140,8 @@ function extractSocketLeaf(rawPath: string): string {
 }
 
 /**
- * Formats an opaque bridge socket key (such as `/tmp/kitty-1234` or
- * `tmux:/tmp/tmux-501/default`) into a clean display label.
+ * Formats an opaque bridge socket key (such as `/tmp/kitty-1234`,
+ * `ghostty:local`, or `tmux:/tmp/tmux-501/default`) into a clean display label.
  */
 export function formatInstanceDisplayName(
   socket: string,
@@ -149,6 +150,34 @@ export function formatInstanceDisplayName(
 ): string {
   const kind = inferBackendType({ socket, backend });
   const trimmedName = rawName?.trim() || '';
+
+  if (kind === 'ghostty') {
+    if (
+      trimmedName &&
+      !trimmedName.toLowerCase().startsWith('ghostty:') &&
+      !trimmedName.includes('/') &&
+      !trimmedName.includes('\\')
+    ) {
+      if (/^ghostty\b/i.test(trimmedName)) {
+        return trimmedName;
+      }
+      if (trimmedName.toLowerCase() === 'local') {
+        return 'Ghostty';
+      }
+      return `Ghostty · ${trimmedName}`;
+    }
+    const source =
+      trimmedName &&
+      (trimmedName.toLowerCase().startsWith('ghostty:') || trimmedName.includes('/'))
+        ? trimmedName
+        : socket;
+    const withoutPrefix = source.replace(/^ghostty:/i, '').trim();
+    const leaf = extractSocketLeaf(withoutPrefix);
+    if (!leaf || leaf.toLowerCase() === 'local') {
+      return 'Ghostty';
+    }
+    return `Ghostty · ${leaf}`;
+  }
 
   if (kind === 'tmux') {
     if (

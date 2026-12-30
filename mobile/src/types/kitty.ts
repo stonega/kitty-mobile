@@ -69,7 +69,7 @@ export interface KittyInstance {
   name: string;
   os_windows: KittyOSWindow[];
   error?: string;
-  backend?: 'kitty' | 'tmux' | string;
+  backend?: 'kitty' | 'tmux' | 'ghostty' | string;
   capabilities?: BackendCapabilities;
 }
 
@@ -121,7 +121,7 @@ export interface SelectedWindow {
   instanceName: string;
   tabTitle: string;
   window: KittyWindow;
-  backend?: string;
+  backend?: 'kitty' | 'tmux' | 'ghostty' | string;
   capabilities?: BackendCapabilities;
 }
 
