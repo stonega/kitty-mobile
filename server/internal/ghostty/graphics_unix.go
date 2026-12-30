@@ -32,8 +32,9 @@ func readGraphicsFileSafe(rawPath string, offset, size int) ([]byte, error) {
 	}
 	resolved = filepath.Clean(resolved)
 
-	// Open with O_NONBLOCK so a FIFO/device never stalls the PTY stream.
-	fd, err := unix.Open(resolved, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	// Open with O_NONBLOCK and O_NOFOLLOW so a FIFO/device never stalls the
+	// PTY stream and a symlink swapped in after EvalSymlinks is rejected.
+	fd, err := unix.Open(resolved, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open graphics file: %w", err)
 	}

@@ -256,7 +256,16 @@ type apcStreamSplitter struct {
 	overflow bool
 }
 
-func (p *apcStreamSplitter) feed(chunk []byte, onText func([]byte), onAPC func([]byte)) {
+func (p *apcStreamSplitter) resetBuf() {
+	if cap(p.buf) > 64*1024 {
+		p.buf = nil
+	} else {
+		p.buf = p.buf[:0]
+	}
+	p.overflow = false
+}
+
+func (p *apcStreamSplitter) feed(chunk []byte, onText func([]byte), onAPC func([]byte), onAbort func()) {
 	i := 0
 	for i < len(chunk) {
 		switch p.state {
@@ -300,8 +309,7 @@ func (p *apcStreamSplitter) feed(chunk []byte, onText func([]byte), onAPC func([
 					onText(chunk[start:idx])
 				}
 				p.state = apcInKitty
-				p.buf = p.buf[:0]
-				p.overflow = false
+				p.resetBuf()
 				i = idx + 3
 				goto nextIter
 			}
@@ -327,8 +335,7 @@ func (p *apcStreamSplitter) feed(chunk []byte, onText func([]byte), onAPC func([
 			i++
 			if b == 'G' {
 				p.state = apcInKitty
-				p.buf = p.buf[:0]
-				p.overflow = false
+				p.resetBuf()
 			} else if b == 0x1b {
 				onText([]byte{0x1b, '_'})
 				p.state = apcEsc
@@ -338,16 +345,16 @@ func (p *apcStreamSplitter) feed(chunk []byte, onText func([]byte), onAPC func([
 			}
 
 		case apcInKitty:
-			// Scan for 0x1b or 0x07 inside the APC payload.
+			// Scan for ESC (0x1b), BEL (0x07), CAN (0x18), or SUB (0x1a).
 			start := i
-			for i < len(chunk) && chunk[i] != 0x1b && chunk[i] != 0x07 {
+			for i < len(chunk) && chunk[i] != 0x1b && chunk[i] != 0x07 && chunk[i] != 0x18 && chunk[i] != 0x1a {
 				i++
 			}
 			if i > start && !p.overflow {
 				seg := chunk[start:i]
 				if len(p.buf)+len(seg) > maxGraphicsTransferBytes {
+					p.resetBuf()
 					p.overflow = true
-					p.buf = p.buf[:0]
 				} else {
 					p.buf = append(p.buf, seg...)
 				}
@@ -355,14 +362,21 @@ func (p *apcStreamSplitter) feed(chunk []byte, onText func([]byte), onAPC func([
 			if i < len(chunk) {
 				b := chunk[i]
 				i++
-				if b == 0x07 {
+				switch b {
+				case 0x07:
 					if !p.overflow {
 						onAPC(p.buf)
 					}
-					p.buf = p.buf[:0]
-					p.overflow = false
+					p.resetBuf()
 					p.state = apcGround
-				} else {
+				case 0x18, 0x1a:
+					// CAN/SUB aborts an unterminated APC per VT500.
+					p.resetBuf()
+					if onAbort != nil {
+						onAbort()
+					}
+					p.state = apcGround
+				default:
 					p.state = apcInKittyEsc
 				}
 			}
@@ -370,32 +384,29 @@ func (p *apcStreamSplitter) feed(chunk []byte, onText func([]byte), onAPC func([
 		case apcInKittyEsc:
 			b := chunk[i]
 			i++
-			if b == '\\' || b == 0x07 {
+			if b == '\\' {
 				if !p.overflow {
 					onAPC(p.buf)
 				}
-				p.buf = p.buf[:0]
-				p.overflow = false
+				p.resetBuf()
 				p.state = apcGround
-			} else if b == 0x1b {
-				if !p.overflow {
-					if len(p.buf)+1 > maxGraphicsTransferBytes {
-						p.overflow = true
-						p.buf = p.buf[:0]
-					} else {
-						p.buf = append(p.buf, 0x1b)
-					}
-				}
 			} else {
-				if !p.overflow {
-					if len(p.buf)+2 > maxGraphicsTransferBytes {
-						p.overflow = true
-						p.buf = p.buf[:0]
-					} else {
-						p.buf = append(p.buf, 0x1b, b)
-					}
+				// ESC followed by anything other than '\' aborts the
+				// unterminated APC and re-dispatches ESC + b per VT500.
+				p.resetBuf()
+				if onAbort != nil {
+					onAbort()
 				}
-				p.state = apcInKitty
+				switch b {
+				case '_':
+					p.state = apcUnderscore
+				case 0x1b:
+					onText([]byte{0x1b})
+					p.state = apcEsc
+				default:
+					onText([]byte{0x1b, b})
+					p.state = apcGround
+				}
 			}
 		}
 	nextIter:
@@ -533,7 +544,26 @@ func (g *graphicsTracker) processOutput(emu *cvt.Emulator, chunk []byte) {
 		func(apc []byte) {
 			g.handleAPC(emu, apc)
 		},
+		func() {
+			g.upload = nil
+		},
 	)
+}
+
+func isContinuationChunk(prev, cur kittyCmd) bool {
+	if cur.format != 0 || cur.transmission != 0 || cur.imageWidth != 0 || cur.imageHeight != 0 || cur.compression != 0 {
+		return false
+	}
+	if cur.id != 0 && cur.id != prev.id {
+		return false
+	}
+	if cur.number != 0 && cur.number != prev.number {
+		return false
+	}
+	if cur.action == 0 {
+		return true
+	}
+	return cur.hasMore && cur.action == prev.action
 }
 
 func (g *graphicsTracker) handleAPC(emu *cvt.Emulator, body []byte) {
@@ -551,11 +581,15 @@ func (g *graphicsTracker) handleAPC(emu *cvt.Emulator, body []byte) {
 		return
 	}
 
-	// If a chunked upload is in progress and this is a continuation chunk
-	// (no conflicting action such as put or delete).
-	if g.upload != nil && (cmd.action == 0 || cmd.action == ansikitty.Transmit || cmd.action == ansikitty.TransmitAndPut) {
-		g.continueUpload(emu, cmd, payloadBytes)
-		return
+	// Continue an in-progress chunked upload only if this chunk is genuinely a
+	// continuation; otherwise abandon the stale upload so a new single-shot or
+	// chunked transfer is never poisoned by an interrupted m=1 stream.
+	if g.upload != nil {
+		if isContinuationChunk(g.upload.cmd, cmd) {
+			g.continueUpload(emu, cmd, payloadBytes)
+			return
+		}
+		g.upload = nil
 	}
 
 	switch cmd.action {

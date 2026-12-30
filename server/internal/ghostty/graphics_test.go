@@ -76,7 +76,7 @@ func TestAPCStreamSplitterChunkBoundaries(t *testing.T) {
 		"\\mid\x1b_Xother\x1b\\\x1b_Ga=d,d=a\x07end",
 	}
 	for _, ch := range chunks {
-		sp.feed([]byte(ch), onText, onAPC)
+		sp.feed([]byte(ch), onText, onAPC, nil)
 	}
 	gotText := strings.Join(texts, "")
 	wantText := "hello\x1b[32mgreenmid\x1b_Xother\x1b\\end"
@@ -471,5 +471,99 @@ func TestGraphicsPixelCapAndLRUEviction(t *testing.T) {
 	}
 	if gt.usedBytes > gt.maxCacheBytes {
 		t.Fatalf("usedBytes=%d exceeds maxCacheBytes=%d", gt.usedBytes, gt.maxCacheBytes)
+	}
+}
+
+func TestAPCStreamSplitterUnterminatedRecoveryAndBufferRelease(t *testing.T) {
+	emu, gt := newTestEmuAndGfx(t, 40, 10, 10, 20)
+
+	// 1. Unterminated APC interrupted by CSI sequence (\x1b[32mPROMPT) must NOT
+	// blackhole subsequent terminal output and must clear any pending upload.
+	gt.processOutput(emu, []byte("\x1b_Ga=T,f=100,i=1,m=1;YWJj\x1b\\"))
+	if gt.upload == nil {
+		t.Fatal("expected pending upload before unterminated continuation")
+	}
+	gt.processOutput(emu, []byte("\x1b_Gm=1;ZGVm"))
+	gt.processOutput(emu, []byte("\x1b[32mPROMPT\x1b[0m"))
+	if !strings.Contains(emu.String(), "PROMPT") {
+		t.Fatalf("expected PROMPT to render after interrupted APC, screen=%q", emu.String())
+	}
+	if gt.upload != nil {
+		t.Fatal("expected pending upload to be cleared on APC abort")
+	}
+
+	// 2. Unterminated APC interrupted by CAN (0x18) or SUB (0x1a) recovers to ground.
+	gt.processOutput(emu, []byte("\x1b_Ga=T,f=100;partial\x18AFTER_CAN\x1b_Ga=T;partial2\x1aAFTER_SUB"))
+	screen := emu.String()
+	if !strings.Contains(screen, "AFTER_CAN") || !strings.Contains(screen, "AFTER_SUB") {
+		t.Fatalf("expected recovery after CAN/SUB, screen=%q", screen)
+	}
+
+	// 3. Unterminated APC interrupted by a brand-new \x1b_G... parses the new image cleanly.
+	redPNG := base64.StdEncoding.EncodeToString(makeTestPNG(t, 20, 20, color.NRGBA{R: 255, A: 255}))
+	gt.processOutput(emu, []byte("\x1b[2;1H\x1b_Ga=T,f=100;cut_off\x1b_Ga=T,f=100,i=9,C=1;"+redPNG+"\x1b\\"))
+	if _, gfx := gt.snapshot(emu); gfx == nil {
+		t.Fatal("expected new APC immediately following unterminated APC to render")
+	}
+
+	// 4. Large APC buffer (> 64 KiB) is released (not pinned) after completion.
+	var sp apcStreamSplitter
+	bigPayload := bytes.Repeat([]byte("A"), 128*1024)
+	var gotLen int
+	sp.feed(append(append([]byte("\x1b_G;"), bigPayload...), '\x1b', '\\'), func([]byte) {}, func(b []byte) { gotLen = len(b) }, nil)
+	if gotLen != len(bigPayload)+1 {
+		t.Fatalf("unexpected big APC length: %d", gotLen)
+	}
+	if cap(sp.buf) > 64*1024 {
+		t.Fatalf("expected large APC buffer to be released, cap=%d", cap(sp.buf))
+	}
+}
+
+func TestGraphicsAbandonedChunkedUploadRecovery(t *testing.T) {
+	emu, gt := newTestEmuAndGfx(t, 40, 10, 10, 20)
+
+	// Start a chunked m=1 upload (terminated with ST) that is abandoned before m=0 ever arrives.
+	gt.processOutput(emu, []byte("\x1b_Ga=T,f=100,i=1,m=1;iVBORw0KGgo=\x1b\\"))
+	if gt.upload == nil {
+		t.Fatal("expected pending upload after m=1")
+	}
+
+	// A subsequent single-shot image (different ID) must discard the abandoned
+	// upload and render cleanly instead of concatenating onto stale data.
+	bluePNG := base64.StdEncoding.EncodeToString(makeTestPNG(t, 20, 20, color.NRGBA{B: 255, A: 255}))
+	gt.processOutput(emu, []byte(fmt.Sprintf("\x1b[1;1H\x1b_Ga=T,f=100,i=2,C=1;%s\x1b\\", bluePNG)))
+	if gt.upload != nil {
+		t.Fatal("expected abandoned upload to be cleared after single-shot image")
+	}
+	_, gfx := gt.snapshot(emu)
+	if gfx == nil {
+		t.Fatal("expected single-shot image after abandoned m=1 to render")
+	}
+	decoded, err := png.Decode(bytes.NewReader(gfx.PNG))
+	if err != nil {
+		t.Fatalf("decode composite: %v", err)
+	}
+	if px := color.NRGBAModel.Convert(decoded.At(5, 5)); px != (color.NRGBA{B: 255, A: 255}) {
+		t.Fatalf("expected blue pixel from recovered image, got %v", px)
+	}
+
+	// Also verify abandoned m=1 followed by a new single-shot for the SAME ID works.
+	gt.processOutput(emu, []byte("\x1b_Ga=d,d=A\x1b\\"))
+	gt.processOutput(emu, []byte("\x1b_Ga=T,f=100,i=2,m=1;STALE_CHUNK\x1b\\"))
+	if gt.upload == nil {
+		t.Fatal("expected pending upload after same-ID m=1")
+	}
+	greenPNG := base64.StdEncoding.EncodeToString(makeTestPNG(t, 20, 20, color.NRGBA{G: 255, A: 255}))
+	gt.processOutput(emu, []byte(fmt.Sprintf("\x1b[1;1H\x1b_Ga=T,f=100,i=2,C=1;%s\x1b\\", greenPNG)))
+	_, gfx = gt.snapshot(emu)
+	if gfx == nil {
+		t.Fatal("expected same-ID single-shot image after abandoned m=1 to render")
+	}
+	decoded, err = png.Decode(bytes.NewReader(gfx.PNG))
+	if err != nil {
+		t.Fatalf("decode composite: %v", err)
+	}
+	if px := color.NRGBAModel.Convert(decoded.At(5, 5)); px != (color.NRGBA{G: 255, A: 255}) {
+		t.Fatalf("expected green pixel from same-ID recovered image, got %v", px)
 	}
 }
