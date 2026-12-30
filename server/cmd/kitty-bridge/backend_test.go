@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/stonega/kitty-mobile/server/internal/backend"
+	"github.com/stonega/kitty-mobile/server/internal/ghostty"
 )
 
 func TestBuildBackendModes(t *testing.T) {
@@ -14,9 +15,10 @@ func TestBuildBackendModes(t *testing.T) {
 		mode string
 		want []string
 	}{
-		{"", []string{"kitty", "tmux"}},
-		{"auto", []string{"kitty", "tmux"}},
+		{"", []string{"kitty", "ghostty", "tmux"}},
+		{"auto", []string{"kitty", "ghostty", "tmux"}},
 		{"kitty", []string{"kitty"}},
+		{"ghostty", []string{"ghostty"}},
 		{"tmux", []string{"tmux"}},
 	} {
 		prov, err := buildBackend(tc.mode, "/tmp/kitty-*")
@@ -34,6 +36,43 @@ func TestBuildBackendModes(t *testing.T) {
 	}
 	if _, err := buildBackend("unknown", "/tmp/kitty-*"); err == nil {
 		t.Fatal("expected error for invalid backend mode")
+	}
+}
+
+func TestSetupGhosttyNativeModeAndBackup(t *testing.T) {
+	m := testModel(t)
+	home := os.Getenv("HOME")
+	ghosttyCfg := filepath.Join(home, ".config", "ghostty", "config.ghostty")
+	if err := os.MkdirAll(filepath.Dir(ghosttyCfg), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ghosttyCfg, []byte("theme = dark\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	report := setupReportForBackend(false, setupGlob, "ghostty")
+	if !strings.Contains(report, "Step 1/4 · Ghostty settings") || !strings.Contains(report, "wrap") || !strings.Contains(report, "Dry run") {
+		t.Fatalf("unexpected ghostty dry-run report:\n%s", report)
+	}
+
+	var out strings.Builder
+	m.base.SocketGlob = setupGlob
+	if err := runSetupWithBackend(m.base, "ghostty", strings.NewReader("allow\nquit\n"), &out, false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "Ghostty settings updated") || !strings.Contains(got, "Step 2 of 4 · Connections") {
+		t.Fatalf("expected ghostty setup to update config and advance to Step 2:\n%s", got)
+	}
+	updated, err := os.ReadFile(ghosttyCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(updated), "command = ") || !strings.Contains(string(updated), " wrap") {
+		t.Fatalf("expected wrap command in ghostty config:\n%s", string(updated))
+	}
+	if _, err := os.Stat(ghosttyCfg + ".kitty-bridge.bak"); err != nil {
+		t.Fatalf("expected backup file to exist: %v", err)
 	}
 }
 
@@ -66,6 +105,10 @@ func TestSetupGhosttyAndTmuxWithoutKitty(t *testing.T) {
 }
 
 func TestSetupTmuxBackendModeAndDryRun(t *testing.T) {
+	origApps := ghostty.SystemAppPaths
+	ghostty.SystemAppPaths = nil
+	t.Cleanup(func() { ghostty.SystemAppPaths = origApps })
+
 	m := testModel(t)
 	writeSetupTool(t, "tmux", `exit 0`)
 
@@ -81,5 +124,35 @@ func TestSetupTmuxBackendModeAndDryRun(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "tmux backend ready") || !strings.Contains(out.String(), "Step 2 of 4") {
 		t.Fatalf("expected -backend=tmux setup to advance to Step 2:\n%s", out.String())
+	}
+}
+
+func TestSetupAutoSwitchesToGhosttyNative(t *testing.T) {
+	m := testModel(t)
+	home := os.Getenv("HOME")
+	ghosttyCfg := filepath.Join(home, ".config", "ghostty", "config")
+	if err := os.MkdirAll(filepath.Dir(ghosttyCfg), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ghosttyCfg, []byte("command = /opt/homebrew/bin/fish\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var out strings.Builder
+	m.base.SocketGlob = setupGlob
+	// Choose setup-ghostty -> allow -> confirm allow -> quit at Step 2.
+	if err := runSetupWithBackend(m.base, "auto", strings.NewReader("setup-ghostty\nallow\nallow\nquit\n"), &out, false); err != nil {
+		t.Fatal(err)
+	}
+	got := out.String()
+	if !strings.Contains(got, "Ghostty settings updated") || !strings.Contains(got, "Step 2 of 4 · Connections") {
+		t.Fatalf("expected auto setup -> setup-ghostty to succeed:\n%s", got)
+	}
+	updated, err := os.ReadFile(ghosttyCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(updated), "wrap -- /opt/homebrew/bin/fish") {
+		t.Fatalf("expected existing command to be preserved via wrap --:\n%s", string(updated))
 	}
 }

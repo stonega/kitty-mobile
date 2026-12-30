@@ -94,11 +94,12 @@ type pulse time.Time
 type exitRequest struct{}
 
 type kittyStatus struct {
-	sockets      int
-	tabs         int
-	windows      int
-	kittyWindows int
-	tmuxWindows  int
+	sockets        int
+	tabs           int
+	windows        int
+	kittyWindows   int
+	ghosttyWindows int
+	tmuxWindows    int
 }
 
 func inspectKittyStatus(parent context.Context, glob string) kittyStatus {
@@ -130,6 +131,8 @@ func inspectTerminalStatus(parent context.Context, prov backend.Backend) kittySt
 		st.windows += winCount
 		if inst.Backend == "tmux" || strings.HasPrefix(inst.Socket, backend.TmuxPrefix) {
 			st.tmuxWindows += winCount
+		} else if inst.Backend == "ghostty" || strings.HasPrefix(inst.Socket, backend.GhosttyPrefix) {
+			st.ghosttyWindows += winCount
 		} else {
 			st.kittyWindows += winCount
 		}

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/stonega/kitty-mobile/server/internal/api"
+	"github.com/stonega/kitty-mobile/server/internal/ghostty"
 	"github.com/stonega/kitty-mobile/server/internal/service"
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 	"golang.org/x/sys/unix"
@@ -25,36 +26,28 @@ type ghosttyTmuxStatus struct {
 	ghosttyConfig string
 	hasGhostty    bool
 	hasTmux       bool
+	plan          ghostty.ConfigPlan
+}
+
+func currentBridgeBinary() string {
+	exe, err := os.Executable()
+	if err == nil && exe != "" {
+		if resolved, rerr := filepath.EvalSymlinks(exe); rerr == nil && resolved != "" {
+			return resolved
+		}
+		return exe
+	}
+	return "kitty-bridge"
 }
 
 func ghosttyConfigPaths() []string {
-	var paths []string
-	home, err := os.UserHomeDir()
-	if base := os.Getenv("XDG_CONFIG_HOME"); base != "" {
-		paths = append(paths, filepath.Join(base, "ghostty", "config"))
-	} else if err == nil && home != "" {
-		paths = append(paths, filepath.Join(home, ".config", "ghostty", "config"))
-	}
-	if err == nil && home != "" {
-		paths = append(paths, filepath.Join(home, "Library", "Application Support", "com.mitchellh.ghostty", "config"))
-	}
-	return paths
+	return ghostty.ConfigPaths()
 }
 
 func inspectGhosttyTmux() ghosttyTmuxStatus {
 	var st ghosttyTmuxStatus
-	for _, p := range ghosttyConfigPaths() {
-		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-			st.ghosttyConfig = p
-			st.hasGhostty = true
-			break
-		}
-	}
-	if !st.hasGhostty {
-		if _, err := exec.LookPath("ghostty"); err == nil {
-			st.hasGhostty = true
-		}
-	}
+	st.hasGhostty, st.ghosttyConfig = ghostty.DetectInstalled()
+	st.plan = ghostty.InspectConfig(currentBridgeBinary())
 	if _, err := exec.LookPath("tmux"); err == nil {
 		st.hasTmux = true
 	}
@@ -250,6 +243,11 @@ func setupReportForBackend(zh bool, glob, backendMode string) string {
 		prov = nil
 	}
 	m := uiModel{zh: zh, kitty: inspectTerminalStatus(context.Background(), prov)}
+	if strings.EqualFold(strings.TrimSpace(backendMode), "ghostty") {
+		gt := inspectGhosttyTmux()
+		body := m.t("Step 1/4 · Ghostty settings", "步骤 1/4 · Ghostty 设置") + "\n" + m.ghosttyDetails(gt.plan)
+		return body + "\n" + m.t("Dry run. Nothing changed.", "仅预览，未做任何更改。")
+	}
 	if strings.EqualFold(strings.TrimSpace(backendMode), "tmux") {
 		gt := inspectGhosttyTmux()
 		lines := []string{m.t("Step 1/4 · Terminal backend (Ghostty + tmux)", "步骤 1/4 · 终端后端（Ghostty + tmux）")}
@@ -300,13 +298,47 @@ func (m *uiModel) kittyDetails(p setupPlan) string {
 		}
 	}
 	if p.ghostty.hasGhostty {
-		if p.ghostty.hasTmux {
-			lines = append(lines, t("Ghostty + tmux detected: you can also connect to Ghostty sessions running inside tmux.", "已检测到 Ghostty + tmux：也可以直接连接在 tmux 中运行的 Ghostty 会话。"))
+		if p.ghostty.plan.AlreadyConfigured && !p.ghostty.plan.AppleScriptDisabled {
+			lines = append(lines, t("Ghostty detected and configured (native wrap ready).", "已检测到 Ghostty 且原生包装已就绪。"))
+		} else if p.ghostty.hasTmux {
+			lines = append(lines, t("Ghostty detected: you can configure native Ghostty wrap (no tmux needed) or use tmux.", "已检测到 Ghostty：可配置原生 Ghostty 包装（无需 tmux）或继续使用 tmux。"))
 		} else {
-			lines = append(lines, t("Ghostty detected: install tmux to connect Ghostty sessions without Kitty.", "已检测到 Ghostty：安装 tmux 即可在无 Kitty 时连接 Ghostty 会话。"))
+			lines = append(lines, t("Ghostty detected: you can configure native Ghostty wrap without Kitty or tmux.", "已检测到 Ghostty：可配置原生 Ghostty 包装，无需 Kitty 或 tmux。"))
 		}
 	} else if p.ghostty.hasTmux {
 		lines = append(lines, t("tmux detected: sessions inside tmux are supported automatically.", "已检测到 tmux：自动支持 tmux 中的终端会话。"))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *uiModel) ghosttyDetails(p ghostty.ConfigPlan) string {
+	t := m.t
+	lines := []string{fmt.Sprintf("  %q", p.TargetPath)}
+	switch {
+	case p.Err != nil:
+		lines = append(lines, t("Could not inspect Ghostty settings. Check the file and try again.", "无法检查 Ghostty 设置，请检查文件后重试。"), m.clean(p.Err.Error()))
+	case p.AlreadyConfigured && !p.AppleScriptDisabled:
+		lines = append(lines, t("Ghostty settings ready (`kitty-bridge wrap` configured).", "Ghostty 设置已就绪（已配置 `kitty-bridge wrap`）。"))
+		if m.kitty.ghosttyWindows == 0 {
+			lines = append(lines, t("Restart Ghostty (or open a new tab/window) so the bridge can detect sessions.", "请重启 Ghostty（或新建标签页/窗口），以便桥接检测到会话。"))
+		}
+	default:
+		if p.ExistingCommand != "" {
+			lines = append(lines,
+				t("Existing Ghostty `command` detected — it will be preserved via `kitty-bridge wrap -- ...`:", "检测到已有 Ghostty `command` 配置，将通过 `kitty-bridge wrap -- ...` 保留原命令："),
+				"  "+m.clean(p.ExistingCommand))
+		} else {
+			lines = append(lines, t("Configure Ghostty to launch shells through `kitty-bridge wrap` (native, no tmux needed)?", "是否配置 Ghostty 通过 `kitty-bridge wrap` 启动终端（原生支持，无需 tmux）？"))
+		}
+		if p.AppleScriptDisabled {
+			lines = append(lines, t("Warning: `macos-applescript = false` was found; `macos-applescript = true` will be appended for tab/split control.", "提示：检测到 `macos-applescript = false`，将追加 `macos-applescript = true` 以支持标签页与分屏控制。"))
+		}
+		if p.Exists {
+			lines = append(lines, t("A private backup (<file>.kitty-bridge.bak) will be created before updating.", "修改前会先创建私有备份（<file>.kitty-bridge.bak）。"))
+		}
+		if p.ProposedLines != "" {
+			lines = append(lines, strings.TrimSpace(p.ProposedLines))
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -345,10 +377,49 @@ func (w *setupWizard) milestone(step int, text string) {
 	fmt.Fprintln(w.out, prefix+text)
 }
 
-// Step 1 of 4: Review and update terminal backend settings (Kitty and/or Ghostty + tmux).
+func (w *setupWizard) stepGhostty() bool {
+	t := w.t
+	for {
+		plan := ghostty.InspectConfig(currentBridgeBinary())
+		if plan.Err == nil && plan.AlreadyConfigured && !plan.AppleScriptDisabled {
+			w.milestone(1, t("Ghostty settings ready", "Ghostty 设置已就绪")+fmt.Sprintf(" (%q)", plan.TargetPath))
+			if w.kitty.ghosttyWindows == 0 {
+				fmt.Fprintln(w.out, "  "+t("Restart Ghostty (or open a new tab) so the bridge can detect your windows.", "请重启 Ghostty（或打开新标签页），以便桥接检测到窗口。"))
+			}
+			return true
+		}
+		switch w.runPrompt(&setupPrompt{menu: ghosttyMenu, ghostty: plan}) {
+		case "quit":
+			return false
+		case "lang":
+			w.zh = !w.zh
+		case "allow":
+			if plan.NeedsConfirm {
+				if w.runPrompt(&setupPrompt{menu: confirmGhosttyMenu, ghostty: plan}) != "allow" {
+					return false
+				}
+			}
+			backup, err := plan.Apply()
+			if backup != "" {
+				fmt.Fprintf(w.out, t("Backup  %q\n", "备份  %q\n"), backup)
+			}
+			if err != nil {
+				fmt.Fprintln(w.out, w.clean(err.Error()))
+				continue
+			}
+			w.milestone(1, t("Ghostty settings updated. Restart Ghostty to apply changes.", "Ghostty 设置已更新。请重启 Ghostty 使配置生效。"))
+			return true
+		}
+	}
+}
+
+// Step 1 of 4: Review and update terminal backend settings (Kitty, Ghostty, and/or tmux).
 func (w *setupWizard) stepKitty() bool {
 	t := w.t
 	mode := strings.ToLower(strings.TrimSpace(w.backendMode))
+	if mode == "ghostty" {
+		return w.stepGhostty()
+	}
 	if mode == "tmux" {
 		gt := inspectGhosttyTmux()
 		if gt.hasTmux {
@@ -370,7 +441,9 @@ func (w *setupWizard) stepKitty() bool {
 		plan := inspectSetup(w.base.SocketGlob)
 		if plan.err == nil && plan.conflict == "" && plan.additions == "" {
 			w.milestone(1, t("Kitty settings ready", "Kitty 设置已就绪")+fmt.Sprintf(" (%q)", plan.path))
-			if plan.ghostty.hasGhostty && plan.ghostty.hasTmux {
+			if plan.ghostty.hasGhostty && plan.ghostty.plan.AlreadyConfigured {
+				fmt.Fprintln(w.out, "  "+t("Ghostty native wrap also detected and enabled.", "同时检测到原生 Ghostty 包装并已启用。"))
+			} else if plan.ghostty.hasGhostty && plan.ghostty.hasTmux {
 				fmt.Fprintln(w.out, "  "+t("Ghostty + tmux also detected and enabled.", "同时检测到 Ghostty + tmux 并已启用。"))
 			}
 			if w.kitty.windows == 0 {
@@ -378,18 +451,29 @@ func (w *setupWizard) stepKitty() bool {
 			}
 			return true
 		}
-		if mode != "kitty" && !plan.exists && !kittyBinaryInstalled() && plan.ghostty.hasGhostty && plan.ghostty.hasTmux {
-			w.milestone(1, t("Ghostty + tmux ready", "Ghostty + tmux 已就绪"))
-			if w.kitty.tmuxWindows == 0 {
-				fmt.Fprintln(w.out, "  "+t("Run `tmux` inside Ghostty so the bridge can detect your panes.", "请在 Ghostty 中运行 `tmux`，以便桥接检测到会话。"))
+		if mode != "kitty" && !plan.exists && !kittyBinaryInstalled() && plan.ghostty.hasGhostty {
+			if plan.ghostty.plan.AlreadyConfigured && !plan.ghostty.plan.AppleScriptDisabled {
+				w.milestone(1, t("Ghostty settings ready", "Ghostty 设置已就绪")+fmt.Sprintf(" (%q)", plan.ghostty.plan.TargetPath))
+				if w.kitty.ghosttyWindows == 0 {
+					fmt.Fprintln(w.out, "  "+t("Restart Ghostty (or open a new tab) so the bridge can detect your windows.", "请重启 Ghostty（或打开新标签页），以便桥接检测到窗口。"))
+				}
+				return true
 			}
-			return true
+			if plan.ghostty.hasTmux {
+				w.milestone(1, t("Ghostty + tmux ready", "Ghostty + tmux 已就绪"))
+				if w.kitty.tmuxWindows == 0 {
+					fmt.Fprintln(w.out, "  "+t("Run `tmux` inside Ghostty, or run `kitty-bridge setup -backend ghostty` for native Ghostty without tmux.", "请在 Ghostty 中运行 `tmux`，或运行 `kitty-bridge setup -backend ghostty` 启用原生 Ghostty 支持。"))
+				}
+				return true
+			}
 		}
 		switch w.runPrompt(&setupPrompt{menu: kittyMenu, kitty: plan}) {
 		case "quit":
 			return false
 		case "lang":
 			w.zh = !w.zh
+		case "setup-ghostty":
+			return w.stepGhostty()
 		case "skip-kitty":
 			if plan.ghostty.hasGhostty {
 				w.milestone(1, t("Using Ghostty + tmux (Kitty skipped)", "使用 Ghostty + tmux（已跳过 Kitty 配置）"))

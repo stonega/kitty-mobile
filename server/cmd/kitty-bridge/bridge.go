@@ -109,7 +109,7 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 	log.Printf("kitty-bridge v%s listening on http://%s (backends: %s)", strings.TrimPrefix(cfg.api.Version, "v"), addr, strings.Join(enabledBackends, ", "))
 	log.Printf("discovered %d terminal socket(s)", len(sockets))
 	if len(sockets) == 0 {
-		log.Print("No terminal sessions yet. For Kitty, check allow_remote_control and listen_on in kitty.conf; for Ghostty, run sessions inside tmux, then refresh the app.")
+		log.Print("No terminal sessions yet. For Kitty, check allow_remote_control and listen_on in kitty.conf; for Ghostty, run `kitty-bridge setup -backend ghostty` (or run tmux), then restart Ghostty and refresh the app.")
 	}
 	for _, socket := range sockets {
 		log.Printf("  - %s", socket)

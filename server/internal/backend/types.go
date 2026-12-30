@@ -48,6 +48,20 @@ func TmuxCapabilities() Capabilities {
 	}
 }
 
+// GhosttyCapabilities returns the capability set for the native Ghostty backend.
+func GhosttyCapabilities() Capabilities {
+	return Capabilities{
+		ANSICapture: true,
+		Scrollback:  true,
+		Colors:      false,
+		Graphics:    false,
+		Scroll:      true,
+		Tabs:        true,
+		Splits:      true,
+		WindowTitle: true,
+	}
+}
+
 type ForegroundProcess struct {
 	Cmdline []string `json:"cmdline"`
 	Cwd     string   `json:"cwd"`

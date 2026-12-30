@@ -19,6 +19,7 @@ import (
 
 	"github.com/stonega/kitty-mobile/server/internal/api"
 	"github.com/stonega/kitty-mobile/server/internal/backend"
+	"github.com/stonega/kitty-mobile/server/internal/ghostty"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
 	"github.com/stonega/kitty-mobile/server/internal/service"
 	"github.com/stonega/kitty-mobile/server/internal/tmux"
@@ -28,13 +29,15 @@ import (
 func buildBackend(mode, socketGlob string) (backend.Backend, error) {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
 	case "", "auto":
-		return backend.NewMulti(kitty.NewBackend(socketGlob), tmux.NewBackend()), nil
+		return backend.NewMulti(kitty.NewBackend(socketGlob), ghostty.NewBackend(), tmux.NewBackend()), nil
 	case "kitty":
 		return backend.NewMulti(kitty.NewBackend(socketGlob)), nil
+	case "ghostty":
+		return backend.NewMulti(ghostty.NewBackend()), nil
 	case "tmux":
 		return backend.NewMulti(tmux.NewBackend()), nil
 	default:
-		return nil, fmt.Errorf("-backend must be auto, kitty, or tmux (got %q)", mode)
+		return nil, fmt.Errorf("-backend must be auto, kitty, ghostty, or tmux (got %q)", mode)
 	}
 }
 
@@ -52,6 +55,12 @@ type pairingPayload struct {
 }
 
 func main() {
+	// Fast path for `kitty-bridge wrap`: skip flag parsing, config checks, and
+	// update prompts so Ghostty shell startup latency stays minimal.
+	if len(os.Args) > 1 && os.Args[1] == "wrap" {
+		os.Exit(ghostty.RunWrap(os.Args[2:]))
+	}
+
 	previewPolicy := flag.String("preview-policy", envOr("KITTY_PREVIEW_POLICY", "auto"), "Read-only previews: auto (default) or manual (requires -preview-root)")
 	var rootFlags []string
 	flag.Func("preview-root", "Limit read-only previews to this directory (repeatable)", func(value string) error {
@@ -72,7 +81,7 @@ func main() {
 	addr := flag.String("addr", envOr("KITTY_BRIDGE_ADDR", "127.0.0.1:8787"), "HTTP listen address")
 	token := flag.String("token", os.Getenv("KITTY_BRIDGE_TOKEN"), "Bearer auth token (persisted in ~/.config/kitty-mobile/token if omitted)")
 	socketGlob := flag.String("socket-glob", envOr("KITTY_SOCKET_GLOB", "/tmp/kitty-*"), "Glob pattern for Kitty Unix sockets")
-	backendMode := flag.String("backend", envOr("KITTY_BRIDGE_BACKEND", "auto"), "Terminal backend: auto (default, Kitty + tmux), kitty, or tmux")
+	backendMode := flag.String("backend", envOr("KITTY_BRIDGE_BACKEND", "auto"), "Terminal backend: auto (default, Kitty + Ghostty + tmux), kitty, ghostty, or tmux")
 	publicURL := flag.String("public-url", os.Getenv("KITTY_BRIDGE_PUBLIC_URL"), "Remote URL (e.g. https://kitty.example.com) for pairing QR code")
 	enableTunnel := flag.Bool("tunnel", envBool("KITTY_BRIDGE_TUNNEL", false), "Start a Cloudflare Tunnel (auto-detects ~/.cloudflared/config.yml or uses trycloudflare.com quick tunnel)")
 	enableTailscale := flag.Bool("tailscale", envBool("KITTY_BRIDGE_TAILSCALE", false), "Share a loopback bridge privately over HTTPS with Tailscale Serve")

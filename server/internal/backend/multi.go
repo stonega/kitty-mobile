@@ -6,7 +6,10 @@ import (
 	"strings"
 )
 
-const TmuxPrefix = "tmux:"
+const (
+	TmuxPrefix    = "tmux:"
+	GhosttyPrefix = "ghostty:"
+)
 
 var errUnknownTarget = errors.New("socket not found or not allowed")
 
@@ -72,6 +75,9 @@ func (m *MultiBackend) Capabilities() Capabilities {
 func (m *MultiBackend) resolve(socket string) Backend {
 	if strings.HasPrefix(socket, TmuxPrefix) {
 		return m.byName["tmux"]
+	}
+	if strings.HasPrefix(socket, GhosttyPrefix) {
+		return m.byName["ghostty"]
 	}
 	if b := m.byName["kitty"]; b != nil {
 		return b

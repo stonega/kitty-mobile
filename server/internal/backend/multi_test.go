@@ -112,30 +112,42 @@ func TestMultiBackendDispatchAndCapabilities(t *testing.T) {
 			{Socket: "tmux:/tmp/tmux-501/default", Name: "tmux-default"},
 		},
 	}
-	mb := NewMulti(k, tm)
+	gh := &stubBackend{
+		name:    "ghostty",
+		caps:    GhosttyCapabilities(),
+		sockets: []string{"ghostty:local"},
+		instances: []Instance{
+			{Socket: "ghostty:local", Name: "Ghostty"},
+		},
+	}
+	mb := NewMulti(k, gh, tm)
 
 	if mb.Name() != "multi" {
 		t.Fatalf("Name() = %q, want multi", mb.Name())
 	}
 	names := mb.EnabledNames()
-	if len(names) != 2 || names[0] != "kitty" || names[1] != "tmux" {
+	if len(names) != 3 || names[0] != "kitty" || names[1] != "ghostty" || names[2] != "tmux" {
 		t.Fatalf("EnabledNames() = %v", names)
 	}
 
 	sockets, err := mb.Discover(t.Context())
-	if err != nil || len(sockets) != 2 {
+	if err != nil || len(sockets) != 3 {
 		t.Fatalf("Discover() = %v, %v", sockets, err)
 	}
 
-	if !mb.ValidateTarget("/tmp/kitty-1") || !mb.ValidateTarget("tmux:/tmp/tmux-501/default") {
-		t.Fatal("expected both valid targets to pass ValidateTarget")
+	if !mb.ValidateTarget("/tmp/kitty-1") || !mb.ValidateTarget("ghostty:local") || !mb.ValidateTarget("tmux:/tmp/tmux-501/default") {
+		t.Fatal("expected all valid targets to pass ValidateTarget")
 	}
-	if mb.ValidateTarget("/tmp/kitty-nope") || mb.ValidateTarget("tmux:/tmp/nope") {
+	if mb.ValidateTarget("/tmp/kitty-nope") || mb.ValidateTarget("ghostty:nope") || mb.ValidateTarget("tmux:/tmp/nope") {
 		t.Fatal("expected unknown targets to fail ValidateTarget")
 	}
 
 	if !mb.CapabilitiesFor("/tmp/kitty-1").Colors || !mb.CapabilitiesFor("/tmp/kitty-1").Graphics {
 		t.Fatal("expected Kitty target to have colors and graphics")
+	}
+	ghCaps := mb.CapabilitiesFor("ghostty:local")
+	if !ghCaps.ANSICapture || !ghCaps.Scrollback || ghCaps.Colors || ghCaps.Graphics || !ghCaps.Splits {
+		t.Fatalf("unexpected ghostty capabilities: %+v", ghCaps)
 	}
 	tmuxCaps := mb.CapabilitiesFor("tmux:/tmp/tmux-501/default")
 	if !tmuxCaps.ANSICapture || !tmuxCaps.Scrollback || tmuxCaps.Colors || tmuxCaps.Graphics {
@@ -143,24 +155,34 @@ func TestMultiBackendDispatchAndCapabilities(t *testing.T) {
 	}
 
 	instances, err := mb.ListInstances(t.Context())
-	if err != nil || len(instances) != 2 {
+	if err != nil || len(instances) != 3 {
 		t.Fatalf("ListInstances() = %v, %v", instances, err)
 	}
 	if instances[0].Backend != "kitty" || instances[0].Capabilities == nil || !instances[0].Capabilities.Graphics {
 		t.Fatalf("unexpected kitty instance metadata: %+v", instances[0])
 	}
-	if instances[1].Backend != "tmux" || instances[1].Capabilities == nil || instances[1].Capabilities.Graphics || !instances[1].Capabilities.ANSICapture {
-		t.Fatalf("unexpected tmux instance metadata: %+v", instances[1])
+	if instances[1].Backend != "ghostty" || instances[1].Capabilities == nil || instances[1].Capabilities.Graphics || !instances[1].Capabilities.ANSICapture {
+		t.Fatalf("unexpected ghostty instance metadata: %+v", instances[1])
+	}
+	if instances[2].Backend != "tmux" || instances[2].Capabilities == nil || instances[2].Capabilities.Graphics || !instances[2].Capabilities.ANSICapture {
+		t.Fatalf("unexpected tmux instance metadata: %+v", instances[2])
 	}
 
 	// Verify prefix dispatch for operations.
-	txt, err := mb.GetText(t.Context(), "tmux:/tmp/tmux-501/default", 1, "screen", true, true)
+	txt, err := mb.GetText(t.Context(), "ghostty:local", 1, "screen", true, true)
+	if err != nil || txt != "ghostty-screen" {
+		t.Fatalf("GetText ghostty = %q, %v", txt, err)
+	}
+	txt, err = mb.GetText(t.Context(), "tmux:/tmp/tmux-501/default", 1, "screen", true, true)
 	if err != nil || txt != "tmux-screen" {
 		t.Fatalf("GetText tmux = %q, %v", txt, err)
 	}
 	txt, err = mb.GetText(t.Context(), "/tmp/kitty-1", 1, "screen", true, true)
 	if err != nil || txt != "kitty-screen" {
 		t.Fatalf("GetText kitty = %q, %v", txt, err)
+	}
+	if _, err := mb.GetColors(t.Context(), "ghostty:local", 1); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("expected ErrUnsupported for ghostty GetColors, got %v", err)
 	}
 	if _, err := mb.GetColors(t.Context(), "tmux:/tmp/tmux-501/default", 1); !errors.Is(err, ErrUnsupported) {
 		t.Fatalf("expected ErrUnsupported for tmux GetColors, got %v", err)
