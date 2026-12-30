@@ -214,3 +214,19 @@ test('agent-aware slash autocomplete suggests agent-specific commands, subcomman
   });
   assert.deepEqual(withCustom.map((i) => i.nextText), ['/deploy']);
 });
+
+test('quoted directory completions close the token and still allow nested completions', () => {
+  const complete = (input, entries = SAMPLE_ENTRIES) =>
+    buildPathSuggestions(input, analyzeCommandInput(input).pathQuery, entries)[0];
+  for (const quote of ["'", '"']) {
+    const dir = complete(`cd ${quote}My`);
+    assert.equal(dir.nextText, `cd ${quote}My Folder/${quote}`);
+    assert.equal(dir.continues, true);
+    assert.equal(analyzeCommandInput(dir.nextText).pathQuery.dirPath, 'My Folder');
+    assert.equal(complete(dir.nextText + 'mo').nextText, `cd ${quote}My Folder/mobile/${quote}`);
+    assert.equal(complete(`pushd ${quote}..`).nextText, `pushd ${quote}../${quote}`);
+    assert.equal(complete(`ls ${quote}My Folder/READ`).nextText, `ls ${quote}My Folder/README.md${quote}`);
+  }
+  assert.equal(complete('cd src/"My').nextText, 'cd src/"My Folder/"');
+  assert.equal(complete('cd "src"/My').nextText, 'cd "src"/My\\ Folder/');
+});
