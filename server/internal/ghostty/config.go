@@ -93,8 +93,24 @@ type ConfigPlan struct {
 	Err                 error
 }
 
-// FormatWrapCommandValue formats the value for Ghostty's `command` setting or
-// AppleScript surface configuration `command` property (without `command = `).
+// FormatLaunchCommand formats the command string for Ghostty's AppleScript
+// `surface configuration` `command` property. Unlike `config.ghostty`,
+// AppleScript `surface configuration.command` does not accept the `direct:`
+// prefix, so this returns `<bridgeBin> wrap` (quoting bridgeBin when it
+// contains spaces or shell metacharacters).
+func FormatLaunchCommand(bridgeBin string) string {
+	bridgeBin = strings.TrimSpace(bridgeBin)
+	if bridgeBin == "" {
+		bridgeBin = "kitty-bridge"
+	}
+	if strings.ContainsAny(bridgeBin, " \t\"'\\$`|&;<>()*?~") {
+		return fmt.Sprintf("%q wrap", bridgeBin)
+	}
+	return bridgeBin + " wrap"
+}
+
+// FormatWrapCommandValue formats the value for Ghostty's `command` setting in
+// `config.ghostty` (without `command = `).
 // When existingCommand is non-empty, it is preserved after `--`.
 func FormatWrapCommandValue(bridgeBin, existingCommand string) string {
 	bridgeBin = strings.TrimSpace(bridgeBin)

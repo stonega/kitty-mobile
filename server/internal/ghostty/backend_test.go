@@ -192,7 +192,7 @@ func TestGhosttyBackendAppleScript14JoinAndMutations(t *testing.T) {
 		if strings.Contains(joined, "scroll_page_lines:3") {
 			foundScrollDown = true
 		}
-		if strings.Contains(joined, "| window | term-1 | right | /Users/dev/project-a | Split Right | direct:/usr/local/bin/kitty-bridge wrap |") {
+		if strings.Contains(joined, "| window | term-1 | right | /Users/dev/project-a | Split Right | /usr/local/bin/kitty-bridge wrap |") {
 			foundLaunchRight = true
 		}
 	}
@@ -319,8 +319,8 @@ func TestGhosttyBackend13LaunchIDBindingAndWrapCommand(t *testing.T) {
 	gotCmd := capturedCmd
 	gotLaunch := capturedLaunch
 	mu.Unlock()
-	if gotCmd != "direct:/Users/js/.local/bin/kitty-bridge wrap" {
-		t.Fatalf("wrapCmd passed to AppleScript = %q", gotCmd)
+	if gotCmd != "/Users/js/.local/bin/kitty-bridge wrap" {
+		t.Fatalf("wrapCmd passed to AppleScript = %q, want plain path without direct:", gotCmd)
 	}
 	if gotLaunch == "" {
 		t.Fatal("expected non-empty launchID passed to AppleScript")
@@ -422,6 +422,228 @@ func TestGhosttyLinuxLaunchHelperAndCapabilities(t *testing.T) {
 	if err := b.FocusWindow(t.Context(), DefaultTarget, 9999); err == nil {
 		t.Fatal("expected FocusWindow to fail for unknown window ID")
 	}
+}
+
+func TestGhosttyCloseWindowAndTabOrder(t *testing.T) {
+	// Subcase 1: Wrapper exits cleanly and Ghostty closes pane -> closeTerminalAS NOT called.
+	t.Run("rpcClose_first_pane_closes_naturally", func(t *testing.T) {
+		sockDir := shortTempSockDir(t)
+		var (
+			mu       sync.Mutex
+			events   []string
+			termGone bool
+		)
+		startRecordingMockWrapper(t, sockDir, "w1", wrapperMeta{
+			ID:        "wrap-close-1",
+			OuterTTY:  "/dev/ttys050",
+			ChildPID:  5001,
+			Cols:      80,
+			Rows:      24,
+			Title:     "zsh",
+			Cwd:       "/tmp/a",
+			StartedAt: 100,
+		}, func(op string) {
+			mu.Lock()
+			events = append(events, "rpc:"+op)
+			if op == rpcClose {
+				termGone = true
+			}
+			mu.Unlock()
+		})
+
+		b := NewBackend()
+		b.sockDir = sockDir
+		b.closeWaitTimeout = 80 * time.Millisecond
+		b.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ps" {
+				return []byte("5001 1 Ss /bin/zsh\n"), nil
+			}
+			if name == "lsof" {
+				return nil, errors.New("skip")
+			}
+			if name == "osascript" {
+				script := args[1]
+				if strings.Contains(script, "set linesOut to {}") {
+					mu.Lock()
+					gone := termGone
+					mu.Unlock()
+					if gone {
+						return []byte(""), nil
+					}
+					row := strings.Join([]string{
+						"win-1", "Ghostty", "1",
+						"tab-1", "Main", "1", "1",
+						"term-1", "zsh", "1", "/tmp/a", "/dev/ttys050", "5001",
+					}, "\x1f")
+					return []byte(row + "\n"), nil
+				}
+				if strings.Contains(script, "close term") {
+					mu.Lock()
+					events = append(events, "as:close_term")
+					mu.Unlock()
+					return []byte("ok\n"), nil
+				}
+			}
+			return []byte("ok\n"), nil
+		}
+
+		ctx := t.Context()
+		insts, err := b.ListInstances(ctx)
+		if err != nil || len(insts) != 1 {
+			t.Fatalf("ListInstances: %+v, %v", insts, err)
+		}
+		winID := insts[0].OSWindows[0].Tabs[0].Windows[0].ID
+		if err := b.CloseWindow(ctx, DefaultTarget, winID); err != nil {
+			t.Fatalf("CloseWindow: %v", err)
+		}
+		mu.Lock()
+		got := append([]string(nil), events...)
+		mu.Unlock()
+		joined := strings.Join(got, ",")
+		if !strings.Contains(joined, "rpc:close") {
+			t.Fatalf("expected rpc:close to be called, events=%v", got)
+		}
+		if strings.Contains(joined, "as:close_term") {
+			t.Fatalf("closeTerminalAS should NOT be called when Ghostty closed pane naturally, events=%v", got)
+		}
+	})
+
+	// Subcase 2: Ghostty terminal stays open (e.g. wait-after-command) -> rpcClose FIRST, then closeTerminalAS fallback.
+	t.Run("rpcClose_then_closeTerminalAS_fallback", func(t *testing.T) {
+		sockDir := shortTempSockDir(t)
+		var (
+			mu     sync.Mutex
+			events []string
+		)
+		startRecordingMockWrapper(t, sockDir, "w2", wrapperMeta{
+			ID:        "wrap-close-2",
+			OuterTTY:  "/dev/ttys051",
+			ChildPID:  5002,
+			Cols:      80,
+			Rows:      24,
+			Title:     "zsh",
+			Cwd:       "/tmp/b",
+			StartedAt: 100,
+		}, func(op string) {
+			if op == rpcClose {
+				mu.Lock()
+				events = append(events, "rpc:close")
+				mu.Unlock()
+			}
+		})
+
+		b := NewBackend()
+		b.sockDir = sockDir
+		b.closeWaitTimeout = 40 * time.Millisecond
+		b.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+			if name == "ps" {
+				return []byte("5002 1 Ss /bin/zsh\n"), nil
+			}
+			if name == "lsof" {
+				return nil, errors.New("skip")
+			}
+			if name == "osascript" {
+				script := args[1]
+				if strings.Contains(script, "set linesOut to {}") {
+					// Simulate terminal staying open (wait-after-command = true).
+					row := strings.Join([]string{
+						"win-1", "Ghostty", "1",
+						"tab-1", "Main", "1", "1",
+						"term-2", "zsh", "1", "/tmp/b", "/dev/ttys051", "5002",
+					}, "\x1f")
+					return []byte(row + "\n"), nil
+				}
+				if strings.Contains(script, "close term") {
+					mu.Lock()
+					events = append(events, "as:close_term")
+					mu.Unlock()
+					return []byte("ok\n"), nil
+				}
+				if strings.Contains(script, "close tab") {
+					mu.Lock()
+					events = append(events, "as:close_tab")
+					mu.Unlock()
+					return []byte("ok\n"), nil
+				}
+			}
+			return []byte("ok\n"), nil
+		}
+
+		ctx := t.Context()
+		insts, err := b.ListInstances(ctx)
+		if err != nil || len(insts) != 1 {
+			t.Fatalf("ListInstances: %+v, %v", insts, err)
+		}
+		winID := insts[0].OSWindows[0].Tabs[0].Windows[0].ID
+		tabID := insts[0].OSWindows[0].Tabs[0].ID
+
+		if err := b.CloseWindow(ctx, DefaultTarget, winID); err != nil {
+			t.Fatalf("CloseWindow fallback: %v", err)
+		}
+		mu.Lock()
+		gotWin := append([]string(nil), events...)
+		events = nil
+		mu.Unlock()
+		if strings.Join(gotWin, ",") != "rpc:close,as:close_term" {
+			t.Fatalf("expected order [rpc:close, as:close_term], got %v", gotWin)
+		}
+
+		if err := b.CloseTab(ctx, DefaultTarget, tabID); err != nil {
+			t.Fatalf("CloseTab fallback: %v", err)
+		}
+		mu.Lock()
+		gotTab := append([]string(nil), events...)
+		mu.Unlock()
+		if strings.Join(gotTab, ",") != "rpc:close,as:close_tab" {
+			t.Fatalf("expected order [rpc:close, as:close_tab], got %v", gotTab)
+		}
+	})
+}
+
+func startRecordingMockWrapper(t *testing.T, dir, name string, meta wrapperMeta, onOp func(op string)) string {
+	t.Helper()
+	sockPath := filepath.Join(dir, name+".sock")
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = os.Remove(sockPath)
+	})
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 8192)
+				n, rerr := c.Read(buf)
+				if rerr != nil || n == 0 {
+					return
+				}
+				line := string(buf[:n])
+				switch {
+				case strings.Contains(line, `"op":"meta"`):
+					if onOp != nil {
+						onOp(rpcMeta)
+					}
+					m := meta
+					writeRPCResp(c, rpcResponse{OK: true, Meta: &m})
+				case strings.Contains(line, `"op":"close"`):
+					if onOp != nil {
+						onOp(rpcClose)
+					}
+					writeRPCResp(c, rpcResponse{OK: true})
+				default:
+					writeRPCResp(c, rpcResponse{OK: true})
+				}
+			}(conn)
+		}
+	}()
+	return sockPath
 }
 
 func TestGhosttyBackend13AndTCCFallback(t *testing.T) {

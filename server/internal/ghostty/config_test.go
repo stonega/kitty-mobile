@@ -203,6 +203,15 @@ func TestInspectConfigLinuxSkipsAppleScriptAndUsesXDG(t *testing.T) {
 	if got := FormatWrapCommandValue("/Users/js/.local/bin/kitty-bridge", ""); got != "direct:/Users/js/.local/bin/kitty-bridge wrap" {
 		t.Fatalf("FormatWrapCommandValue = %q", got)
 	}
+	if got := FormatLaunchCommand("/Users/js/.local/bin/kitty-bridge"); got != "/Users/js/.local/bin/kitty-bridge wrap" || strings.HasPrefix(got, "direct:") {
+		t.Fatalf("FormatLaunchCommand = %q; must not have direct: prefix", got)
+	}
+	if got := FormatLaunchCommand("/Applications/My Tools/kitty-bridge"); got != `"/Applications/My Tools/kitty-bridge" wrap` {
+		t.Fatalf("FormatLaunchCommand(spaces) = %q", got)
+	}
+	if got := FormatLaunchCommand(""); got != "kitty-bridge wrap" {
+		t.Fatalf("FormatLaunchCommand(empty) = %q", got)
+	}
 
 	paths := configPathsForOS("linux")
 	if len(paths) != 2 {

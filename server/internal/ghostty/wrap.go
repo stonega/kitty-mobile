@@ -311,7 +311,13 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 	// Always handle termination signals (SIGINT/SIGTERM/SIGHUP) so the child is
 	// signalled and Wait()+Close() remove the socket and restore raw mode;
 	// also handle SIGWINCH when attached to a TTY.
-	go sess.handleSignals(stdin)
+	sigStdinFd := -1
+	sigIsTTY := false
+	if stdin != nil {
+		sigStdinFd = int(stdin.Fd())
+		sigIsTTY = term.IsTerminal(sigStdinFd)
+	}
+	go sess.handleSignals(sigStdinFd, sigIsTTY)
 
 	// Pump PTY master -> outer stdout + VT emulator.
 	go func() {
@@ -341,7 +347,11 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 	}()
 
 	// Pump outer stdin -> PTY master.
+	// When the outer PTY or pipe closes (EOF/EIO, e.g. Ghostty closed the pane),
+	// forward SIGHUP to the child process group so the shell exits promptly and
+	// Wait()+Close() remove the wrapper socket immediately.
 	if stdin != nil {
+		hupOnEOF := shouldSignalChildOnStdinClose(stdin)
 		go func() {
 			buf := make([]byte, 4096)
 			for {
@@ -350,6 +360,9 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 					_ = sess.writeToMaster(buf[:n])
 				}
 				if rerr != nil {
+					if hupOnEOF || !errors.Is(rerr, io.EOF) {
+						sess.signalChildHangup()
+					}
 					return
 				}
 			}
@@ -410,6 +423,37 @@ func (s *WrapSession) restoreTerminal() {
 	})
 }
 
+func shouldSignalChildOnStdinClose(stdin *os.File) bool {
+	if stdin == nil {
+		return false
+	}
+	if term.IsTerminal(int(stdin.Fd())) {
+		return true
+	}
+	fi, err := stdin.Stat()
+	if err != nil {
+		return false
+	}
+	// Signal on pipe close (e.g. outer PTY proxy pipe or tests), but avoid
+	// killing non-interactive runs invoked with `< /dev/null` or a regular file.
+	return fi.Mode()&os.ModeNamedPipe != 0
+}
+
+func (s *WrapSession) signalChildHangup() {
+	select {
+	case <-s.stopCh:
+		return
+	default:
+	}
+	if s.cmd == nil || s.cmd.Process == nil {
+		return
+	}
+	pid := s.cmd.Process.Pid
+	if err := syscall.Kill(-pid, syscall.SIGHUP); err != nil {
+		_ = s.cmd.Process.Signal(syscall.SIGHUP)
+	}
+}
+
 func (s *WrapSession) writeToMaster(data []byte) error {
 	if len(data) == 0 {
 		return nil
@@ -420,9 +464,8 @@ func (s *WrapSession) writeToMaster(data []byte) error {
 	return err
 }
 
-func (s *WrapSession) handleSignals(stdin *os.File) {
+func (s *WrapSession) handleSignals(stdinFd int, isTTY bool) {
 	sigCh := make(chan os.Signal, 4)
-	isTTY := stdin != nil && term.IsTerminal(int(stdin.Fd()))
 	if isTTY {
 		signal.Notify(sigCh, syscall.SIGWINCH, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	} else {
@@ -436,10 +479,10 @@ func (s *WrapSession) handleSignals(stdin *os.File) {
 		case sig := <-sigCh:
 			switch sig {
 			case syscall.SIGWINCH:
-				if !isTTY {
+				if !isTTY || stdinFd < 0 {
 					continue
 				}
-				c, r, ws, err := getWinSize(int(stdin.Fd()))
+				c, r, ws, err := getWinSize(stdinFd)
 				if err == nil && c > 0 && r > 0 {
 					_ = setWinSize(int(s.master.Fd()), ws)
 					s.emuMu.Lock()

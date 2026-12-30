@@ -286,3 +286,64 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 		t.Fatalf("expected wrapper socket %s to be cleaned up on exit, stat err=%v", sockPath, err)
 	}
 }
+
+// TestWrapSessionOuterStdinEOFCleansUpSocket verifies that when Ghostty closes
+// the outer PTY (producing EOF on stdin), kitty-bridge wrap forwards SIGHUP to
+// the child process group so the shell exits promptly and the wrapper socket
+// file is removed immediately without lingering.
+func TestWrapSessionOuterStdinEOFCleansUpSocket(t *testing.T) {
+	sockDir, err := os.MkdirTemp("/tmp", "km-gh-eof-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = inR.Close()
+		_ = inW.Close()
+	})
+
+	sess, err := StartWrapSession(WrapOptions{
+		Command:   "/bin/sh",
+		IsCustom:  true,
+		SockDir:   sockDir,
+		Stdin:     inR,
+		OuterTTY:  "/dev/ttys998",
+		Cols:      80,
+		Rows:      24,
+		Cwd:       t.TempDir(),
+		Env:       []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "PS1=$ "},
+		NoRawMode: true,
+	})
+	if err != nil {
+		t.Fatalf("StartWrapSession: %v", err)
+	}
+	sockPath := sess.SocketPath()
+	t.Cleanup(func() {
+		sess.Close()
+	})
+
+	if _, err := os.Stat(sockPath); err != nil {
+		t.Fatalf("expected socket %s to exist while session is active: %v", sockPath, err)
+	}
+
+	done := make(chan int, 1)
+	go func() { done <- sess.Wait() }()
+
+	// Simulate Ghostty closing the outer PTY / tab.
+	_ = inW.Close()
+
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for wrapped shell to exit after outer stdin EOF")
+	}
+
+	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
+		t.Fatalf("expected wrapper socket %s to be removed after outer stdin EOF, stat err=%v", sockPath, err)
+	}
+}

@@ -67,6 +67,7 @@ type Backend struct {
 	startDetached      func(name string, args []string, env []string) error
 	disableAppleScript bool
 	launchPollTimeout  time.Duration
+	closeWaitTimeout   time.Duration
 
 	mu             sync.Mutex
 	asDialect      int
@@ -93,6 +94,7 @@ func NewBackend() *Backend {
 		sockDir:           dir,
 		run:               defaultRunner,
 		launchPollTimeout: 3 * time.Second,
+		closeWaitTimeout:  400 * time.Millisecond,
 		winIDByKey:        make(map[string]int),
 		winKeyByID:        make(map[int]string),
 		nextWinID:         1,
@@ -188,7 +190,7 @@ func (b *Backend) resolveWrapCommand() string {
 	if strings.TrimSpace(b.wrapCommand) != "" {
 		return strings.TrimSpace(b.wrapCommand)
 	}
-	return FormatWrapCommandValue(b.resolveBridgeBin(), "")
+	return FormatLaunchCommand(b.resolveBridgeBin())
 }
 
 func newLaunchID() string {
@@ -867,20 +869,77 @@ func (b *Backend) FocusWindow(ctx context.Context, socket string, id int) error 
 	return b.focusTerminalAS(ctx, entry.ASTermID)
 }
 
-// CloseWindow closes the Ghostty terminal via AppleScript, falling back to
-// asking the wrapper to terminate its child cleanly.
+// CloseWindow asks the wrapper to terminate its child cleanly first (so Ghostty
+// closes the pane without a confirmation prompt and cleans up the wrapper
+// socket), falling back to AppleScript `close term` if rpcClose fails or if the
+// Ghostty terminal stays open (e.g. `wait-after-command = true`).
 func (b *Backend) CloseWindow(ctx context.Context, socket string, id int) error {
 	entry, err := b.resolveEntry(ctx, socket, id)
 	if err != nil {
 		return err
 	}
-	if entry.ASTermID != "" {
-		if err := b.closeTerminalAS(ctx, entry.ASTermID); err == nil {
-			return nil
+	_, rpcErr := callWrapper(ctx, entry.SockPath, rpcRequest{Op: rpcClose})
+	if rpcErr != nil {
+		if entry.ASTermID != "" && b.appleScriptAvailable() {
+			return b.closeTerminalAS(ctx, entry.ASTermID)
+		}
+		return rpcErr
+	}
+	if entry.ASTermID == "" || !b.appleScriptAvailable() {
+		return nil
+	}
+	if b.waitASTargetGone(ctx, entry.ASTermID, "") {
+		return nil
+	}
+	_ = b.closeTerminalAS(ctx, entry.ASTermID)
+	return nil
+}
+
+func (b *Backend) waitASTargetGone(ctx context.Context, termID, tabID string) bool {
+	timeout := b.closeWaitTimeout
+	if timeout <= 0 {
+		timeout = 400 * time.Millisecond
+	}
+	deadline := time.Now().Add(timeout)
+	// Give the shell a tiny head start to exit on SIGHUP before the first AppleScript poll.
+	initialWait := 50 * time.Millisecond
+	if timeout < initialWait {
+		initialWait = timeout / 2
+	}
+	if initialWait > 0 {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(initialWait):
 		}
 	}
-	_, err = callWrapper(ctx, entry.SockPath, rpcRequest{Op: rpcClose})
-	return err
+	for {
+		asCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		rows, err := b.listGhosttyAppleScript(asCtx)
+		cancel()
+		if err != nil {
+			// If AppleScript is unavailable or Ghostty exited, do not force close again.
+			return true
+		}
+		found := false
+		for _, r := range rows {
+			if (termID != "" && r.TermID == termID) || (tabID != "" && r.TabID == tabID) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return true
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(60 * time.Millisecond):
+		}
+	}
 }
 
 // LaunchWindow opens a new Ghostty window, tab, or split via AppleScript and
@@ -1015,13 +1074,41 @@ func (b *Backend) FocusTab(ctx context.Context, socket string, id int) error {
 	return b.selectTabAS(ctx, asTabID)
 }
 
-// CloseTab closes a Ghostty tab via AppleScript.
+// CloseTab terminates any wrapped sessions belonging to the tab cleanly first
+// (avoiding Ghostty close-confirmation prompts and lingering sockets), then
+// falls back to AppleScript `close tab` if the tab remains open.
 func (b *Backend) CloseTab(ctx context.Context, socket string, id int) error {
 	asTabID, err := b.resolveTabASTarget(ctx, socket, id)
 	if err != nil {
 		return err
 	}
-	return b.closeTabAS(ctx, asTabID)
+	b.mu.Lock()
+	var tabEntries []termEntry
+	for _, e := range b.entries {
+		if e.ASTabID == asTabID && e.SockPath != "" {
+			tabEntries = append(tabEntries, e)
+		}
+	}
+	b.mu.Unlock()
+
+	closedAny := false
+	for _, e := range tabEntries {
+		if _, callErr := callWrapper(ctx, e.SockPath, rpcRequest{Op: rpcClose}); callErr == nil {
+			closedAny = true
+		}
+	}
+	if closedAny && b.appleScriptAvailable() {
+		if b.waitASTargetGone(ctx, "", asTabID) {
+			return nil
+		}
+	}
+	if err := b.closeTabAS(ctx, asTabID); err != nil {
+		if closedAny && strings.Contains(strings.ToLower(err.Error()), "tab not found") {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // SetWindowTitle updates the wrapper title override and applies Ghostty's
