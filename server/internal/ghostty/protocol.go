@@ -13,6 +13,8 @@ import (
 )
 
 const (
+	envLaunchID = "KITTY_BRIDGE_LAUNCH_ID"
+
 	rpcMeta     = "meta"
 	rpcGetText  = "get_text"
 	rpcSendText = "send_text"
@@ -35,6 +37,7 @@ type rpcRequest struct {
 
 type wrapperMeta struct {
 	ID            string   `json:"id"`
+	LaunchID      string   `json:"launch_id,omitempty"`
 	OuterTTY      string   `json:"outer_tty"`
 	WrapperPID    int      `json:"wrapper_pid"`
 	ChildPID      int      `json:"child_pid"`

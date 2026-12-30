@@ -60,6 +60,7 @@ func TestGhosttyBackendAppleScript14JoinAndMutations(t *testing.T) {
 	)
 	b := NewBackend()
 	b.sockDir = sockDir
+	b.bridgeBin = "/usr/local/bin/kitty-bridge"
 	b.disableAppleScript = false
 	b.launchPollTimeout = 500 * time.Millisecond
 	b.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
@@ -191,7 +192,7 @@ func TestGhosttyBackendAppleScript14JoinAndMutations(t *testing.T) {
 		if strings.Contains(joined, "scroll_page_lines:3") {
 			foundScrollDown = true
 		}
-		if strings.Contains(joined, "| window | term-1 | right | /Users/dev/project-a | Split Right") {
+		if strings.Contains(joined, "| window | term-1 | right | /Users/dev/project-a | Split Right | direct:/usr/local/bin/kitty-bridge wrap |") {
 			foundLaunchRight = true
 		}
 	}
@@ -199,7 +200,227 @@ func TestGhosttyBackendAppleScript14JoinAndMutations(t *testing.T) {
 		t.Fatalf("expected scroll_page_lines:-5 and :3 in AppleScript calls: %v", asCalls)
 	}
 	if !foundLaunchRight {
-		t.Fatalf("expected vsplit right with resolved current cwd in AppleScript calls: %v", asCalls)
+		t.Fatalf("expected vsplit right with resolved current cwd and wrapCmd in AppleScript calls: %v", asCalls)
+	}
+}
+
+func TestGhosttyBackend13LaunchIDBindingAndWrapCommand(t *testing.T) {
+	sockDir := shortTempSockDir(t)
+
+	// Existing wrapper in /Users/dev/same with title "zsh".
+	startMockWrapper(t, sockDir, "w1", wrapperMeta{
+		ID:        "wrap-existing",
+		OuterTTY:  "/dev/ttys030",
+		ChildPID:  3001,
+		Cols:      80,
+		Rows:      24,
+		Title:     "zsh",
+		Cwd:       "/Users/dev/same",
+		StartedAt: 100,
+	}, "existing")
+
+	var (
+		mu             sync.Mutex
+		launched       bool
+		capturedCmd    string
+		capturedLaunch string
+	)
+
+	b := NewBackend()
+	b.sockDir = sockDir
+	b.bridgeBin = "/Users/js/.local/bin/kitty-bridge"
+	b.disableAppleScript = false
+	b.launchPollTimeout = 800 * time.Millisecond
+	b.run = func(_ context.Context, name string, args ...string) ([]byte, error) {
+		switch name {
+		case "ps":
+			return []byte("3001 1 Ss /bin/zsh\n3002 1 Ss /bin/zsh\n"), nil
+		case "lsof":
+			return nil, errors.New("skip")
+		case "osascript":
+			script := args[1]
+			if strings.Contains(script, "name override") {
+				return nil, errors.New("compilation error: A identifier can’t go after this property. (-2740)")
+			}
+			if strings.Contains(script, "set linesOut to {}") {
+				row1 := strings.Join([]string{
+					"win-1", "Ghostty", "1",
+					"tab-1", "TabOne", "1", "0",
+					"term-1", "zsh", "1", "/Users/dev/same", "", "0",
+				}, "\x1f")
+				mu.Lock()
+				isLaunched := launched
+				mu.Unlock()
+				if !isLaunched {
+					return []byte(row1 + "\n"), nil
+				}
+				// Second tab has IDENTICAL CWD & title, and NO TTY (Ghostty 1.3.1)!
+				row2 := strings.Join([]string{
+					"win-1", "Ghostty", "1",
+					"tab-2", "TabTwo", "2", "1",
+					"term-2", "zsh", "1", "/Users/dev/same", "", "0",
+				}, "\x1f")
+				return []byte(row1 + "\n" + row2 + "\n"), nil
+			}
+			if strings.Contains(script, "set createdTerm to missing value") {
+				// argv: -- launchType sourceTermID splitDir cwd title wrapCmd launchID
+				if len(args) < 10 {
+					t.Errorf("expected 7 launch argv args, got %v", args)
+				}
+				wrapCmd := args[8]
+				launchID := args[9]
+				mu.Lock()
+				launched = true
+				capturedCmd = wrapCmd
+				capturedLaunch = launchID
+				mu.Unlock()
+
+				startMockWrapper(t, sockDir, "w2", wrapperMeta{
+					ID:        "wrap-launched",
+					LaunchID:  launchID,
+					OuterTTY:  "/dev/ttys031",
+					ChildPID:  3002,
+					Cols:      80,
+					Rows:      24,
+					Title:     "zsh",
+					Cwd:       "/Users/dev/same",
+					StartedAt: 200,
+				}, "launched")
+				return []byte("term-2\x1f\n"), nil
+			}
+			return []byte("ok\n"), nil
+		default:
+			return nil, errors.New("unexpected command: " + name)
+		}
+	}
+
+	ctx := t.Context()
+	// Prime initial state.
+	insts, err := b.ListInstances(ctx)
+	if err != nil || len(insts) != 1 {
+		t.Fatalf("initial ListInstances: %+v, %v", insts, err)
+	}
+	origWinID := insts[0].OSWindows[0].Tabs[0].Windows[0].ID
+
+	// Launch a new tab on Ghostty 1.3.1.
+	newWinID, err := b.LaunchWindow(ctx, DefaultTarget, backend.LaunchOptions{
+		SourceWindowID: origWinID,
+		Type:           "tab",
+		Cwd:            "current",
+	})
+	if err != nil {
+		t.Fatalf("LaunchWindow 1.3.1: %v", err)
+	}
+	if newWinID <= 0 || newWinID == origWinID {
+		t.Fatalf("unexpected newWinID=%d (orig=%d)", newWinID, origWinID)
+	}
+
+	mu.Lock()
+	gotCmd := capturedCmd
+	gotLaunch := capturedLaunch
+	mu.Unlock()
+	if gotCmd != "direct:/Users/js/.local/bin/kitty-bridge wrap" {
+		t.Fatalf("wrapCmd passed to AppleScript = %q", gotCmd)
+	}
+	if gotLaunch == "" {
+		t.Fatal("expected non-empty launchID passed to AppleScript")
+	}
+
+	// Verify ListInstances bound wrap-launched deterministically to term-2 / tab-2.
+	entry, err := b.resolveEntry(ctx, DefaultTarget, newWinID)
+	if err != nil {
+		t.Fatalf("resolveEntry(newWinID): %v", err)
+	}
+	if entry.ASTermID != "term-2" || entry.ASTabID != "tab-2" {
+		t.Fatalf("expected deterministic 1.3.1 binding term-2/tab-2, got %+v", entry)
+	}
+}
+
+func TestGhosttyLinuxLaunchHelperAndCapabilities(t *testing.T) {
+	darwinCaps := backend.GhosttyCapabilitiesForOS("darwin")
+	if !darwinCaps.ANSICapture || !darwinCaps.Scrollback || darwinCaps.Colors || darwinCaps.Graphics ||
+		!darwinCaps.Scroll || !darwinCaps.Tabs || !darwinCaps.Splits || !darwinCaps.WindowTitle {
+		t.Fatalf("unexpected darwin capabilities: %+v", darwinCaps)
+	}
+
+	linuxCaps := backend.GhosttyCapabilitiesForOS("linux")
+	if !linuxCaps.ANSICapture || !linuxCaps.Scrollback || linuxCaps.Colors || linuxCaps.Graphics ||
+		linuxCaps.Scroll || linuxCaps.Tabs || linuxCaps.Splits || !linuxCaps.WindowTitle {
+		t.Fatalf("unexpected linux capabilities: %+v", linuxCaps)
+	}
+
+	argsWithCwd := buildLinuxGhosttyArgs("/usr/bin/kitty-bridge", "/home/dev/repo")
+	wantWithCwd := "--working-directory=/home/dev/repo -e /usr/bin/kitty-bridge wrap"
+	if strings.Join(argsWithCwd, " ") != wantWithCwd {
+		t.Fatalf("buildLinuxGhosttyArgs(cwd) = %q, want %q", strings.Join(argsWithCwd, " "), wantWithCwd)
+	}
+	argsNoCwd := buildLinuxGhosttyArgs("/usr/bin/kitty-bridge", "")
+	wantNoCwd := "-e /usr/bin/kitty-bridge wrap"
+	if strings.Join(argsNoCwd, " ") != wantNoCwd {
+		t.Fatalf("buildLinuxGhosttyArgs(no cwd) = %q, want %q", strings.Join(argsNoCwd, " "), wantNoCwd)
+	}
+
+	var (
+		gotBin  string
+		gotArgs []string
+		gotEnv  []string
+	)
+	b := NewBackend()
+	b.bridgeBin = "/usr/local/bin/kitty-bridge"
+	b.lookPath = func(file string) (string, error) {
+		if file != "ghostty" {
+			return "", errors.New("unexpected binary")
+		}
+		return "/usr/bin/ghostty", nil
+	}
+	b.startDetached = func(name string, args []string, env []string) error {
+		gotBin = name
+		gotArgs = append([]string(nil), args...)
+		gotEnv = append([]string(nil), env...)
+		return nil
+	}
+	if err := b.launchLinuxGhostty("/home/dev/app", "launch-linux-42"); err != nil {
+		t.Fatalf("launchLinuxGhostty: %v", err)
+	}
+	if gotBin != "/usr/bin/ghostty" {
+		t.Fatalf("gotBin = %q", gotBin)
+	}
+	if strings.Join(gotArgs, " ") != "--working-directory=/home/dev/app -e /usr/local/bin/kitty-bridge wrap" {
+		t.Fatalf("gotArgs = %v", gotArgs)
+	}
+	if getEnvValue(gotEnv, envLaunchID) != "launch-linux-42" {
+		t.Fatalf("expected %s=launch-linux-42 in env", envLaunchID)
+	}
+
+	// FocusWindow when AppleScript is disabled (Linux behavior) succeeds for valid window, errors for missing.
+	sockDir := shortTempSockDir(t)
+	startMockWrapper(t, sockDir, "wlin", wrapperMeta{
+		ID:        "wrap-linux",
+		ChildPID:  4001,
+		Cols:      80,
+		Rows:      24,
+		Title:     "bash",
+		Cwd:       "/home/dev",
+		StartedAt: 100,
+	}, "linux-ok")
+	b.sockDir = sockDir
+	b.disableAppleScript = true
+	b.run = func(_ context.Context, name string, _ ...string) ([]byte, error) {
+		if name == "ps" {
+			return []byte("4001 1 Ss /bin/bash\n"), nil
+		}
+		return nil, errors.New("unexpected")
+	}
+	insts, err := b.ListInstances(t.Context())
+	if err != nil || len(insts) != 1 {
+		t.Fatalf("ListInstances linux mock: %+v, %v", insts, err)
+	}
+	winID := insts[0].OSWindows[0].Tabs[0].Windows[0].ID
+	if err := b.FocusWindow(t.Context(), DefaultTarget, winID); err != nil {
+		t.Fatalf("FocusWindow on disabled AppleScript should succeed gracefully, got %v", err)
+	}
+	if err := b.FocusWindow(t.Context(), DefaultTarget, 9999); err == nil {
+		t.Fatal("expected FocusWindow to fail for unknown window ID")
 	}
 }
 

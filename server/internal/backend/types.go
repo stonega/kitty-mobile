@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"runtime"
 )
 
 // ErrUnsupported is returned when a backend does not support an optional capability.
@@ -48,18 +49,27 @@ func TmuxCapabilities() Capabilities {
 	}
 }
 
-// GhosttyCapabilities returns the capability set for the native Ghostty backend.
-func GhosttyCapabilities() Capabilities {
+// GhosttyCapabilitiesForOS returns the platform-accurate capability set for
+// the native Ghostty backend. macOS exposes Ghostty's AppleScript API (tabs,
+// splits, desktop scroll); Linux operates via `kitty-bridge wrap` + CLI launch.
+func GhosttyCapabilitiesForOS(goos string) Capabilities {
+	hasAppleScript := goos == "darwin"
 	return Capabilities{
 		ANSICapture: true,
 		Scrollback:  true,
 		Colors:      false,
 		Graphics:    false,
-		Scroll:      true,
-		Tabs:        true,
-		Splits:      true,
+		Scroll:      hasAppleScript,
+		Tabs:        hasAppleScript,
+		Splits:      hasAppleScript,
 		WindowTitle: true,
 	}
+}
+
+// GhosttyCapabilities returns the capability set for the native Ghostty backend
+// on the current OS.
+func GhosttyCapabilities() Capabilities {
+	return GhosttyCapabilitiesForOS(runtime.GOOS)
 }
 
 type ForegroundProcess struct {

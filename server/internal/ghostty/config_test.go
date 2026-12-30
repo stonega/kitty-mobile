@@ -193,3 +193,56 @@ func TestInspectConfigPrecedenceCommentsAndCommandReset(t *testing.T) {
 		t.Fatalf("reset command should not wrap earlier fish command: %q", plan.ProposedLines)
 	}
 }
+
+func TestInspectConfigLinuxSkipsAppleScriptAndUsesXDG(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
+	xdg := filepath.Join(tmp, "xdg")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+
+	if got := FormatWrapCommandValue("/Users/js/.local/bin/kitty-bridge", ""); got != "direct:/Users/js/.local/bin/kitty-bridge wrap" {
+		t.Fatalf("FormatWrapCommandValue = %q", got)
+	}
+
+	paths := configPathsForOS("linux")
+	if len(paths) != 2 {
+		t.Fatalf("expected 2 XDG paths on linux, got %v", paths)
+	}
+	if paths[1] != filepath.Join(xdg, "ghostty", "config.ghostty") {
+		t.Fatalf("paths[1] = %q", paths[1])
+	}
+
+	// Fresh Linux install targets $XDG_CONFIG_HOME/ghostty/config.ghostty.
+	fresh := inspectConfigForOS("/usr/local/bin/kitty-bridge", "linux")
+	if fresh.Err != nil || fresh.TargetPath != paths[1] || fresh.AppleScriptDisabled {
+		t.Fatalf("unexpected fresh linux plan: %+v", fresh)
+	}
+
+	// Existing Linux config with macos-applescript = false must NOT warn or append macos-applescript = true.
+	cfgPath := filepath.Join(xdg, "ghostty", "config.ghostty")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("macos-applescript = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	plan := inspectConfigForOS("/usr/local/bin/kitty-bridge", "linux")
+	if plan.Err != nil {
+		t.Fatalf("inspectConfigForOS(linux): %v", plan.Err)
+	}
+	if plan.AppleScriptDisabled {
+		t.Fatal("expected AppleScriptDisabled=false on linux")
+	}
+	if strings.Contains(plan.ProposedLines, "macos-applescript") {
+		t.Fatalf("linux ProposedLines must not include macos-applescript: %q", plan.ProposedLines)
+	}
+
+	// Once wrapped on Linux, macos-applescript = false must still be AlreadyConfigured with no confirm.
+	if _, err := plan.Apply(); err != nil {
+		t.Fatalf("Apply linux: %v", err)
+	}
+	plan2 := inspectConfigForOS("/usr/local/bin/kitty-bridge", "linux")
+	if !plan2.AlreadyConfigured || plan2.AppleScriptDisabled || plan2.NeedsConfirm || plan2.ProposedLines != "" {
+		t.Fatalf("expected clean AlreadyConfigured on linux, got %+v", plan2)
+	}
+}

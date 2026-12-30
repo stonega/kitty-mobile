@@ -31,7 +31,7 @@ func (b *Backend) listGhosttyAppleScript(_ context.Context) ([]asTerminalRow, er
 }
 
 func (b *Backend) focusTerminalAS(_ context.Context, _ string) error {
-	return backend.ErrUnsupported
+	return nil
 }
 
 func (b *Backend) selectTabAS(_ context.Context, _ string) error {
@@ -54,6 +54,9 @@ func (b *Backend) performActionAS(_ context.Context, _, _ string) error {
 	return backend.ErrUnsupported
 }
 
-func (b *Backend) launchAS(_ context.Context, _, _, _, _, _ string) (string, string, error) {
-	return "", "", backend.ErrUnsupported
+func (b *Backend) launchNative(_ context.Context, _, _, _, cwd, _, _, launchID string) (string, string, error) {
+	if err := b.launchLinuxGhostty(cwd, launchID); err != nil {
+		return "", "", err
+	}
+	return "", "", nil
 }

@@ -17,6 +17,10 @@ import (
 // ConfigPaths returns Ghostty's configuration file lookup paths in load order
 // (lowest to highest precedence; later files override earlier ones).
 func ConfigPaths() []string {
+	return configPathsForOS(runtime.GOOS)
+}
+
+func configPathsForOS(goos string) []string {
 	home, err := os.UserHomeDir()
 	var paths []string
 
@@ -33,7 +37,7 @@ func ConfigPaths() []string {
 		)
 	}
 
-	if runtime.GOOS == "darwin" && err == nil && home != "" {
+	if goos == "darwin" && err == nil && home != "" {
 		appSupport := filepath.Join(home, "Library", "Application Support", "com.mitchellh.ghostty")
 		paths = append(paths,
 			filepath.Join(appSupport, "config"),
@@ -89,9 +93,10 @@ type ConfigPlan struct {
 	Err                 error
 }
 
-// FormatWrapCommand formats the Ghostty `command = ...` line for kitty-bridge wrap.
+// FormatWrapCommandValue formats the value for Ghostty's `command` setting or
+// AppleScript surface configuration `command` property (without `command = `).
 // When existingCommand is non-empty, it is preserved after `--`.
-func FormatWrapCommand(bridgeBin, existingCommand string) string {
+func FormatWrapCommandValue(bridgeBin, existingCommand string) string {
 	bridgeBin = strings.TrimSpace(bridgeBin)
 	if bridgeBin == "" {
 		bridgeBin = "kitty-bridge"
@@ -105,17 +110,23 @@ func FormatWrapCommand(bridgeBin, existingCommand string) string {
 	hasSpaces := strings.ContainsAny(bridgeBin, " \t\"'\\")
 	if existing == "" {
 		if hasSpaces {
-			return fmt.Sprintf("command = %q wrap", bridgeBin)
+			return fmt.Sprintf("%q wrap", bridgeBin)
 		}
-		return fmt.Sprintf("command = direct:%s wrap", bridgeBin)
+		return fmt.Sprintf("direct:%s wrap", bridgeBin)
 	}
 	if hasSpaces {
-		return fmt.Sprintf("command = %q wrap -- %s", bridgeBin, existing)
+		return fmt.Sprintf("%q wrap -- %s", bridgeBin, existing)
 	}
 	if !strings.ContainsAny(existing, "\"'`$|&;<>()*?~") {
-		return fmt.Sprintf("command = direct:%s wrap -- %s", bridgeBin, existing)
+		return fmt.Sprintf("direct:%s wrap -- %s", bridgeBin, existing)
 	}
-	return fmt.Sprintf("command = %s wrap -- %s", bridgeBin, existing)
+	return fmt.Sprintf("%s wrap -- %s", bridgeBin, existing)
+}
+
+// FormatWrapCommand formats the Ghostty `command = ...` line for kitty-bridge wrap.
+// When existingCommand is non-empty, it is preserved after `--`.
+func FormatWrapCommand(bridgeBin, existingCommand string) string {
+	return "command = " + FormatWrapCommandValue(bridgeBin, existingCommand)
 }
 
 // splitFirstCommandToken parses the first shell-like token (supporting
@@ -195,7 +206,11 @@ func parseGhosttyConfigKV(raw string) (commandVal string, sawCommand bool, apple
 // InspectConfig scans all Ghostty config files in precedence order and builds
 // a safe, non-destructive ConfigPlan to configure `kitty-bridge wrap`.
 func InspectConfig(bridgeBin string) ConfigPlan {
-	paths := ConfigPaths()
+	return inspectConfigForOS(bridgeBin, runtime.GOOS)
+}
+
+func inspectConfigForOS(bridgeBin, goos string) ConfigPlan {
+	paths := configPathsForOS(goos)
 	var plan ConfigPlan
 
 	var (
@@ -245,7 +260,7 @@ func InspectConfig(bridgeBin string) ConfigPlan {
 				lastCmdFile = ""
 			}
 		}
-		if sawAS {
+		if sawAS && goos == "darwin" {
 			asDisabled = disabled
 		}
 	}
@@ -264,6 +279,9 @@ func InspectConfig(bridgeBin string) ConfigPlan {
 		}
 	}
 
+	if goos != "darwin" {
+		asDisabled = false
+	}
 	plan.AppleScriptDisabled = asDisabled
 	if lastCmd != "" && isWrapCommand(lastCmd) {
 		plan.AlreadyConfigured = true

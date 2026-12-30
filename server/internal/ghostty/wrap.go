@@ -35,6 +35,7 @@ type WrapOptions struct {
 	Stdin     *os.File
 	Stdout    *os.File
 	OuterTTY  string
+	LaunchID  string
 	Cols      int
 	Rows      int
 	Cwd       string
@@ -77,13 +78,15 @@ func RunWrap(args []string) int {
 type WrapSession struct {
 	sockPath string
 	master   *os.File
+	stdout   *os.File
 	cmd      *exec.Cmd
 	listener net.Listener
 
 	emuMu sync.Mutex
 	emu   *cvt.Emulator
 
-	writeMu sync.Mutex
+	writeMu  sync.Mutex
+	stdoutMu sync.Mutex
 
 	metaMu         sync.RWMutex
 	meta           wrapperMeta
@@ -175,6 +178,15 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 		cwd, _ = os.Getwd()
 	}
 
+	launchID := strings.TrimSpace(opts.LaunchID)
+	if launchID == "" {
+		if opts.Env != nil {
+			launchID = strings.TrimSpace(getEnvValue(opts.Env, envLaunchID))
+		} else {
+			launchID = strings.TrimSpace(os.Getenv(envLaunchID))
+		}
+	}
+
 	cmd, cmdline, err := buildWrappedCommand(opts, cwd)
 	if err != nil {
 		return nil, err
@@ -205,6 +217,7 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 	sess := &WrapSession{
 		sockPath: sockPath,
 		master:   master,
+		stdout:   stdout,
 		cmd:      cmd,
 		listener: listener,
 		emu:      emu,
@@ -213,6 +226,7 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 		ioDone:   make(chan struct{}),
 		meta: wrapperMeta{
 			ID:         wrapID,
+			LaunchID:   launchID,
 			OuterTTY:   outerTTY,
 			WrapperPID: os.Getpid(),
 			Cols:       cols,
@@ -308,7 +322,9 @@ func StartWrapSession(opts WrapOptions) (*WrapSession, error) {
 			if n > 0 {
 				chunk := buf[:n]
 				if stdout != nil {
+					sess.stdoutMu.Lock()
 					_, _ = stdout.Write(chunk)
+					sess.stdoutMu.Unlock()
 				}
 				sess.emuMu.Lock()
 				_, _ = sess.emu.Write(chunk)
@@ -512,6 +528,7 @@ func (s *WrapSession) handleRPCConn(conn net.Conn) {
 		s.metaMu.Lock()
 		s.meta.TitleOverride = req.Title
 		s.metaMu.Unlock()
+		s.emitOuterTitle(req.Title)
 		writeRPCResp(conn, rpcResponse{OK: true})
 
 	case rpcClear:
@@ -557,6 +574,29 @@ func (s *WrapSession) formatSendText(text, mode string) []byte {
 	wrapped = append(wrapped, sanitized...)
 	wrapped = append(wrapped, "\x1b[201~"...)
 	return wrapped
+}
+
+func sanitizeOSC2Title(title string) string {
+	var b strings.Builder
+	b.Grow(len(title))
+	for _, r := range title {
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func (s *WrapSession) emitOuterTitle(title string) {
+	if s.stdout == nil {
+		return
+	}
+	clean := sanitizeOSC2Title(title)
+	seq := "\x1b]2;" + clean + "\x07"
+	s.stdoutMu.Lock()
+	_, _ = s.stdout.Write([]byte(seq))
+	s.stdoutMu.Unlock()
 }
 
 func (s *WrapSession) clearAttention() {
@@ -664,6 +704,8 @@ func buildWrappedCommand(opts WrapOptions, cwd string) (*exec.Cmd, []string, err
 	} else {
 		env = append([]string(nil), env...)
 	}
+	// Strip KITTY_BRIDGE_LAUNCH_ID so nested shells/commands don't inherit it.
+	env = unsetEnvValue(env, envLaunchID)
 
 	if opts.IsCustom && opts.Command != "" {
 		path := opts.Command
@@ -776,4 +818,16 @@ func setEnvValue(env []string, key, val string) []string {
 		}
 	}
 	return append(env, entry)
+}
+
+func unsetEnvValue(env []string, key string) []string {
+	prefix := key + "="
+	out := make([]string, 0, len(env))
+	for _, e := range env {
+		if strings.HasPrefix(e, prefix) {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
 }

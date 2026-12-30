@@ -2,6 +2,8 @@ package ghostty
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +25,16 @@ import (
 const (
 	SocketPrefix  = backend.GhosttyPrefix // "ghostty:"
 	DefaultTarget = SocketPrefix + "local"
+
+	asDialectAuto = iota
+	asDialectV14
+	asDialectV13
 )
+
+type launchBinding struct {
+	termID    string
+	createdAt time.Time
+}
 
 // Runner executes an external command without a shell and returns stdout.
 type Runner func(ctx context.Context, name string, args ...string) ([]byte, error)
@@ -46,25 +57,32 @@ type termEntry struct {
 }
 
 // Backend implements backend.Backend for native, tmux-free Ghostty sessions
-// managed by `kitty-bridge wrap` + macOS Ghostty AppleScript.
+// managed by `kitty-bridge wrap` + macOS Ghostty AppleScript (and Linux CLI launch).
 type Backend struct {
 	sockDir            string
 	run                Runner
+	bridgeBin          string // optional override for tests; defaults to os.Executable()
+	wrapCommand        string // optional override for tests; defaults to FormatWrapCommandValue(bridgeBin, "")
+	lookPath           func(string) (string, error)
+	startDetached      func(name string, args []string, env []string) error
 	disableAppleScript bool
 	launchPollTimeout  time.Duration
 
-	mu          sync.Mutex
-	winIDByKey  map[string]int
-	winKeyByID  map[int]string
-	nextWinID   int
-	tabIDByKey  map[string]int
-	tabKeyByID  map[int]string
-	nextTabID   int
-	oswIDByKey  map[string]int
-	oswKeyByID  map[int]string
-	nextOSWID   int
-	entries     map[int]termEntry
-	tabASTarget map[int]string
+	mu             sync.Mutex
+	asDialect      int
+	winIDByKey     map[string]int
+	winKeyByID     map[int]string
+	nextWinID      int
+	tabIDByKey     map[string]int
+	tabKeyByID     map[int]string
+	nextTabID      int
+	oswIDByKey     map[string]int
+	oswKeyByID     map[int]string
+	nextOSWID      int
+	entries        map[int]termEntry
+	tabASTarget    map[int]string
+	launchTermByID map[string]launchBinding // launchID -> ASTermID
+	wrapTermByID   map[string]launchBinding // wrapID -> ASTermID
 }
 
 // NewBackend creates a GhosttyBackend using the default per-user socket dir
@@ -74,7 +92,7 @@ func NewBackend() *Backend {
 	return &Backend{
 		sockDir:           dir,
 		run:               defaultRunner,
-		launchPollTimeout: 1500 * time.Millisecond,
+		launchPollTimeout: 3 * time.Second,
 		winIDByKey:        make(map[string]int),
 		winKeyByID:        make(map[int]string),
 		nextWinID:         1,
@@ -86,6 +104,8 @@ func NewBackend() *Backend {
 		nextOSWID:         1,
 		entries:           make(map[int]termEntry),
 		tabASTarget:       make(map[int]string),
+		launchTermByID:    make(map[string]launchBinding),
+		wrapTermByID:      make(map[string]launchBinding),
 	}
 }
 
@@ -94,6 +114,143 @@ var _ backend.Backend = (*Backend)(nil)
 func defaultRunner(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	return cmd.Output()
+}
+
+func defaultStartDetached(name string, args []string, env []string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Env = env
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() {
+		_ = cmd.Wait()
+	}()
+	return nil
+}
+
+func buildLinuxGhosttyArgs(bridgeBin, cwd string) []string {
+	var args []string
+	if strings.TrimSpace(cwd) != "" {
+		args = append(args, "--working-directory="+cwd)
+	}
+	args = append(args, "-e", bridgeBin, "wrap")
+	return args
+}
+
+func (b *Backend) launchLinuxGhostty(cwd, launchID string) error {
+	lookPathFn := b.lookPath
+	if lookPathFn == nil {
+		lookPathFn = exec.LookPath
+	}
+	ghosttyBin, err := lookPathFn("ghostty")
+	if err != nil {
+		return fmt.Errorf("ghostty binary not found in PATH: %w", err)
+	}
+	bridgeBin := b.resolveBridgeBin()
+	args := buildLinuxGhosttyArgs(bridgeBin, cwd)
+	env := os.Environ()
+	if launchID != "" {
+		env = setEnvValue(env, envLaunchID, launchID)
+	}
+	startFn := b.startDetached
+	if startFn == nil {
+		startFn = defaultStartDetached
+	}
+	if err := startFn(ghosttyBin, args, env); err != nil {
+		return fmt.Errorf("launch ghostty: %w", err)
+	}
+	return nil
+}
+
+func (b *Backend) getASDialect() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.asDialect
+}
+
+func (b *Backend) setASDialect(d int) {
+	b.mu.Lock()
+	b.asDialect = d
+	b.mu.Unlock()
+}
+
+func (b *Backend) resolveBridgeBin() string {
+	if strings.TrimSpace(b.bridgeBin) != "" {
+		return strings.TrimSpace(b.bridgeBin)
+	}
+	if exe, err := os.Executable(); err == nil && strings.TrimSpace(exe) != "" {
+		return exe
+	}
+	return "kitty-bridge"
+}
+
+func (b *Backend) resolveWrapCommand() string {
+	if strings.TrimSpace(b.wrapCommand) != "" {
+		return strings.TrimSpace(b.wrapCommand)
+	}
+	return FormatWrapCommandValue(b.resolveBridgeBin(), "")
+}
+
+func newLaunchID() string {
+	var rnd [12]byte
+	_, _ = rand.Read(rnd[:])
+	return fmt.Sprintf("%d-%s", os.Getpid(), hex.EncodeToString(rnd[:]))
+}
+
+func (b *Backend) recordLaunchBinding(launchID, termID string) {
+	if launchID == "" || termID == "" {
+		return
+	}
+	b.mu.Lock()
+	if b.launchTermByID == nil {
+		b.launchTermByID = make(map[string]launchBinding)
+	}
+	b.launchTermByID[launchID] = launchBinding{termID: termID, createdAt: time.Now()}
+	b.mu.Unlock()
+}
+
+func (b *Backend) recordWrapTermBinding(wrapID, termID string) {
+	if wrapID == "" || termID == "" {
+		return
+	}
+	b.mu.Lock()
+	if b.wrapTermByID == nil {
+		b.wrapTermByID = make(map[string]launchBinding)
+	}
+	b.wrapTermByID[wrapID] = launchBinding{termID: termID, createdAt: time.Now()}
+	b.mu.Unlock()
+}
+
+func (b *Backend) lookupBoundTermID(launchID, wrapID string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if launchID != "" {
+		if lb, ok := b.launchTermByID[launchID]; ok && lb.termID != "" {
+			return lb.termID
+		}
+	}
+	if wrapID != "" {
+		if wb, ok := b.wrapTermByID[wrapID]; ok && wb.termID != "" {
+			return wb.termID
+		}
+	}
+	return ""
+}
+
+func (b *Backend) pruneBindings(liveLaunchIDs, liveWrapIDs map[string]bool) {
+	cutoff := time.Now().Add(-30 * time.Second)
+	b.mu.Lock()
+	for id, lb := range b.launchTermByID {
+		if !liveLaunchIDs[id] && lb.createdAt.Before(cutoff) {
+			delete(b.launchTermByID, id)
+		}
+	}
+	for id, wb := range b.wrapTermByID {
+		if !liveWrapIDs[id] && wb.createdAt.Before(cutoff) {
+			delete(b.wrapTermByID, id)
+		}
+	}
+	b.mu.Unlock()
 }
 
 func (b *Backend) Name() string {
@@ -321,11 +478,24 @@ func (b *Backend) ListInstances(ctx context.Context) ([]backend.Instance, error)
 
 	// Build wrapper lookup maps.
 	byTTY := make(map[string]*liveWrapper, len(wrappers))
+	byASTermID := make(map[string]*liveWrapper, len(wrappers))
+	liveLaunchIDs := make(map[string]bool, len(wrappers))
+	liveWrapIDs := make(map[string]bool, len(wrappers))
 	for _, w := range wrappers {
 		if w.Meta.OuterTTY != "" {
 			byTTY[w.Meta.OuterTTY] = w
 		}
+		if w.Meta.LaunchID != "" {
+			liveLaunchIDs[w.Meta.LaunchID] = true
+		}
+		if w.Meta.ID != "" {
+			liveWrapIDs[w.Meta.ID] = true
+		}
+		if boundTermID := b.lookupBoundTermID(w.Meta.LaunchID, w.Meta.ID); boundTermID != "" {
+			byASTermID[boundTermID] = w
+		}
 	}
+	b.pruneBindings(liveLaunchIDs, liveWrapIDs)
 
 	matchedByRow := make([]*liveWrapper, len(asRows))
 	usedWrapper := make(map[string]bool, len(wrappers))
@@ -336,6 +506,17 @@ func (b *Backend) ListInstances(ctx context.Context) ([]backend.Instance, error)
 			continue
 		}
 		if w, ok := byTTY[row.TTY]; ok && !usedWrapper[w.SockPath] {
+			matchedByRow[i] = w
+			usedWrapper[w.SockPath] = true
+		}
+	}
+
+	// Pass 1b: deterministic LaunchID/WrapID -> ASTermID binding (works on Ghostty 1.3.1!).
+	for i, row := range asRows {
+		if matchedByRow[i] != nil || row.TermID == "" {
+			continue
+		}
+		if w, ok := byASTermID[row.TermID]; ok && !usedWrapper[w.SockPath] {
 			matchedByRow[i] = w
 			usedWrapper[w.SockPath] = true
 		}
@@ -674,13 +855,13 @@ func (b *Backend) SendKey(ctx context.Context, socket string, id int, keys []str
 	return nil
 }
 
-// FocusWindow focuses the matching Ghostty terminal via AppleScript.
+// FocusWindow focuses the matching Ghostty terminal via AppleScript (no-op on Linux).
 func (b *Backend) FocusWindow(ctx context.Context, socket string, id int) error {
 	entry, err := b.resolveEntry(ctx, socket, id)
 	if err != nil {
 		return err
 	}
-	if entry.ASTermID == "" {
+	if !b.appleScriptAvailable() || entry.ASTermID == "" {
 		return nil
 	}
 	return b.focusTerminalAS(ctx, entry.ASTermID)
@@ -748,21 +929,35 @@ func (b *Backend) LaunchWindow(ctx context.Context, socket string, opts backend.
 		beforeSet[w.SockPath] = true
 	}
 
-	_, newTTY, err := b.launchAS(ctx, launchType, sourceTermID, splitDir, cwd, opts.Title)
+	wrapCmd := b.resolveWrapCommand()
+	launchID := newLaunchID()
+
+	newTermID, newTTY, err := b.launchNative(ctx, launchType, sourceTermID, splitDir, cwd, opts.Title, wrapCmd, launchID)
 	if err != nil {
 		return 0, err
+	}
+	if newTermID != "" && launchID != "" {
+		b.recordLaunchBinding(launchID, newTermID)
 	}
 
 	// Poll briefly for the newly created wrapper socket to come online.
 	timeout := b.launchPollTimeout
 	if timeout <= 0 {
-		timeout = 1500 * time.Millisecond
+		timeout = 3 * time.Second
 	}
 	deadline := time.Now().Add(timeout)
 	for {
 		after := b.discoverWrappers(ctx)
 		var matched *liveWrapper
-		if newTTY != "" {
+		if launchID != "" {
+			for _, w := range after {
+				if w.Meta.LaunchID == launchID {
+					matched = w
+					break
+				}
+			}
+		}
+		if matched == nil && newTTY != "" {
 			for _, w := range after {
 				if w.Meta.OuterTTY == newTTY && !beforeSet[w.SockPath] {
 					matched = w
@@ -787,6 +982,9 @@ func (b *Backend) LaunchWindow(ctx context.Context, socket string, opts backend.
 			}
 		}
 		if matched != nil {
+			if newTermID != "" {
+				b.recordWrapTermBinding(matched.Meta.ID, newTermID)
+			}
 			if opts.Title != "" {
 				_, _ = callWrapper(ctx, matched.SockPath, rpcRequest{Op: rpcSetTitle, Title: opts.Title})
 			}

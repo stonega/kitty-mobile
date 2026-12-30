@@ -40,15 +40,40 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 		workDir = resolved
 	}
 
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = outR.Close()
+		_ = outW.Close()
+	})
+	var outerBuf strings.Builder
+	outerDone := make(chan struct{})
+	go func() {
+		defer close(outerDone)
+		buf := make([]byte, 4096)
+		for {
+			n, rerr := outR.Read(buf)
+			if n > 0 {
+				outerBuf.Write(buf[:n])
+			}
+			if rerr != nil {
+				return
+			}
+		}
+	}()
+
 	sess, err := StartWrapSession(WrapOptions{
 		Command:   "/bin/sh",
 		IsCustom:  true,
 		SockDir:   sockDir,
+		Stdout:    outW,
 		OuterTTY:  "/dev/ttys999",
 		Cols:      80,
 		Rows:      24,
 		Cwd:       workDir,
-		Env:       []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=en_US.UTF-8", "LC_CTYPE=UTF-8", "PS1=$ "},
+		Env:       []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=en_US.UTF-8", "LC_CTYPE=UTF-8", "PS1=$ ", "KITTY_BRIDGE_LAUNCH_ID=e2e-launch-123"},
 		NoRawMode: true,
 	})
 	if err != nil {
@@ -93,6 +118,18 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 		t.Fatalf("expected Cwd %q, got %q", workDir, win.Cwd)
 	}
 
+	// 2b. Verify KITTY_BRIDGE_LAUNCH_ID was captured in wrapper meta AND stripped from child env.
+	respMeta, err := callWrapper(ctx, sockPath, rpcRequest{Op: rpcMeta})
+	if err != nil || respMeta.Meta == nil || respMeta.Meta.LaunchID != "e2e-launch-123" {
+		t.Fatalf("expected wrapper Meta.LaunchID=e2e-launch-123, got %+v, err=%v", respMeta, err)
+	}
+	if err := b.SendText(ctx, DefaultTarget, win.ID, `printf 'LID=[%s]\n' "$KITTY_BRIDGE_LAUNCH_ID"`, "no"); err != nil {
+		t.Fatalf("SendText launch id check: %v", err)
+	}
+	if err := b.SendKey(ctx, DefaultTarget, win.ID, []string{"enter"}); err != nil {
+		t.Fatalf("SendKey enter launch id check: %v", err)
+	}
+
 	// 3. SendText + SendKey("enter") with 24-bit TrueColor ANSI + CJK wide characters.
 	cmd := `printf '\033[38;2;255;128;64mCOLOR_OK\033[0m 中文测试\n'`
 	if err := b.SendText(ctx, DefaultTarget, win.ID, cmd, "no"); err != nil {
@@ -121,6 +158,9 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 	}
 
 	ansiScreen := waitForText("screen", true, true, "COLOR_OK")
+	if !strings.Contains(ansiScreen, "LID=[]") {
+		t.Fatalf("expected KITTY_BRIDGE_LAUNCH_ID stripped from child env (LID=[]), got:\n%q", ansiScreen)
+	}
 	if !strings.Contains(ansiScreen, "38;2;255;128;64") {
 		t.Fatalf("expected 24-bit TrueColor SGR sequence in ANSI screen:\n%q", ansiScreen)
 	}
@@ -208,12 +248,12 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 		t.Fatal("expected bracketed paste mode ?2004 to be disabled after DECRST ?2004l")
 	}
 
-	// 7. SetWindowTitle updates metadata.
-	if err := b.SetWindowTitle(ctx, DefaultTarget, win.ID, "My Ghostty Pane"); err != nil {
+	// 7. SetWindowTitle updates metadata and emits sanitized OSC 2 to outer stdout.
+	if err := b.SetWindowTitle(ctx, DefaultTarget, win.ID, "My\x1b[31m Ghostty\x07 Pane\nTitle"); err != nil {
 		t.Fatalf("SetWindowTitle: %v", err)
 	}
 	meta, err := b.GetWindowMeta(ctx, DefaultTarget, win.ID)
-	if err != nil || meta.Title != "My Ghostty Pane" {
+	if err != nil || meta.Title != "My\x1b[31m Ghostty\x07 Pane\nTitle" {
 		t.Fatalf("GetWindowMeta title = %q, err=%v", meta.Title, err)
 	}
 
@@ -234,6 +274,12 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("timed out waiting for wrapped shell to exit")
+	}
+
+	_ = outW.Close()
+	<-outerDone
+	if !strings.Contains(outerBuf.String(), "\x1b]2;My[31m Ghostty PaneTitle\x07") {
+		t.Fatalf("expected sanitized OSC 2 title sequence in outer stdout, got:\n%q", outerBuf.String())
 	}
 
 	if _, err := os.Stat(sockPath); !os.IsNotExist(err) {
