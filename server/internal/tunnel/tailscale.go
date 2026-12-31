@@ -139,11 +139,20 @@ func InstallTailscaleLinux(ctx context.Context, in io.Reader, out io.Writer) err
 // ConnectTailscaleWithServer connects Tailscale to the default control server
 // or a self-hosted Headscale --login-server URL.
 func ConnectTailscaleWithServer(loginServer string, out io.Writer) error {
+	return signInTailscale("up", loginServer, out)
+}
+
+// LoginTailscale prompts for a new account even when a profile is already active.
+func LoginTailscale(loginServer string, out io.Writer) error {
+	return signInTailscale("login", loginServer, out)
+}
+
+func signInTailscale(command, loginServer string, out io.Writer) error {
 	bin, err := FindTailscale()
 	if err != nil {
 		return err
 	}
-	args := []string{"up"}
+	args := []string{command}
 	if server := strings.TrimSpace(loginServer); server != "" {
 		if !ValidLoginServer(server) {
 			return errors.New("invalid Headscale server URL (expected https://...)")

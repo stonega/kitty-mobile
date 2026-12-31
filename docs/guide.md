@@ -33,18 +33,18 @@ The installer finishes by showing the installation folder (default `~/.local/bin
 
 You can close the setup terminal. The background bridge runs until you run `kitty-bridge stop` (and enables login autostart when systemd or launchd is available). If you saved the settings for later, run `kitty-bridge start` and then `kitty-bridge` to pair. For service details, see [Background service](reference.md#background-service).
 
-Already installed? Run `~/.local/bin/kitty-bridge` for the **View UI** (status & pairing QR) and press **Enter** to open the **↑/↓** menu (start/stop/restart, run setup, autostart, language, maintenance) or **Space** to hide/show the QR. Run `~/.local/bin/kitty-bridge setup --dry-run` to check settings or `~/.local/bin/kitty-bridge setup` for the step-by-step **Setup UI**.
+Already installed? Run `~/.local/bin/kitty-bridge` to see the status and pairing QR. Press **Enter → Edit connections** to change connections without repeating Kitty setup. Select **Tailscale** or **Cloudflare · Named Tunnel**, press **Enter**, then choose **Set up again**. Use **Save only** to defer a bridge restart. Signing in to a different Tailscale or Headscale account changes the computer's network immediately.
 
-| Connection | `setup` | Regular picker | When to use it |
-| --- | --- | --- | --- |
-| Tailscale | **1** | **4** | Private HTTPS requires a [Tailscale](#tailscale) account and the app on both devices. Connect them to the same tailnet. |
-| Cloudflare · Named Tunnel | **2** | **3** | A [fixed hostname](#cloudflare-tunnel) requires a Cloudflare account and a domain managed by Cloudflare. Starting the tunnel activates all its public routes. |
-| Cloudflare · Quick Tunnel | **3** | **2** | Temporary [public HTTPS](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) without an account, domain or phone VPN. Scan again if the address changes and no other route works. |
-| LAN · Same Wi-Fi | **4** (on by default) | **1** | Direct HTTP on a trusted network. The bridge listens on all interfaces. Keep the port closed on your router. |
+To check Kitty settings, run `~/.local/bin/kitty-bridge setup --dry-run`. Choose **Run setup** in the menu or run `~/.local/bin/kitty-bridge setup` for the full wizard.
 
-In the regular foreground picker, press **L** for English or Chinese, **P** to change ports and **R** to recheck prerequisites. During pairing, **P** hides or reveals the QR. For a bridge started in this terminal, it hides automatically after the first authenticated request. **M** stops sharing after confirmation and returns to the picker. **Q** quits. Keep the terminal open while connected.
+| Connection | When to use it |
+| --- | --- |
+| LAN · Same Wi-Fi | Direct HTTP on a trusted network. The bridge listens on all interfaces. Keep the port closed on your router. |
+| Tailscale | Private HTTPS requires a [Tailscale](#tailscale) account and the app on both devices. Connect them to the same tailnet. |
+| Cloudflare · Named Tunnel | A [fixed hostname](#cloudflare-tunnel) requires a Cloudflare account and a domain managed by Cloudflare. Starting the tunnel activates all its public routes. |
+| Cloudflare · Quick Tunnel | Temporary [public HTTPS](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) without an account, domain or phone VPN. Scan again if the address changes and no other route works. |
 
-For a local client or a proxy you manage, press **A** in the regular picker for **Advanced settings → This computer only**. Press **Enter** to listen on loopback without a phone QR, or **Esc** to go back.
+From the status screen, press **Space** to hide or show the QR and **Q** to exit. The background bridge keeps running.
 
 For a direct start without the picker see [installer and CLI flags](reference.md#installer). Use `--lan` to install without downloading cloudflared.
 
@@ -107,7 +107,7 @@ Older profiles support manual LAN addresses and one remote URL. If exactly one o
 
 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) gives the bridge a private HTTPS URL like `https://laptop.example.ts.net:8787`. It works over Wi-Fi or mobile data while both devices are connected to the same tailnet. Your phone must be able to run the [Tailscale VPN](https://tailscale.com/docs/reference/faq/other-vpns).
 
-1. With the bridge installed, run `~/.local/bin/kitty-bridge -tailscale` to start or reconnect. Stop any other tunnels forwarding to port 8787 first. You can also choose **4** in the picker.
+1. With the bridge installed, run `~/.local/bin/kitty-bridge -tailscale` to start or reconnect. Stop any other tunnels forwarding to port 8787 first. To use the background bridge, choose **Edit connections → Tailscale** instead.
 2. Follow any first-use prompt for [MagicDNS and HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates). Issuing a certificate records your device's full DNS name in public certificate logs. Access to the bridge stays private.
 3. [Pair your phone](#pair-your-phone). Keep Tailscale connected, turn off Wi-Fi on the phone and refresh the sessions. Look for `REMOTE`. Press `Ctrl+C` on the computer to stop the bridge and its Serve session. The address stays the same across restarts unless the DNS name or port changes.
 
@@ -117,9 +117,9 @@ If the bridge predates `-tailscale`, start `tailscale serve --https=8787 8787` i
 
 ### Cloudflare Tunnel
 
-**For a temporary address**, choose **2** in the picker or run `~/.local/bin/kitty-bridge -quick`. The bridge uses a free loopback port and skips existing named tunnel settings. If the address changes and all other routes are unavailable, scan again from **Add Server** and tap **Test & Update** if prompted. Quick Tunnels are intended for temporary use and have no uptime guarantee.
+**For a temporary address**, enable **Cloudflare · Quick Tunnel** in **Edit connections** or run `~/.local/bin/kitty-bridge -quick`. The bridge uses a free loopback port and skips existing named tunnel settings. If the address changes and all other routes are unavailable, scan again from **Add Server** and tap **Test & Update** if prompted. Quick Tunnels are intended for temporary use and have no uptime guarantee.
 
-**For a fixed address**, choose **3**. The picker checks the local Cloudflare configuration for a hostname routed to the bridge port. Use **P** to match a custom port. Verify the hostname before pressing **Enter**. This starts every route in that tunnel. If no route matches, the picker shows setup help. If the same named tunnel is already running, **Enter** shows its pairing QR immediately. Closing this view leaves the existing service running.
+**For a fixed address**, select **Cloudflare · Named Tunnel**. Use **Change port** to match your local Cloudflare configuration. Review the hostname before saving. Starting the tunnel activates all its routes.
 
 For **LAN and a tunnel together**, enable the tunnel in `kitty-bridge setup`. LAN is on by default. The installer's `--tunnel` option and bridge's `-tunnel` flag still support dual-address pairing. Check existing named tunnel settings first.
 
@@ -128,14 +128,16 @@ For **LAN and a tunnel together**, enable the tunnel in `kitty-bridge setup`. LA
 <details>
 <summary><strong>Use a fixed hostname with a named tunnel</strong></summary>
 
-Use a domain you manage in Cloudflare. Stop any foreground bridge with `Ctrl+C` first. These steps use a [locally managed tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/create-local-tunnel/). If you already have a tunnel, see the next section before changing anything.
+Use a domain you manage in Cloudflare. The wizard suggests a random cat breed for each new tunnel, such as `kitte-bengal`. To edit an existing route, choose **Set up again → Keep current tunnel** and enter the hostname. Press **Ctrl+U** to clear the field. You can also select another local tunnel or create one if the file has no other services. Saving backs up the existing file next to the original.
+
+For manual setup, stop any foreground bridge with `Ctrl+C` first. These steps use a [locally managed tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/create-local-tunnel/). If you already have a tunnel, see the next section before changing anything.
 
 1. Install `cloudflared` with the installer option `--with-cloudflared` if needed. Sign in and create a tunnel. Save the UUID and the full path to the credentials file printed by the command.
 
    ```sh
    export PATH="$HOME/.local/bin:$PATH"
    cloudflared tunnel login
-   cloudflared tunnel create kitty-mobile
+   cloudflared tunnel create kitte-bengal
    ```
 
 2. Create `~/.cloudflared/config.yml`. Replace the UUID, credentials path and hostname with your own values. Keep the final catch-all rule.
@@ -153,11 +155,11 @@ Use a domain you manage in Cloudflare. Stop any foreground bridge with `Ctrl+C` 
 
    ```sh
    cloudflared tunnel ingress validate
-   cloudflared tunnel route dns kitty-mobile kitty.example.com
+   cloudflared tunnel route dns kitte-bengal kitty.example.com
    ~/.local/bin/kitty-bridge
    ```
 
-4. Choose **3**, check your hostname and press **Enter**. Open `https://kitty.example.com/api/health` with your hostname and look for `"ok":true`. Pair again to save the new address.
+4. Choose **Enter → Edit connections → Cloudflare · Named Tunnel → Enable**. Review the hostname, then save and start the bridge. Open `https://kitty.example.com/api/health` with your hostname and look for `"ok":true`. Pair again to save the new address.
 
 </details>
 
@@ -258,7 +260,7 @@ Run `~/.local/bin/kitty-bridge` to reopen the picker. For direct startup, use `~
 
 | Symptom | What to check |
 | --- | --- |
-| No QR code | Run the printed start command in a private terminal. Output redirection skips automatic pairing. Press P to reveal a hidden QR. **This computer only** has no QR. |
+| No QR code | Run `kitty-bridge` in a private terminal. Press **Space** to reveal a hidden QR. If the bridge is stopped, select **Enter → Start bridge**. |
 | Phone can't connect | Open `http://YOUR_LAN_IP:8787/api/health` on the phone using the computer's Wi-Fi IP. Check local network permissions, guest Wi-Fi isolation and your firewall. |
 | Connected but no sessions | Check for `allow_remote_control socket-only` and `listen_on unix:/tmp/kitty` in `kitty.conf`. Open a new Kitty process and refresh. For custom socket paths, set `KITTY_SOCKET_GLOB`. |
-| Port 8787 is busy | If the picker marks **Same Wi-Fi** or **Named Tunnel** as **Running**, select it and press **Enter**, then **P** to pair with the existing bridge. Otherwise check `~/.local/bin/kitty-bridge -service-status` and any open bridge terminals. |
+| Port 8787 is busy | Run `kitty-bridge` to pair with a running bridge. To change ports, choose **Enter → Edit connections**, select a connection and choose **Change port**. |

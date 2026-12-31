@@ -241,9 +241,9 @@ func main() {
 			}
 			zh = model.zh
 			switch model.nextAction {
-			case actionRunSetup:
+			case actionRunSetup, actionEditConnections:
 				stopSignals()
-				if err := runSetupFlow(cfg.api, os.Stdin, os.Stdout, &zh, true); err != nil {
+				if err := runSetupFlow(cfg.api, os.Stdin, os.Stdout, &zh, model.nextAction); err != nil {
 					fmt.Fprintln(os.Stderr, model.clean(err.Error()))
 				}
 				ctx, stopSignals = signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
