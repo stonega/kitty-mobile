@@ -41,3 +41,6 @@ yarn-error.*
 # generated native folders
 /ios
 /android
+
+# generated App Store marketing PNGs (reproducible via scripts/generate-store-screenshots.mjs)
+/store-assets/screenshots/

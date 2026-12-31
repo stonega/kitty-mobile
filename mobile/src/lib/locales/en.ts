@@ -168,6 +168,7 @@ export const en: TranslationMap = {
   'settings.privacyPolicy': 'Privacy Policy',
   'settings.credits': 'Open Source Credits',
   'settings.github': 'Kitty Mobile on GitHub',
+  'settings.rateApp': 'Rate Kitty Mobile on the App Store',
   'settings.creditsThanks': 'Thank you to the people who build and maintain the projects that make Kitty Mobile possible.',
   'settings.creditsKitty': 'Desktop terminal · Kovid Goyal and contributors',
   'settings.creditsSearch': 'Search projects or licenses',

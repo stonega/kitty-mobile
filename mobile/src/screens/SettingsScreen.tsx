@@ -133,6 +133,8 @@ interface SettingsScreenProps {
 }
 
 const PROJECT_URL = 'https://github.com/stonega/kitty-mobile';
+const APP_STORE_REVIEW_URL = 'itms-apps://apps.apple.com/app/id6847439976?action=write-review';
+const APP_STORE_REVIEW_FALLBACK_URL = 'https://apps.apple.com/app/id6847439976?action=write-review';
 const DESKTOP_INSTALL_CMD =
   'curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/install.sh | sh -s -- --setup';
 
@@ -244,6 +246,14 @@ export function SettingsScreen({
 
   function openGitHub() {
     void Linking.openURL(PROJECT_URL).catch(() => Alert.alert(t('common.linkError'), PROJECT_URL));
+  }
+
+  function openAppStoreReview() {
+    void Linking.openURL(APP_STORE_REVIEW_URL).catch(() =>
+      Linking.openURL(APP_STORE_REVIEW_FALLBACK_URL).catch(() =>
+        Alert.alert(t('common.linkError'), APP_STORE_REVIEW_FALLBACK_URL)
+      )
+    );
   }
 
   useEffect(() => {
@@ -1115,6 +1125,17 @@ export function SettingsScreen({
           <Text style={[styles.qrBtnText, { color: palette.accent }]}>{t('settings.github')}</Text>
           <Ionicons name="open-outline" size={15} color={palette.accent} />
         </TouchableOpacity>
+        {Platform.OS === 'ios' && (
+          <TouchableOpacity
+            accessibilityRole="link"
+            onPress={openAppStoreReview}
+            style={[styles.qrBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+          >
+            <Ionicons name="star-outline" size={18} color={palette.accent} />
+            <Text style={[styles.qrBtnText, { color: palette.accent }]}>{t('settings.rateApp')}</Text>
+            <Ionicons name="open-outline" size={15} color={palette.accent} />
+          </TouchableOpacity>
+        )}
       </ScrollView>
 
       {credits && (() => {
