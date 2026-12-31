@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	mathrand "math/rand/v2"
 	"net/http"
 	"os"
 	"os/exec"
@@ -182,29 +183,34 @@ func FindNamedRoute(port string) NamedRoute {
 		if err != nil || cfg.Tunnel == "" || strings.HasPrefix(cfg.Tunnel, "-") {
 			break
 		}
-		for i, rule := range cfg.Ingress {
-			host := strings.ToLower(rule.Hostname)
-			origin := strings.TrimSuffix(rule.Service, "/")
-			if rule.Path != "" || !ValidHostname(host) ||
-				(origin != "http://127.0.0.1:"+port && origin != "http://localhost:"+port) {
-				continue
-			}
-			// Cloudflared uses the first match. Avoid ambiguous path or wildcard routes.
-			shadowed := false
-			for _, prior := range cfg.Ingress[:i] {
-				h := strings.ToLower(prior.Hostname)
-				if h == "" || h == "*" || h == host || (strings.HasPrefix(h, "*.") && strings.HasSuffix(host, h[1:])) {
-					shadowed = true
-					break
-				}
-			}
-			if !shadowed {
-				return NamedRoute{ConfigPath: path, Name: cfg.Tunnel, Hostname: host}
-			}
-		}
-		break
+		route, _ := cfg.namedRoute(path, port)
+		return route
 	}
 	return NamedRoute{}
+}
+
+func (cfg cloudflaredConfig) namedRoute(path, port string) (NamedRoute, int) {
+	for i, rule := range cfg.Ingress {
+		host := strings.ToLower(rule.Hostname)
+		origin := strings.TrimSuffix(rule.Service, "/")
+		if rule.Path != "" || !ValidHostname(host) ||
+			(origin != "http://127.0.0.1:"+port && origin != "http://localhost:"+port) {
+			continue
+		}
+		// Cloudflared uses the first match. Avoid ambiguous path or wildcard routes.
+		shadowed := false
+		for _, prior := range cfg.Ingress[:i] {
+			h := strings.ToLower(prior.Hostname)
+			if h == "" || h == "*" || h == host || (strings.HasPrefix(h, "*.") && strings.HasSuffix(host, h[1:])) {
+				shadowed = true
+				break
+			}
+		}
+		if !shadowed {
+			return NamedRoute{ConfigPath: path, Name: cfg.Tunnel, Hostname: host}, i
+		}
+	}
+	return NamedRoute{}, -1
 }
 
 func isProxyEnvKey(key string) bool {
@@ -571,6 +577,15 @@ func LoginCloudflared(out io.Writer) error {
 	return cmd.Run()
 }
 
+// DefaultTunnelName picks a cat breed once per creation prompt.
+func DefaultTunnelName() string {
+	breeds := [...]string{
+		"abyssinian", "bengal", "birman", "bombay", "burmese", "chartreux", "korat", "maine-coon",
+		"manx", "persian", "ragdoll", "siamese", "siberian", "somali", "sphynx", "tonkinese",
+	}
+	return "kitty-" + breeds[mathrand.IntN(len(breeds))]
+}
+
 // CreateCloudflaredTunnel runs `cloudflared tunnel create` and returns the new tunnel's UUID and credentials path.
 // If the base name already exists in Cloudflare, it retries once with a unique suffix.
 func CreateCloudflaredTunnel(baseName string, out io.Writer) (CloudflaredTunnel, error) {
@@ -584,7 +599,7 @@ func CreateCloudflaredTunnel(baseName string, out io.Writer) (CloudflaredTunnel,
 	}
 	name := strings.TrimSpace(baseName)
 	if name == "" {
-		name = "kitty-mobile"
+		name = DefaultTunnelName()
 	}
 	before := make(map[string]bool)
 	for _, t := range LocalCloudflaredTunnels() {

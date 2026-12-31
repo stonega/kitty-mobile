@@ -106,7 +106,7 @@ func TestHomeShowsQRDirectlyWhenRunning(t *testing.T) {
 		t.Fatalf("Enter on home should open menuPage, got %v", m.page)
 	}
 	menuView := m.View().Content
-	for _, want := range []string{"Menu", "Bridge", "Settings", "System", "Stop bridge", "Run setup", "Maintenance…"} {
+	for _, want := range []string{"Menu", "Bridge", "Settings", "System", "Stop bridge", "Run setup", "Edit connections", "Maintenance…"} {
 		if !strings.Contains(menuView, want) {
 			t.Errorf("menu view missing %q:\n%s", want, menuView)
 		}
@@ -116,7 +116,7 @@ func TestHomeShowsQRDirectlyWhenRunning(t *testing.T) {
 		t.Fatal("selecting Language should toggle to Chinese")
 	}
 	zhMenu := m.View().Content
-	for _, want := range []string{"菜单", "桥接服务", "设置", "运行配置向导", "安装与维护…"} {
+	for _, want := range []string{"菜单", "桥接服务", "设置", "运行配置向导", "编辑连接", "安装与维护…"} {
 		if !strings.Contains(zhMenu, want) {
 			t.Errorf("Chinese menu view missing %q:\n%s", want, zhMenu)
 		}

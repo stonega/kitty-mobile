@@ -5,7 +5,11 @@ export type DirectoryCrumb = {
   path: string;
 };
 
-function stripTrailingSlash(path: string): string {
+export function initialBrowsePath(value: string, paneCwd?: string): string {
+  return value.trim() || paneCwd?.trim() || '~';
+}
+
+export function stripTrailingSlash(path: string): string {
   if (!path || path === '/') return path;
   return path.replace(/\/+$/, '');
 }

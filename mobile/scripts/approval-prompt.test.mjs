@@ -162,3 +162,28 @@ test('produces a stable normalized key across spinner, timer, and surrounding st
   );
   assert.equal(matchAfterLongPrefix?.kind, 'yn');
 });
+
+test('approval menus distinguish commands and questions while ignoring changing UI', () => {
+  const options = ['› 1. Yes, proceed (y)', '  2. No, and tell Codex what to do differently (esc)'];
+  const question = 'Would you like to run the following command?';
+  const key = (...lines) => {
+    const match = detectApprovalPrompt(lines.join('\n'));
+    assert.equal(match?.kind, 'menu');
+    return match.key;
+  };
+  const first = key('⠋ Thinking... 12s · 4,210 tokens', question, '$ cat Config', ...options);
+  assert.notEqual(first, key(question, '$ cat config', ...options));
+  assert.notEqual(key(question, '$ sleep 2s', ...options), key(question, '$ sleep 3s', ...options));
+  assert.notEqual(first, key('Allow this command?', '$ cat Config', ...options));
+  assert.equal(first, key(
+    '⠙ Thinking... 1m 20s · 4,280 tokens', question, '$ cat Config', '────────',
+    '  1. Yes, proceed (y)', '› 2. No, and tell Codex what to do differently (esc)',
+    'Press Enter to confirm · Esc to cancel',
+  ));
+  assert.notEqual(
+    key('Bash command', 'npm run build', 'Do you want to proceed?', ...options),
+    key('Bash command', 'npm test', 'Do you want to proceed?', ...options),
+  );
+  const allow = ['❯ Allow once', 'Allow always', 'Deny'];
+  assert.notEqual(key('Permission required for a.txt', ...allow), key('Permission required for b.txt', ...allow));
+});

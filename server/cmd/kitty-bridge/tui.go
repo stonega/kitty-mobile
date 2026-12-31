@@ -34,6 +34,7 @@ type uiAction int
 const (
 	actionNone uiAction = iota
 	actionRunSetup
+	actionEditConnections
 	actionStartBridge
 	actionStopBridge
 	actionRestartBridge
@@ -370,6 +371,11 @@ func (m *uiModel) menuItems() []viewMenuItem {
 		label:   t("Run setup", "运行配置向导"),
 		detail:  t("Step-by-step Kitty & connection setup", "分步配置 Kitty 与连接方式"),
 		style:   accent,
+	}, viewMenuItem{
+		id:     "edit-connections",
+		label:  t("Edit connections", "编辑连接"),
+		detail: t("Change providers, ports or enabled connections", "修改服务配置、端口或启用的连接"),
+		style:  strong,
 	})
 	if len(m.saved) > 0 || m.isRunning() || m.isStarting() || m.autostartEnabled() {
 		autoLabel := t("Enable autostart", "开启开机自启")
@@ -577,6 +583,9 @@ func (m *uiModel) activateItem(item viewMenuItem) (tea.Model, tea.Cmd) {
 			m.page = home
 		case "setup":
 			m.nextAction = actionRunSetup
+			return m.quit()
+		case "edit-connections":
+			m.nextAction = actionEditConnections
 			return m.quit()
 		case "autostart":
 			m.nextAction = actionToggleAutostart

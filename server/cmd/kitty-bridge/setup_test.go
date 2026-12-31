@@ -374,6 +374,7 @@ login)
   printf 'cert' > "$HOME/.cloudflared/cert.pem"
   ;;
 create)
+  printf '%s' "$2" > "$HOME/created-name"
   printf '{}' > "$HOME/.cloudflared/`+id+`.json"
   echo "Created tunnel $2 with id `+id+`"
   ;;
@@ -381,12 +382,16 @@ route)
   printf '%s\n' "$*" > "$HOME/dns-route"
   ;;
 list)
-  echo '[{"id":"`+id+`","name":"kitty-mobile"}]'
+  echo '[]'
   ;;
 esac`)
 	// Clean ~/.cloudflared: login -> create-tunnel -> hostname -> save-config -> next -> save.
 	out := setupTranscript(t, m, "allow\nnamed\nenable\nlogin\ncreate-tunnel\nkitty.demo.test\nsave-config\nnext\nsave\n")
-	for _, want := range []string{"Sign in to Cloudflare", "Create tunnel (kitty-mobile)", "Create config & configure DNS", "kitty.demo.test", "Settings saved"} {
+	name, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "created-name"))
+	if err != nil || !strings.HasPrefix(string(name), "kitty-") || len(name) == len("kitty-") {
+		t.Fatalf("expected a cat breed in the generated name, got %q, %v", name, err)
+	}
+	for _, want := range []string{"Sign in to Cloudflare", "Create tunnel (" + string(name) + ")", "Create config & configure DNS", "kitty.demo.test", "Settings saved"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in guided Cloudflare setup:\n%s", want, out)
 		}

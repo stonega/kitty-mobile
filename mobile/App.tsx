@@ -1,12 +1,14 @@
 import { logStartupSummary, markStartup } from './src/lib/startupMetrics';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { AppState, BackHandler, Platform, StyleSheet, ToastAndroid } from 'react-native';
+import { AppState, BackHandler, Platform, StyleSheet } from 'react-native';
 import * as Font from 'expo-font';
 import * as Haptics from 'expo-haptics';
 import * as SplashScreen from 'expo-splash-screen';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { DevProvider } from './src/components/DevPreviews';
+import { FeedbackHost } from './src/components/FeedbackHost';
 import { RackAlertBanner } from './src/components/RackAlertBanner';
+import { dismissActiveFeedback, showToast } from './src/lib/feedback';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetchServerTheme, fetchSessions, resolveBestEndpoint, type ResolvedEndpoint } from './src/lib/api';
@@ -272,6 +274,9 @@ export default function App() {
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (dismissActiveFeedback()) {
+        return true;
+      }
       if (route === 'shortcuts') {
         setRoute(shortcutsReturnTo);
         return true;
@@ -285,7 +290,14 @@ export default function App() {
         return false;
       }
       lastBackPressRef.current = now;
-      ToastAndroid.show(t('common.exitToast'), ToastAndroid.SHORT);
+      showToast({
+        tone: 'info',
+        code: 'EXIT',
+        title: t('common.exitToast'),
+        durationMs: 2000,
+        position: 'bottom',
+        haptic: false,
+      });
       return true;
     });
     return () => sub.remove();
@@ -1042,6 +1054,7 @@ export default function App() {
           )}
           </DevProvider>
         </SafeAreaView>
+        <FeedbackHost />
       </SafeAreaProvider>
     </AppThemeContext.Provider>
     </I18nContext.Provider>

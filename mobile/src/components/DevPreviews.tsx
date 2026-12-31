@@ -1,9 +1,11 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, AppState, Linking, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
+import { AppState, Linking, Modal, Platform, Pressable, StyleSheet, Switch, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import type { WebView, WebViewProps } from 'react-native-webview';
 import { useAppTheme } from '../lib/appTheme';
+import { confirmDialog, dismissActiveFeedback, showToast } from '../lib/feedback';
+import { FeedbackHost } from './FeedbackHost';
 import { useI18n } from '../lib/i18n';
 import { androidDev, nativePreview } from '../lib/devNative';
 import { expoTarget, isService, lanPreview, sameOrigin, trustedTransport, type DevService } from '../lib/development';
@@ -128,7 +130,13 @@ export function DevProvider({ config, profile, active: pollingActive = true, chi
         if (service.kind === 'expo') {
           const target = expoTarget(service, Platform.OS, base, !!androidDev);
           if (typeof target === 'string') {
-            Alert.alert('Expo', t(target === 'unreachable' ? 'dev.expoTunnel' : 'dev.unsupported'));
+            showToast({
+              tone: 'warning',
+              code: 'DEV',
+              title: 'Expo',
+              detail: t(target === 'unreachable' ? 'dev.expoTunnel' : 'dev.unsupported'),
+              durationMs: 4500,
+            });
             return;
           }
           if (target.tunnel && androidDev) {
@@ -141,23 +149,51 @@ export function DevProvider({ config, profile, active: pollingActive = true, chi
           }
           const launch = () => Linking.openURL(target.url).catch(() => {
             if (metro) androidDev?.closeExpo();
-            Alert.alert('Expo', t('dev.expoMissing'));
+            showToast({
+              tone: 'danger',
+              code: 'DEV',
+              title: 'Expo',
+              detail: t('dev.expoMissing'),
+              durationMs: 4500,
+            });
           });
           if (target.tunnel) await launch();
-          else Alert.alert(t('dev.open'), target.url, [
-            { text: t('common.cancel'), style: 'cancel' },
-            { text: t('common.launch'), onPress: () => { if (generation.current === id) void launch(); } },
-          ]);
+          else {
+            const confirmed = await confirmDialog({
+              title: t('dev.open'),
+              message: target.url,
+              cancelLabel: t('common.cancel'),
+              confirmLabel: t('common.launch'),
+            });
+            if (confirmed && generation.current === id) void launch();
+          }
           return;
         }
         const port = nativePreview ? await nativePreview.openPreview(base, token, service.id, 0) : 0;
         if (generation.current !== id) { if (port) nativePreview?.closePreview(port); return; }
         const url = port ? 'http://127.0.0.1:' + port + service.path : lanPreview(base, service);
-        if (!url) { Alert.alert(t('dev.open'), t('dev.native')); return; }
+        if (!url) {
+          showToast({
+            tone: 'warning',
+            code: 'DEV',
+            title: t('dev.open'),
+            detail: t('dev.native'),
+            durationMs: 4500,
+          });
+          return;
+        }
         setPage({ url, service, port });
       } catch {
         if (metro) androidDev?.closeExpo();
-        if (generation.current === id) Alert.alert(t('dev.open'), t(service.kind === 'expo' ? 'dev.expoPort' : 'dev.failed'));
+        if (generation.current === id) {
+          showToast({
+            tone: 'danger',
+            code: 'DEV',
+            title: t('dev.open'),
+            detail: t(service.kind === 'expo' ? 'dev.expoPort' : 'dev.failed'),
+            durationMs: 4500,
+          });
+        }
       }
     },
   }), [result, config, enabled, base, token, t]);
@@ -180,7 +216,15 @@ function PreviewWindow({ page, onClose }: { page: OpenPage; onClose: () => void 
   const [failed, setFailed] = useState(false);
   useEffect(() => () => { if (page.port) nativePreview?.closePreview(page.port); }, [page]);
   return (
-    <Modal visible onRequestClose={() => back ? browser.current?.goBack() : onClose()} animationType="slide">
+    <Modal
+      visible
+      onRequestClose={() => {
+        if (dismissActiveFeedback()) return;
+        if (back) browser.current?.goBack();
+        else onClose();
+      }}
+      animationType="slide"
+    >
       <SafeAreaView style={{ flex: 1, backgroundColor: p.bg }}>
         <View style={[styles.bar, { backgroundColor: p.surface }]}>
           <Pressable hitSlop={8} accessibilityLabel={t('common.close')} onPress={onClose}>
@@ -215,6 +259,7 @@ function PreviewWindow({ page, onClose }: { page: OpenPage; onClose: () => void 
           onError={() => setFailed(true)}
         />
       </SafeAreaView>
+      <FeedbackHost active />
     </Modal>
   );
 }

@@ -63,6 +63,7 @@ import { ButtonLoader } from '../components/ButtonLoader';
 import { KittyLoader } from '../components/KittyLoader';
 import { DialogActions } from '../components/DialogActions';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { dismissActiveFeedback } from '../lib/feedback';
 import { ServerCard } from '../components/ServerCard';
 import { StatusLed } from '../components/StatusLed';
 import { RackAlertBanner } from '../components/RackAlertBanner';
@@ -394,6 +395,9 @@ export function SessionsScreen({
   useEffect(() => {
     if (Platform.OS !== 'android') return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      if (dismissActiveFeedback()) {
+        return true;
+      }
       if (selectMode) {
         exitSelectMode();
         return true;
@@ -1027,7 +1031,7 @@ export function SessionsScreen({
     setLaunchTarget(target);
     setLaunchMode(modes[0]?.id ?? 'window');
     setLaunchTitle('');
-    setLaunchCwd('');
+    setLaunchCwd(target.cwd);
     setLaunchCommand('');
   };
 

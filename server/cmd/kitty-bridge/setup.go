@@ -349,8 +349,9 @@ type setupWizard struct {
 	*uiModel
 	backendMode      string
 	plan             connectionPlan
+	tunnelEdit       *tunnel.NamedRouteEdit
 	connectionCursor int
-	returnToView     bool
+	action           uiAction
 	notice           string
 	input            *bufio.Scanner
 	tty              *os.File
@@ -366,6 +367,10 @@ func (w *setupWizard) ask(prompt string) string {
 }
 
 func (w *setupWizard) milestone(step int, text string) {
+	if w.action == actionEditConnections {
+		fmt.Fprintln(w.out, text)
+		return
+	}
 	prefix := fmt.Sprintf("✓ Step %d/4 · ", step)
 	if w.zh {
 		prefix = fmt.Sprintf("✓ 步骤 %d/4 · ", step)
@@ -503,30 +508,32 @@ func (w *setupWizard) stepKitty() bool {
 	}
 }
 
-func (w *setupWizard) changePort() {
+func (w *setupWizard) check() {
+	w.uiModel.check()
+	if edit := w.tunnelEdit; edit != nil && edit.Port == w.port {
+		w.named = edit.After
+		w.namedRunning = false
+	}
+}
+
+func (w *setupWizard) changePort() bool {
 	t := w.t
 	p := &setupPrompt{menu: portMenu, portValue: w.port}
 	raw := w.runPrompt(p)
 	if raw == "" || raw == "back" || raw == "quit" {
-		return
+		return false
 	}
 	if n, err := strconv.ParseUint(raw, 10, 16); err == nil && n != 0 {
 		w.port = strconv.Itoa(int(n))
-		w.check()
-		if entry, ok := w.plan[w.mode]; ok && !entry.Disabled {
-			entry.Port = w.port
-			if w.mode == namedTunnel {
-				entry.Named = w.named
-			}
-			w.plan[w.mode] = entry
-		}
 		w.notice = t("Port updated to ", "端口已更新为 ") + w.port
 		if w.tty == nil {
 			fmt.Fprintln(w.out, t("Port ", "端口 ")+w.port)
 		}
+		return true
 	} else if w.tty == nil {
 		fmt.Fprintln(w.out, t("Invalid port.", "端口无效。"))
 	}
+	return false
 }
 
 // Step 2 of 4: Configure connections (↑/↓ choose to edit, Space to toggle).
@@ -580,7 +587,7 @@ func (w *setupWizard) stepConnections() bool {
 			w.port = entry.Port
 		}
 		if answer == "enable" {
-			if !w.enableConnection() {
+			if !w.enableConnection(false) {
 				return false
 			}
 		} else if !w.editConnection() {
@@ -601,7 +608,24 @@ func (w *setupWizard) editConnection() bool {
 		case "back":
 			return true
 		case "port":
-			w.changePort()
+			if !w.changePort() || !w.plan.enabled(w.mode) {
+				continue
+			}
+			entry := w.plan[w.mode]
+			entry.Port = w.port
+			if w.mode == namedTunnel {
+				w.check()
+				if w.named.Name == "" {
+					// A port with no matching ingress cannot replace a working choice.
+					w.notice = t("No route on this port. Choose Set up again to update the tunnel.", "此端口没有匹配的转发规则。选择「重新配置」更新隧道。")
+					continue
+				}
+				if w.tunnelEdit != nil && entry.Port != w.tunnelEdit.Port {
+					w.tunnelEdit = nil
+				}
+				entry.Named = w.named
+			}
+			w.plan[w.mode] = entry
 		case "disable":
 			entry := w.plan[w.mode]
 			entry.Mode = w.mode
@@ -617,14 +641,16 @@ func (w *setupWizard) editConnection() bool {
 			}
 			return true
 		case "enable":
-			return w.enableConnection()
+			return w.enableConnection(false)
+		case "reconfigure":
+			return w.enableConnection(true)
 		}
 	}
 }
 
-func (w *setupWizard) enableConnection() bool {
+func (w *setupWizard) enableConnection(reconfigure bool) bool {
 	if w.mode == tailnet || w.mode == namedTunnel || (w.mode == quickTunnel && !w.hasCF) {
-		switch w.configureProvider() {
+		switch w.configureProvider(reconfigure) {
 		case "back":
 			return true
 		case "quit":
@@ -634,6 +660,9 @@ func (w *setupWizard) enableConnection() bool {
 	c := setupChoice{Mode: w.mode, Port: w.port}
 	if w.mode == namedTunnel {
 		c.Named = w.named
+		if w.tunnelEdit != nil && w.tunnelEdit.After != c.Named {
+			w.tunnelEdit = nil
+		}
 	}
 	w.plan[w.mode] = c
 	msg := w.t("Enabled ", "已启用 ") + w.describeChoice(c)
@@ -748,6 +777,9 @@ func (w *setupWizard) applyPlan(menu setupMenu, start bool) error {
 		return err
 	}
 	defer unlock()
+	if err := w.applyTunnelEdit(); err != nil {
+		return err
+	}
 	if err := saveConnections(token, w.plan.ordered(true)); err != nil {
 		return err
 	}
@@ -812,35 +844,37 @@ func (w *setupWizard) applyPlan(menu setupMenu, start bool) error {
 }
 
 func runSetup(base api.Config, in io.Reader, out io.Writer, zh bool) error {
-	return runSetupFlowWithBackend(base, "auto", in, out, &zh, false)
+	return runSetupFlowWithBackend(base, "auto", in, out, &zh, actionNone)
 }
 
 func runSetupWithBackend(base api.Config, backendMode string, in io.Reader, out io.Writer, zh bool) error {
-	return runSetupFlowWithBackend(base, backendMode, in, out, &zh, false)
+	return runSetupFlowWithBackend(base, backendMode, in, out, &zh, actionNone)
 }
 
-func runSetupFlow(base api.Config, in io.Reader, out io.Writer, zh *bool, returnToView bool) error {
-	return runSetupFlowWithBackend(base, "auto", in, out, zh, returnToView)
+func runSetupFlow(base api.Config, in io.Reader, out io.Writer, zh *bool, action uiAction) error {
+	return runSetupFlowWithBackend(base, "auto", in, out, zh, action)
 }
 
-func runSetupFlowWithBackend(base api.Config, backendMode string, in io.Reader, out io.Writer, zh *bool, returnToView bool) error {
+func runSetupFlowWithBackend(base api.Config, backendMode string, in io.Reader, out io.Writer, zh *bool, action uiAction) error {
 	tty, _ := in.(*os.File)
 	w := setupWizard{
-		uiModel:      &uiModel{base: base, port: "8787", zh: *zh},
-		backendMode:  backendMode,
-		returnToView: returnToView,
-		input:        bufio.NewScanner(in),
-		tty:          tty,
-		out:          out,
+		uiModel:     &uiModel{base: base, port: "8787", zh: *zh},
+		backendMode: backendMode,
+		action:      action,
+		input:       bufio.NewScanner(in),
+		tty:         tty,
+		out:         out,
 	}
 	defer func() { *zh = w.zh }()
 	t := w.t
-	w.kitty = inspectTerminalStatus(context.Background(), w.statusProvider())
+	if action != actionEditConnections {
+		w.kitty = inspectTerminalStatus(context.Background(), w.statusProvider())
 
-	// Step 1/4: Kitty configuration
-	if !w.stepKitty() {
-		fmt.Fprintln(out, t("Setup cancelled.", "已取消设置。"))
-		return w.input.Err()
+		// Step 1/4: Terminal configuration
+		if !w.stepKitty() {
+			fmt.Fprintln(out, t("Setup cancelled.", "已取消设置。"))
+			return w.input.Err()
+		}
 	}
 
 	token := existingToken(base.Token)
@@ -899,7 +933,7 @@ func runSetupFlowWithBackend(base api.Config, backendMode string, in io.Reader, 
 					continue
 				}
 			}
-			if w.returnToView {
+			if w.action != actionNone {
 				w.milestone(4, t("Setup complete.", "设置完成。"))
 				return nil
 			}

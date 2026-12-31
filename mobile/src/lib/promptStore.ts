@@ -106,18 +106,14 @@ const collectionKeys = new Set([
 ]);
 
 async function readLegacyItem(key: string): Promise<string | null> {
-  try {
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        return window.localStorage.getItem(key);
-      }
-      return null;
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      return window.localStorage.getItem(key);
     }
-    if (collectionKeys.has(key)) return await collections.get(key);
-    return await SecureStore.getItemAsync(key);
-  } catch {
     return null;
   }
+  if (collectionKeys.has(key)) return collections.get(key);
+  return SecureStore.getItemAsync(key);
 }
 
 async function setItem(key: string, value: string): Promise<void> {

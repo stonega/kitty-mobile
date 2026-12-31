@@ -10,7 +10,7 @@ const CHANNEL_ID = 'kitty-alerts';
 let initialized = false;
 let channelPromise: Promise<void> | null = null;
 let permissionGrantedCache: boolean | null = null;
-const lastNotifiedAt = new Map<string, number>();
+const lastAlert = new Map<string, { at: number; promptKey?: string }>();
 
 function ensureNotificationChannel(): Promise<void> {
   if (Platform.OS !== 'android') return Promise.resolve();
@@ -85,12 +85,13 @@ async function scheduleLocalAlert(
   title: string,
   body: string,
   selected: SelectedWindow,
-  profileId: string
+  profileId: string,
+  promptKey?: string
 ): Promise<void> {
   if (Platform.OS === 'web') return;
   const now = Date.now();
-  const prev = lastNotifiedAt.get(dedupeKey) ?? 0;
-  if (now - prev < cooldownMs) return;
+  const prev = lastAlert.get(dedupeKey);
+  if (prev && prev.promptKey === promptKey && now - prev.at < cooldownMs) return;
 
   initNotifications();
   if (Platform.OS === 'android') {
@@ -100,7 +101,7 @@ async function scheduleLocalAlert(
     permissionGrantedCache === true ? true : await ensureNotificationPermission(false);
   if (!granted) return;
 
-  lastNotifiedAt.set(dedupeKey, now);
+  lastAlert.set(dedupeKey, { at: now, promptKey });
   try {
     await Notifications.scheduleNotificationAsync({
       content: {
@@ -135,12 +136,13 @@ export async function notifyAgentCompleted(
 
 export async function notifyApprovalNeeded(
   sessionTitle: string,
-  snippet: string,
+  promptKey: string,
   selected: SelectedWindow,
   profileId: string
 ): Promise<void> {
   const key = `approval:${profileId}:${selected.socket}:${selected.window.id}`;
-  const cleanSnippet = snippet.replace(/\s+/g, ' ').trim();
+  // Menu identity includes terminal commands that should stay off the lock screen.
+  const cleanSnippet = promptKey.startsWith('menu:') ? '' : promptKey.replace(/\s+/g, ' ').trim();
   const preview =
     cleanSnippet.length > 90 ? `${cleanSnippet.slice(0, 90)}…` : cleanSnippet;
   await scheduleLocalAlert(
@@ -149,7 +151,8 @@ export async function notifyApprovalNeeded(
     translate('notif.approvalTitle', { title: sessionTitle }),
     preview || translate('notif.approvalFallback'),
     selected,
-    profileId
+    profileId,
+    promptKey
   );
 }
 

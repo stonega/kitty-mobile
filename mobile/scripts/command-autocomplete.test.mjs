@@ -5,9 +5,10 @@ import {
   buildLocalSuggestions,
   buildPathSuggestions,
   escapeShellPath,
+  getInlineSlashQuery,
   mergeSuggestions,
 } from '../src/lib/commandAutocomplete.ts';
-import { BUILTIN_SLASH_COMMANDS } from '../src/lib/slashCommands.ts';
+import { BUILTIN_SLASH_COMMANDS, filterSlashCommands, mergeSlashCommands } from '../src/lib/slashCommands.ts';
 
 const SAMPLE_ENTRIES = [
   { name: '.github', path: '/repo/.github', is_dir: true, size: 0, modified: 1 },
@@ -153,6 +154,20 @@ test('command, subcommand, git path, slash, and history completions stay relevan
   assert.equal(escapeShellPath('a"b', '"'), 'a\\"b');
 });
 
+test('slash panel keeps multi-word prefixes for inline and sheet search until arguments begin', () => {
+  const commands = mergeSlashCommands([], 'agy');
+  for (const input of ['/swarm b', '  /SWARM  B']) {
+    const query = getInlineSlashQuery(input, commands);
+    assert.equal(query.toLowerCase(), '/swarm b');
+    assert.deepEqual(filterSlashCommands(commands, { query }).map((item) => item.command), ['/swarm board']);
+  }
+  assert.equal(getInlineSlashQuery('/sw', commands), '/sw');
+  assert.equal(getInlineSlashQuery('/swarm b', BUILTIN_SLASH_COMMANDS), '');
+  for (const input of ['/swarm', '/swarm board', '/swarm hello', '/swarm board extra', '/model gpt', 'cd /tmp']) {
+    assert.equal(getInlineSlashQuery(input, commands), '', input);
+  }
+});
+
 test('agent-aware slash autocomplete suggests agent-specific commands, subcommands, and aliases', () => {
   // Antigravity (agy): /sw suggests /swarm (takesArgs -> trailing space), /swarm board, and /switch alias
   const agySw = analyzeCommandInput('/sw');
@@ -213,4 +228,20 @@ test('agent-aware slash autocomplete suggests agent-specific commands, subcomman
     customSlashCommands: [{ command: '/deploy', category: 'custom', custom: true }],
   });
   assert.deepEqual(withCustom.map((i) => i.nextText), ['/deploy']);
+});
+
+test('quoted directory completions close the token and still allow nested completions', () => {
+  const complete = (input, entries = SAMPLE_ENTRIES) =>
+    buildPathSuggestions(input, analyzeCommandInput(input).pathQuery, entries)[0];
+  for (const quote of ["'", '"']) {
+    const dir = complete(`cd ${quote}My`);
+    assert.equal(dir.nextText, `cd ${quote}My Folder/${quote}`);
+    assert.equal(dir.continues, true);
+    assert.equal(analyzeCommandInput(dir.nextText).pathQuery.dirPath, 'My Folder');
+    assert.equal(complete(dir.nextText + 'mo').nextText, `cd ${quote}My Folder/mobile/${quote}`);
+    assert.equal(complete(`pushd ${quote}..`).nextText, `pushd ${quote}../${quote}`);
+    assert.equal(complete(`ls ${quote}My Folder/READ`).nextText, `ls ${quote}My Folder/README.md${quote}`);
+  }
+  assert.equal(complete('cd src/"My').nextText, 'cd src/"My Folder/"');
+  assert.equal(complete('cd "src"/My').nextText, 'cd "src"/My\\ Folder/');
 });

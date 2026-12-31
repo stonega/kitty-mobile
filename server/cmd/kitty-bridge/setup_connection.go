@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -82,29 +83,33 @@ type setupOption struct {
 }
 
 type setupPrompt struct {
-	ui            *uiModel
-	plan          connectionPlan
-	kitty         setupPlan
-	ghostty       ghostty.ConfigPlan
-	review        []reviewEntry
-	providerInfo  []string
+	ui              *uiModel
+	plan            connectionPlan
+	kitty           setupPlan
+	ghostty         ghostty.ConfigPlan
+	review          []reviewEntry
+	providerInfo    []string
 	cfTunnels       []tunnel.CloudflaredTunnel
 	cfHasCert       bool
+	cfTunnelName    string
+	cfCurrent       tunnel.NamedRoute
+	cfShared        bool
+	connectionsOnly bool
 	tsSuggestedPort string
 	configPreview   string
-	notice        string
-	menu          setupMenu
-	width         int
-	color         bool
-	selected      int
-	answer        string
-	portValue     string
-	portErr       string
-	hostnameValue string
-	hostnameErr   string
-	serverValue   string
-	serverErr     string
-	done          bool
+	notice          string
+	menu            setupMenu
+	width           int
+	color           bool
+	selected        int
+	answer          string
+	portValue       string
+	portErr         string
+	hostnameValue   string
+	hostnameErr     string
+	serverValue     string
+	serverErr       string
+	done            bool
 }
 
 func (w *setupWizard) prompt(menu setupMenu) string {
@@ -113,6 +118,7 @@ func (w *setupWizard) prompt(menu setupMenu) string {
 
 func (w *setupWizard) runPrompt(p *setupPrompt) string {
 	p.ui, p.plan, p.width = w.uiModel, w.plan, 80
+	p.connectionsOnly = w.action == actionEditConnections
 	if p.menu == connectionMenu {
 		p.selected = w.connectionCursor
 		w.connectionCursor = 0
@@ -126,6 +132,9 @@ func (w *setupWizard) runPrompt(p *setupPrompt) string {
 		}
 		if p.menu == hostnameMenu {
 			raw := w.ask(p.ui.t("Public hostname (e.g. kitty.example.com)", "公网域名（如 kitty.example.com）"))
+			if raw == "" {
+				return p.hostnameValue
+			}
 			return raw
 		}
 		if p.menu == headscaleServerMenu {
@@ -175,9 +184,7 @@ func (w *setupWizard) runPrompt(p *setupPrompt) string {
 	if p.answer == "" {
 		return "quit"
 	}
-	if p.answer == "enable" {
-		w.connectionCursor = p.selected
-	} else if p.menu == connectionMenu && p.selected < len(setupConnectionOrder) {
+	if p.menu == connectionMenu && p.selected < len(setupConnectionOrder) {
 		w.connectionCursor = p.selected
 	}
 	return p.answer
@@ -282,6 +289,8 @@ func (p *setupPrompt) updateHostname(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return p.finish("back")
 	case "ctrl+c", "ctrl+d":
 		return p.finish("quit")
+	case "ctrl+u":
+		p.hostnameValue, p.hostnameErr = "", ""
 	case "backspace":
 		if len(p.hostnameValue) > 0 {
 			p.hostnameValue = p.hostnameValue[:len(p.hostnameValue)-1]
@@ -366,6 +375,7 @@ func (p *setupPrompt) toggleConnection(mode connection) tea.Cmd {
 				p.done = true
 				return tea.Quit
 			}
+			entry.Named = p.ui.named
 		case quickTunnel:
 			if !p.ui.hasCF {
 				p.answer = "enable"
@@ -396,7 +406,10 @@ func (p *setupPrompt) stepIndex() int {
 func (p *setupPrompt) options() (string, []setupOption) {
 	t := p.ui.t
 	cancel := setupOption{key: "quit", name: t("Cancel setup", "取消设置"), detail: t("Exit without saving changes", "退出且不保存更改"), color: dim}
-	backToConn := setupOption{key: "back", name: t("Back to connections", "返回连接列表"), detail: t("Return to Step 2", "返回步骤 2"), color: dim}
+	if p.connectionsOnly {
+		cancel = setupOption{key: "quit", name: t("Cancel edits", "取消编辑"), detail: t("Discard pending changes and return to status", "放弃未保存的更改并返回状态页"), color: dim}
+	}
+	backToConn := setupOption{key: "back", name: t("Back to connections", "返回连接列表"), detail: t("Adjust connection settings", "调整连接设置"), color: dim}
 
 	switch p.menu {
 	case kittyMenu, confirmKittyMenu:
@@ -506,8 +519,21 @@ func (p *setupPrompt) options() (string, []setupOption) {
 				detail = t("HTTP on all interfaces · trusted networks only", "HTTP 监听所有网络接口 · 仅限可信网络")
 			}
 			opts = append(opts, setupOption{key: "enable", name: name, detail: detail, color: accent})
-		} else if p.ui.mode == tailnet || p.ui.mode == namedTunnel {
-			opts = append(opts, setupOption{key: "enable", name: t("Recheck & save", "重新检查并保存"), detail: t("Verify provider setup", "检查并更新服务配置"), color: accent})
+		}
+		if p.ui.mode == tailnet || p.ui.mode == namedTunnel {
+			_, saved := p.plan[p.ui.mode]
+			ready := p.ui.tsStatus.Connected
+			detail := t("Sign in again or choose a Headscale server", "重新登录或选择 Headscale 服务器")
+			if p.ui.mode == namedTunnel {
+				ready = p.ui.named.Name != ""
+				detail = t("Change the tunnel or public hostname", "更换隧道或修改公网域名")
+			}
+			if saved || ready {
+				opts = append(opts, setupOption{key: "reconfigure", name: t("Set up again", "重新配置"), detail: detail, color: accent})
+			}
+			if enabled {
+				opts = append(opts, setupOption{key: "enable", name: t("Recheck & save", "重新检查并保存"), detail: t("Verify provider setup", "检查并更新服务配置"), color: accent})
+			}
 		}
 		if p.ui.mode != quickTunnel {
 			opts = append(opts, setupOption{key: "port", name: t("Change port", "修改端口"), detail: t("Current port ", "当前端口 ") + p.ui.port, color: blue})
@@ -534,7 +560,7 @@ func (p *setupPrompt) options() (string, []setupOption) {
 			{key: "apply", name: t("Save and restart bridge", "保存并重启桥接"), detail: t("Apply all enabled connections now", "立即重启并应用新配置"), color: warn},
 			{key: "save", name: t("Save only", "仅保存配置"), detail: t("Apply later with kitty-bridge restart", "稍后运行 kitty-bridge restart 生效"), color: blue},
 			backToConn,
-			{key: "quit", name: t("Cancel setup", "取消设置"), detail: t("Discard changes and keep running bridge", "放弃更改并保持当前桥接运行"), color: dim},
+			cancel,
 		}
 
 	case pairMenu:
@@ -563,6 +589,15 @@ func (p *setupPrompt) options() (string, []setupOption) {
 		return t("Connections › ", "连接配置 › ") + p.ui.title(p.ui.mode) + t(" › Install", " › 安装组件"), opts
 
 	case tailscaleMenu:
+		if p.ui.tsStatus.Connected {
+			return t("Connections › Tailscale › Set up again", "连接配置 › Tailscale › 重新配置"), []setupOption{
+				{key: "recheck", name: t("Keep current account", "保留当前账号"), detail: t("Verify the connection and port", "检查连接与端口"), color: accent},
+				{key: "connect", name: t("Sign in to Tailscale", "登录 Tailscale"), detail: providerCommand("tailscale login", p.color), color: strong},
+				{key: "connect-headscale", name: t("Sign in to Headscale", "登录 Headscale"), detail: t("Enter a self-hosted server URL", "填写自建服务器地址"), color: blue},
+				{key: "port", name: t("Change port", "修改端口"), detail: t("Current port ", "当前端口 ") + p.ui.port, color: blue},
+				backToConn,
+			}
+		}
 		detail := fmt.Sprintf(t("Run %s and sign in", "运行 %s 并登录"), providerCommand("tailscale up", p.color))
 		opts := []setupOption{
 			{key: "connect", name: t("Connect (tailscale up)", "连接私网 (tailscale up)"), detail: detail, color: accent},
@@ -607,12 +642,21 @@ func (p *setupPrompt) options() (string, []setupOption) {
 
 	case cloudflareTunnelMenu:
 		var opts []setupOption
-		for i, tun := range p.cfTunnels {
-			sec := ""
-			if i == 0 {
-				sec = t("Local tunnels", "本地已有隧道")
+		keepCurrent := p.cfCurrent.Name != "" && p.cfCurrent.CheckCredentials() == nil
+		if keepCurrent {
+			opts = append(opts, setupOption{section: t("Current tunnel", "当前隧道"), key: "current-tunnel", name: t("Keep current tunnel", "保留当前隧道"), detail: p.ui.clean(p.cfCurrent.Name), color: accent})
+		}
+		local := false
+		for _, tun := range p.cfTunnels {
+			if keepCurrent && tun.ID == p.cfCurrent.Name {
+				continue
 			}
-			label := tun.Name
+			sec := ""
+			if !local {
+				sec = t("Local tunnels", "本地已有隧道")
+				local = true
+			}
+			label := p.ui.clean(tun.Name)
 			if label == "" {
 				shortID := tun.ID
 				if len(shortID) > 8 {
@@ -629,27 +673,22 @@ func (p *setupPrompt) options() (string, []setupOption) {
 			})
 		}
 		actionSection := ""
-		if len(p.cfTunnels) > 0 {
+		if len(opts) > 0 {
 			actionSection = t("Actions", "其他操作")
 		}
-		if p.cfHasCert {
-			name := t("Create tunnel (kitty-mobile)", "创建隧道 (kitty-mobile)")
-			detail := t("Create a tunnel automatically, then enter your hostname", "自动创建隧道并获取 UUID，下一步只需填域名")
-			if len(p.cfTunnels) > 0 {
-				name = t("Create new tunnel", "新建隧道")
-				detail = t("Create a fresh kitty-mobile tunnel", "创建一个新的 kitty-mobile 隧道")
-			}
+		if p.cfHasCert && !p.cfShared {
 			opts = append(opts, setupOption{
 				section: actionSection,
 				key:     "create-tunnel",
-				name:    name,
-				detail:  detail,
+				name:    fmt.Sprintf(t("Create tunnel (%s)", "创建隧道 (%s)"), p.cfTunnelName),
+				detail:  t("Create a tunnel, then enter your hostname", "创建隧道后输入域名"),
 				color:   accent,
 			})
-			actionSection = ""
+		} else if !p.cfHasCert {
+			opts = append(opts, setupOption{section: actionSection, key: "login", name: t("Sign in to Cloudflare", "登录 Cloudflare"), detail: t("Authorize your domain for DNS changes", "授权域名以更新 DNS 记录"), color: blue})
 		}
 		opts = append(opts,
-			setupOption{section: actionSection, key: "recheck", name: t("Recheck", "重新检查"), detail: t("Refresh tunnel list", "刷新本地隧道列表"), color: strong},
+			setupOption{key: "recheck", name: t("Recheck", "重新检查"), detail: t("Refresh tunnel list", "刷新本地隧道列表"), color: strong},
 			setupOption{key: "port", name: t("Change port", "修改端口"), detail: t("Current port ", "当前端口 ") + p.ui.port, color: blue},
 			setupOption{key: "back", name: t("Back to connections", "返回连接列表"), detail: t("Configure another connection", "配置其他连接"), color: dim},
 		)
@@ -659,6 +698,12 @@ func (p *setupPrompt) options() (string, []setupOption) {
 		return t("Connections › ", "连接配置 › ") + p.ui.title(p.ui.mode) + t(" › Hostname", " › 绑定域名"), nil
 
 	case confirmTunnelConfigMenu:
+		if p.cfCurrent.Name != "" {
+			return t("Review tunnel changes", "确认隧道更改"), []setupOption{
+				{key: "save-config", name: t("Use these settings", "使用此配置"), detail: t("Back up and update the file when you save", "保存连接时备份并更新文件"), color: accent},
+				{key: "back", name: t("Cancel", "取消"), detail: t("Keep the current settings", "保留当前配置"), color: dim},
+			}
+		}
 		saveName := t("Create config", "保存配置")
 		saveDetail := t("Write ~/.cloudflared/config.yml", "写入 ~/.cloudflared/config.yml")
 		if p.cfHasCert {
@@ -671,8 +716,8 @@ func (p *setupPrompt) options() (string, []setupOption) {
 		}
 
 	case confirmOverwriteDNSMenu:
-		return t("Connections › ", "连接配置 › ") + p.ui.title(p.ui.mode) + t(" › DNS Record", " › DNS 记录"), []setupOption{
-			{key: "keep-dns", name: t("Keep existing DNS record", "保留现有 DNS 记录"), detail: t("Keep config.yml and manage DNS manually", "保留 config.yml，稍后手动检查 DNS"), color: dim},
+		return t("Connections › ", "连接配置 › ") + p.ui.title(namedTunnel) + t(" › DNS Record", " › DNS 记录"), []setupOption{
+			{key: "keep-dns", name: t("Keep existing DNS record", "保留现有 DNS 记录"), detail: t("Keep the config and manage DNS manually", "保留配置，稍后手动检查 DNS"), color: dim},
 			{key: "overwrite-dns", name: t("Overwrite DNS record", "覆盖现有 DNS 记录"), detail: fmt.Sprintf(t("Run %s to point it to this tunnel", "运行 %s 指向当前隧道"), providerCommand("cloudflared tunnel route dns --overwrite-dns", p.color)), color: warn, danger: true},
 		}
 	}
@@ -817,13 +862,16 @@ func (p *setupPrompt) View() tea.View {
 	}
 	w := max(1, min(92, p.width-1))
 	title, options := p.options()
-	stepNum := p.stepIndex()
-	stepLabel := fmt.Sprintf(t("Step %d of 4 · ", "步骤 %d/4 · "), stepNum)
-
-	lines := []string{
-		p.stepBar(w),
-		style(dim, strings.Repeat("─", min(w, 68))),
-		style(accent, stepLabel) + style(strong, title),
+	var lines []string
+	separator := style(dim, strings.Repeat("─", min(w, 68)))
+	if p.connectionsOnly {
+		lines = append(lines, style(accent, t("Edit connections", "编辑连接")), separator)
+		if p.menu != connectionMenu {
+			lines = append(lines, style(strong, title))
+		}
+	} else {
+		stepLabel := fmt.Sprintf(t("Step %d of 4 · ", "步骤 %d/4 · "), p.stepIndex())
+		lines = append(lines, p.stepBar(w), separator, style(accent, stepLabel)+style(strong, title))
 	}
 
 	if p.notice != "" {
@@ -890,7 +938,7 @@ func (p *setupPrompt) View() tea.View {
 		if p.hostnameErr != "" {
 			lines = append(lines, "  "+style(warn, p.hostnameErr))
 		}
-		lines = append(lines, "", style(dim, t("Enter Confirm   Esc Back", "Enter 确认   Esc 返回")))
+		lines = append(lines, "", style(dim, t("Enter Confirm   Ctrl+U Clear   Esc Back", "Enter 确认   Ctrl+U 清空   Esc 返回")))
 		return tea.NewView(lg.Wrap(strings.Join(lines, "\n"), w, ""))
 	case headscaleServerMenu:
 		lines = append(lines, "")
@@ -906,7 +954,14 @@ func (p *setupPrompt) View() tea.View {
 		lines = append(lines, "", style(dim, t("Enter Confirm   Esc Back", "Enter 确认   Esc 返回")))
 		return tea.NewView(lg.Wrap(strings.Join(lines, "\n"), w, ""))
 	case confirmTunnelConfigMenu:
-		lines = append(lines, "", style(dim, t("Proposed ~/.cloudflared/config.yml:", "将创建 ~/.cloudflared/config.yml：")))
+		heading := t("Proposed ~/.cloudflared/config.yml:", "将创建 ~/.cloudflared/config.yml：")
+		if p.cfCurrent.Name != "" {
+			heading = fmt.Sprintf(t("Changes to ~/.cloudflared/%s", "将更新 ~/.cloudflared/%s"), filepath.Base(p.cfCurrent.ConfigPath))
+			if p.cfHasCert {
+				heading += t(" · Route DNS if changed", " · 如有变更将配置 DNS")
+			}
+		}
+		lines = append(lines, "", style(dim, heading))
 		for line := range strings.SplitSeq(strings.TrimSpace(p.configPreview), "\n") {
 			lines = append(lines, "  "+line)
 		}

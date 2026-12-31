@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  Alert,
   FlatList,
   Modal,
   Platform,
@@ -16,6 +15,13 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Clipboard from 'expo-clipboard';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { useAppTheme } from '../../lib/appTheme';
+import {
+  dismissActiveFeedback,
+  showActionSheet,
+  showToast,
+  type FeedbackSheetAction,
+} from '../../lib/feedback';
+import { FeedbackHost } from '../FeedbackHost';
 import { useI18n } from '../../lib/i18n';
 import {
   type Context,
@@ -207,38 +213,53 @@ export function FileBrowser({ ctx, onClose, onSendPath }: Props) {
       const editable =
         !item.is_dir &&
         isEditableFile({ kind: item.kind || 'code', path: item.path, size: item.size });
-      const buttons: { text: string; style?: 'cancel' | 'destructive'; onPress?: () => void }[] = [];
+      const actions: FeedbackSheetAction[] = [];
       if (!item.is_dir) {
-        buttons.push({
-          text: labels.open,
+        actions.push({
+          label: labels.open,
+          icon: 'eye-outline',
           onPress: () => setActivePreview({ target: { path: item.path }, mode: 'preview' }),
         });
       }
       if (editable) {
-        buttons.push({
-          text: labels.edit,
+        actions.push({
+          label: labels.edit,
+          icon: 'create-outline',
           onPress: () => setActivePreview({ target: { path: item.path }, mode: 'edit' }),
         });
       }
       if (onSendPath) {
-        buttons.push({
-          text: labels.sendPath,
+        actions.push({
+          label: labels.sendPath,
+          icon: 'terminal-outline',
           onPress: () => {
             onClose();
             onSendPath(shellQuotePath(item.path) + ' ');
           },
         });
       }
-      buttons.push({
-        text: labels.path,
+      actions.push({
+        label: labels.path,
+        icon: 'copy-outline',
         onPress: () => {
           void Clipboard.setStringAsync(item.path)
-            .then(() => Alert.alert(labels.copied, item.path))
+            .then(() =>
+              showToast({
+                tone: 'success',
+                code: 'COPY',
+                title: labels.copied,
+                detail: item.path,
+              })
+            )
             .catch(() => {});
         },
       });
-      buttons.push({ text: labels.close, style: 'cancel' });
-      Alert.alert(item.name, item.path, buttons, { cancelable: true });
+      showActionSheet({
+        title: item.name,
+        subtitle: item.path,
+        actions,
+        cancelLabel: labels.close,
+      });
     },
     [labels, onClose, onSendPath],
   );
@@ -330,6 +351,7 @@ export function FileBrowser({ ctx, onClose, onSendPath }: Props) {
       visible
       animationType="slide"
       onRequestClose={() => {
+        if (dismissActiveFeedback()) return;
         if (activePreview) {
           if (previewBackRef.current) previewBackRef.current();
           else setActivePreview(null);
@@ -532,6 +554,7 @@ export function FileBrowser({ ctx, onClose, onSendPath }: Props) {
         )}
         </View>
       </SafeAreaView>
+      <FeedbackHost active />
     </Modal>
   );
 }

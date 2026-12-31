@@ -125,3 +125,43 @@ test('startupMetrics records idempotent marks and computes deltas from jsStart',
   assert.equal(typeof report.deltasMs.firstRender, 'number');
   assert.ok(report.deltasMs.firstRender >= report.deltasMs.criticalHydrated);
 });
+
+test('a failed legacy read stays retryable in memory and across cold starts', async () => {
+  const disk = memoryAdapter();
+  const store = createPrefsStore(disk);
+  const key = 'kitty_mobile_command_history';
+  let reads = 0;
+  const unavailable = async () => {
+    reads++;
+    throw new Error('Keychain locked');
+  };
+  const read = () => store.getOrMigrate(key, unavailable);
+  assert.deepEqual(await Promise.all([read(), read()]), [null, null]);
+  assert.equal(reads, 1);
+  assert.equal(store.isKeyMigrated(key), false);
+  await store.flush();
+  assert.equal(disk.writes, 0);
+
+  assert.equal(await read(), null);
+  assert.equal(reads, 2);
+  await store.set('kitty_mobile_app_language', 'en');
+  const restarted = createPrefsStore(disk);
+  assert.equal(restarted.isKeyMigrated(key), false);
+  assert.equal(await restarted.getOrMigrate(key, async () => '["ls"]'), '["ls"]');
+  await restarted.flush();
+  assert.equal(createPrefsStore(disk).getSync(key), '["ls"]');
+});
+
+test('late legacy reads cannot undo a preference edit or reset', async () => {
+  for (const value of ['edited', null]) {
+    const store = createPrefsStore(memoryAdapter());
+    const key = 'kitty_mobile_shortcuts';
+    const pending = Promise.withResolvers();
+    const migrating = store.getOrMigrate(key, () => pending.promise);
+    if (value === null) await store.delete(key);
+    else await store.set(key, value);
+    pending.resolve('old');
+    assert.equal(await migrating, value);
+    assert.equal(store.getSync(key), value);
+  }
+});

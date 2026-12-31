@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as Clipboard from 'expo-clipboard';
@@ -8,6 +8,13 @@ import * as MediaLibrary from 'expo-media-library';
 import { openWithSystem, withPreviewCopy } from '../../lib/preview/transfers';
 import { useI18n } from '../../lib/i18n';
 import { useAppTheme } from '../../lib/appTheme';
+import {
+  confirmDialog,
+  dismissActiveFeedback,
+  showActionSheet,
+  showToast,
+} from '../../lib/feedback';
+import { FeedbackHost } from '../FeedbackHost';
 import {
   type Context,
   type FileInfo,
@@ -140,22 +147,23 @@ function EntryView({
           if (signal.aborted) return opened ? 'keep' : 'remove';
           if (opened) return 'keep';
           if (!(await Sharing.isAvailableAsync())) throw Error('noViewer');
-          const share = await new Promise<boolean>((resolve) =>
-            Alert.alert(
-              labels.systemOpen,
-              labels.noViewer,
-              [
-                { text: labels.close, style: 'cancel', onPress: () => resolve(false) },
-                { text: labels.share, onPress: () => resolve(true) },
-              ],
-              { cancelable: true, onDismiss: () => resolve(false) },
-            ),
-          );
+          const share = await confirmDialog({
+            title: labels.systemOpen,
+            message: labels.noViewer,
+            cancelLabel: labels.close,
+            confirmLabel: labels.share,
+          });
           if (!share || signal.aborted) return 'remove';
         }
         if (action === 'save') {
           await MediaLibrary.Asset.create(out.uri);
-          if (!signal.aborted) Alert.alert(labels.saved);
+          if (!signal.aborted) {
+            showToast({
+              tone: 'success',
+              code: 'SAVE',
+              title: labels.saved,
+            });
+          }
         } else {
           await Sharing.shareAsync(out.uri);
           if (Platform.OS === 'android') return 'keep';
@@ -163,8 +171,19 @@ function EntryView({
         return 'remove';
       });
     } catch (e) {
-      if (!signal.aborted)
-        Alert.alert(action === 'system' ? labels.systemOpen : labels.share, errorLabel(labels, e));
+      if (!signal.aborted) {
+        showToast({
+          tone: 'danger',
+          code: 'ERR',
+          title:
+            action === 'save'
+              ? labels.save
+              : action === 'system'
+                ? labels.systemOpen
+                : labels.share,
+          detail: errorLabel(labels, e),
+        });
+      }
     } finally {
       transferring.current = false;
       if (!signal.aborted) setBusy(false);
@@ -206,10 +225,15 @@ function EntryView({
         setEditing(false);
       };
       if (dirty) {
-        Alert.alert(labels.unsavedTitle, labels.unsavedBody, [
-          { text: labels.keepEditing, style: 'cancel' },
-          { text: labels.discard, style: 'destructive', onPress: leaveEdit },
-        ]);
+        void confirmDialog({
+          title: labels.unsavedTitle,
+          message: labels.unsavedBody,
+          cancelLabel: labels.keepEditing,
+          confirmLabel: labels.discard,
+          confirmTone: 'danger',
+        }).then((confirmed) => {
+          if (confirmed) leaveEdit();
+        });
         return;
       }
       leaveEdit();
@@ -246,13 +270,38 @@ function EntryView({
           accessibilityLabel={labels.path}
           style={{ flex: 1 }}
           onPress={() =>
-            Alert.alert(name, path, [
-              { text: labels.path, onPress: () => void Clipboard.setStringAsync(path) },
-              ...(file && !busy && !editing
-                ? [{ text: labels.systemOpen, onPress: () => void exportFile('system') }]
-                : []),
-              { text: labels.close, style: 'cancel' },
-            ])
+            showActionSheet({
+              title: name,
+              subtitle: path,
+              cancelLabel: labels.close,
+              actions: [
+                {
+                  label: labels.path,
+                  icon: 'copy-outline',
+                  onPress: () => {
+                    void Clipboard.setStringAsync(path)
+                      .then(() => {
+                        showToast({
+                          tone: 'success',
+                          code: 'COPY',
+                          title: labels.copied,
+                          detail: path,
+                        });
+                      })
+                      .catch(() => {});
+                  },
+                },
+                ...(file && !busy && !editing
+                  ? [
+                      {
+                        label: labels.systemOpen,
+                        icon: 'open-outline',
+                        onPress: () => void exportFile('system'),
+                      },
+                    ]
+                  : []),
+              ],
+            })
           }
         >
           <Text
@@ -423,7 +472,11 @@ export function FilePreviewView({
           backRef={backRef}
           onLink={(e) => {
             if (stack.length >= 5) {
-              Alert.alert(labels.limit);
+              showToast({
+                tone: 'warning',
+                code: 'LIMIT',
+                title: labels.limit,
+              });
               return;
             }
             if (i === stack.length - 1) setStack([...stack, e]);
@@ -441,12 +494,17 @@ export function FilePreview(props: Props) {
     <Modal
       visible
       animationType="slide"
-      onRequestClose={() => (backRef.current ? backRef.current() : props.onClose())}
+      onRequestClose={() => {
+        if (dismissActiveFeedback()) return;
+        if (backRef.current) backRef.current();
+        else props.onClose();
+      }}
       supportedOrientations={['portrait', 'landscape']}
     >
       <SafeAreaView style={{ flex: 1, backgroundColor: p.bg }}>
         <FilePreviewView {...props} externalBackRef={backRef} />
       </SafeAreaView>
+      <FeedbackHost active />
     </Modal>
   );
 }

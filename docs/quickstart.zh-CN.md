@@ -25,30 +25,30 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 
 已安装时，直接运行 `~/.local/bin/kitty-bridge` 进入 **查看界面（View UI）**，运行 `~/.local/bin/kitty-bridge setup` 进入分步 **配置向导（Setup UI）**，运行 `~/.local/bin/kitty-bridge setup --dry-run` 可以只检查 Kitty 配置。
 
-| 连接方式 | `setup` 向导 | 日常菜单 | 使用场景 |
-| --- | --- | --- | --- |
-| Tailscale | **1** | **4** | 需要 Tailscale 账号。手机和电脑都要安装 Tailscale 并接入同一私网。 |
-| Cloudflare 固定域名 | **2** | **3** | 需要 Cloudflare 账号和托管在 Cloudflare 的域名。可以在向导中为[命名隧道](guide.md#cloudflare-tunnel)新建本地配置。 |
-| Cloudflare 临时隧道 | **3** | **2** | 临时公网 HTTPS 地址，手机无需安装 VPN。如果地址变化且其他连接都不可用，请重新扫码更新。 |
-| LAN · 同一 Wi-Fi | **4**（默认启用） | **1** | 可信局域网内通过 HTTP 直连。桥接会监听所有网络接口，请勿在路由器上开放此端口。 |
+| 连接方式 | 使用场景 |
+| --- | --- |
+| LAN · 同一 Wi-Fi | 可信局域网内通过 HTTP 直连。桥接会监听所有网络接口，请勿在路由器上开放此端口。 |
+| Tailscale | 需要 Tailscale 账号。手机和电脑都要安装 Tailscale 并接入同一私网。 |
+| Cloudflare 固定域名 | 需要 Cloudflare 账号和托管在 Cloudflare 的域名。可以在向导中为[命名隧道](guide.md#cloudflare-tunnel)新建本地配置。 |
+| Cloudflare 临时隧道 | 临时公网 HTTPS 地址，手机无需安装 VPN。如果地址变化且其他连接都不可用，请重新扫码更新。 |
 
-桥接运行时，在私密终端直接运行 `kitty-bridge` 进入查看界面，显示配对码、电脑名称、按手机优先顺序排列的连接状态、Kitty 套接字数量以及开机自启状态。按 **Enter** 打开 **↑/↓** 菜单（启停/重启桥接、运行配置向导、开机自启、切换语言、安装与维护），按**空格**隐藏/显示二维码，按 **Q** 退出（后台桥接继续运行）。
+在私密终端运行 `kitty-bridge` 查看配对码和连接状态。按 **Enter → 编辑连接** 可跳过 Kitty 设置。选择 **Tailscale** 或 **Cloudflare 固定域名隧道**，按 **Enter → 重新配置**。选择「仅保存配置」可以稍后再重启桥接。登录其他 Tailscale 账号或 Headscale 服务器会立即切换本机网络。
+
+按**空格**隐藏或显示二维码，按 **Q** 退出（后台桥接继续运行）。
 
 完成向导后，用 `kitty-bridge start` 按保存的设置启动后台桥接，`kitty-bridge restart` 重启，`kitty-bridge stop` 停止。重启临时隧道会获得新地址，直接运行 `kitty-bridge` 即可重新扫码。启停命令会一起管理当前令牌下保存的所有后台连接与已安装的用户自启服务。
 
-使用日常菜单在前台运行桥接时，首次验证令牌成功后，二维码会自动隐藏。按 **P** 可再次显示或隐藏，按 **M** 确认停止共享并重新选择，按 **Q** 退出。选择界面里的 **P** 用于更改端口，**R** 用于重新检查环境。
-
-使用本机客户端或自行管理代理时，在日常菜单按 **A** 打开**高级设置 → 仅限本机**。按 **P** 可修改端口，按 **Enter** 启动，按 **Esc** 返回。此模式只监听本机回环地址，不生成手机配对码。
+在「编辑连接」中用 **↑/↓** 选择连接，按**空格**切换开关，按 **Enter** 修改端口或服务配置。选「继续并确认」核对更改。
 
 [临时隧道](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)使用空闲的本机端口，跳过已有的 Cloudflare 隧道配置。任何知道公网地址的人都能访问该服务，控制终端仍需令牌。请勿分享二维码。只用局域网时，也可把安装参数改成 `--lan`，跳过 cloudflared 的安装。
 
-固定域名模式会读取 `~/.cloudflared/config.yml` 或 `config.yaml`，查找指向 `http://127.0.0.1:8787` 或 `http://localhost:8787` 的域名。按 **P** 可以改成配置中使用的端口。已有配置会保留。没有配置文件时，可按提示创建隧道，选择「新建配置」，输入隧道 UUID 和域名。确认写入后，按提示在另一个终端创建所需的 DNS 记录。启动隧道后，所有转发规则都会生效。
+固定域名模式会读取 `~/.cloudflared/config.yml` 或 `config.yaml`，查找指向本机桥接端口（默认 `8787`）的域名。选择「重新配置 → 保留当前隧道」可修改域名，按 **Ctrl+U** 清空输入框。保存时会先在原目录备份配置文件。若配置文件没有其他服务，还可切换到其他本地隧道或新建隧道。新隧道默认以猫的品种随机命名，例如 `kitty-bengal`。启动隧道后，所有转发规则都会生效。
 
-如果后台已经运行新版桥接，日常菜单会标出「已在运行」。选择 **1** 通过局域网配对，或选择 **3** 通过已配置的固定域名配对。按 **Enter** 即可显示对应的配对码。这个页面一分钟后自动关闭，按 **Esc** 返回或按 **Q** 退出都会保留后台服务。仅监听本机的桥接无法用于局域网直连。
+已有后台桥接运行时，直接打开 `kitty-bridge` 即可查看包含所有可用连接的配对码。
 
 ## Tailscale
 
-1. 如果之前有其他隧道转发到 `8787`，请先停掉这些转发。已安装桥接时，直接运行 `~/.local/bin/kitty-bridge -tailscale`。也可以在 `setup` 向导中选择 **1** 或在日常菜单中选择 **4**。
+1. 如果之前有其他隧道转发到 `8787`，请先停掉这些转发。已安装桥接时，直接运行 `~/.local/bin/kitty-bridge -tailscale`。也可以在「编辑连接」中选择 **Tailscale** 并启用后台连接。
 2. 首次使用 [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve) 时，按提示启用 [MagicDNS 和 HTTPS](https://tailscale.com/docs/how-to/set-up-https-certificates)，可能需要管理员批准。证书公开日志会记录设备完整域名，服务只对私网内有权限的设备开放。Linux 若提示权限不足，请检查 [Tailscale 操作员权限](https://tailscale.com/docs/reference/troubleshooting/linux/linux-operator-permission)，用普通用户运行桥接。
 3. 按下方步骤[扫码配对](#手机配对)。二维码里的地址类似 `https://laptop.example.ts.net:8787`。保持两端 Tailscale 在线，关闭手机 Wi-Fi 并刷新会话，看到 `REMOTE` 即可。按 `Ctrl+C` 会同时停止桥接和本次转发。设备域名和端口不变时，重启后无需重新扫码。
 

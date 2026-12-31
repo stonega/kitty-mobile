@@ -234,16 +234,19 @@ function tokenizeSegment(input: string, segmentStart: number): {
   while (i < len) {
     const start = i;
     let quote: "'" | '"' | null = null;
-    let openingQuote: "'" | '"' | null = null;
+    let prefixQuote: "'" | '"' | null = null;
     let escaped = false;
     let unquoted = '';
 
     if (input[i] === "'" || input[i] === '"') {
-      openingQuote = input[i] as "'" | '"';
+      prefixQuote = input[i] as "'" | '"';
     }
 
     while (i < len) {
       const ch = input[i];
+      // Completion keeps the raw path through the last slash. Remember whether
+      // that prefix leaves a quote open, even if the user has since closed it.
+      if (ch === '/') prefixQuote = quote;
       if (escaped) {
         unquoted += ch;
         escaped = false;
@@ -290,7 +293,7 @@ function tokenizeSegment(input: string, segmentStart: number): {
       unquoted,
       start,
       end: i,
-      quote: quote ?? openingQuote,
+      quote: prefixQuote,
     });
 
     let sawSpace = false;
@@ -312,10 +315,11 @@ function splitPathToken(raw: string, unquoted: string, quote: "'" | '"' | null):
   dirPath: string;
   prefix: string;
   dirDisplayPrefix: string;
+  quote: PathQuery['quote'];
 } {
   const lastSlash = unquoted.lastIndexOf('/');
   if (lastSlash < 0) {
-    return { dirPath: '', prefix: unquoted, dirDisplayPrefix: '' };
+    return { dirPath: '', prefix: unquoted, dirDisplayPrefix: '', quote };
   }
 
   const beforeSlash = unquoted.slice(0, lastSlash);
@@ -334,11 +338,15 @@ function splitPathToken(raw: string, unquoted: string, quote: "'" | '"' | null):
 
   // Reconstruct the display prefix before the final basename, preserving user's raw prefix style.
   const rawLastSlash = raw.lastIndexOf('/');
-  const dirDisplayPrefix = rawLastSlash >= 0
-    ? raw.slice(0, rawLastSlash + 1)
-    : `${quote ?? ''}${beforeSlash}/`;
+  let dirDisplayPrefix = raw.slice(0, rawLastSlash + 1);
+  const first = raw[rawLastSlash + 1];
+  if (!quote && (first === '"' || first === "'")) {
+    // A quoted basename after an unquoted parent, e.g. src/"My.
+    dirDisplayPrefix += first;
+    quote = first;
+  }
 
-  return { dirPath, prefix, dirDisplayPrefix };
+  return { dirPath, prefix, dirDisplayPrefix, quote };
 }
 
 function looksLikePathToken(unquoted: string, isFirstToken: boolean): boolean {
@@ -439,7 +447,6 @@ export function analyzeCommandInput(input: string): AutocompleteAnalysis {
           dirsOnly: false,
           tokenStart: current.start,
           tokenEnd: current.end,
-          quote: current.quote,
           includeHidden: split.prefix.startsWith('.'),
         },
       };
@@ -498,7 +505,6 @@ export function analyzeCommandInput(input: string): AutocompleteAnalysis {
         dirsOnly: isDirOnly,
         tokenStart: current.start,
         tokenEnd: current.end,
-        quote: current.quote,
         includeHidden: split.prefix.startsWith('.'),
       },
     };
@@ -513,6 +519,22 @@ export function analyzeCommandInput(input: string): AutocompleteAnalysis {
     tokenUnquoted: current.unquoted,
     pathQuery: null,
   };
+}
+
+export function getInlineSlashQuery(input: string, commands: readonly SlashCommandItem[]): string {
+  if (!input.trimStart().startsWith('/')) return '';
+  const analysis = analyzeCommandInput(input);
+  if (analysis.mode !== 'slash') return '';
+
+  const query = analysis.tokenRaw.replace(/\s+/g, ' ');
+  const lower = query.toLowerCase();
+  // An exact selection or the start of arguments restores the full panel.
+  if (commands.some((item) => item.command.toLowerCase() === lower)) return '';
+  if (lower.includes(' ') && !commands.some((item) =>
+    item.command.toLowerCase().startsWith(lower) ||
+    item.aliases?.some((alias) => alias.toLowerCase().startsWith(lower))
+  )) return '';
+  return query;
 }
 
 function scoreMatch(candidate: string, prefix: string): number {
@@ -537,44 +559,24 @@ export function buildPathSuggestions(
 ): AutocompleteItem[] {
   const results: AutocompleteItem[] = [];
   const prefix = query.prefix;
-  const openQuote = query.dirDisplayPrefix ? '' : (query.quote ?? '');
+  const quote = query.quote ?? '';
+  const displayPrefix = query.dirDisplayPrefix || quote;
+  const complete = (name: string, directory: boolean) =>
+    replaceSlice(input, query.tokenStart, query.tokenEnd,
+      `${displayPrefix}${name}${directory ? '/' : ''}${quote}`);
 
   // Quick shortcuts for "..", ".", and "~" before a trailing slash is typed.
   if (!query.dirDisplayPrefix) {
-    if (prefix === '~') {
-      results.push({
-        id: 'path:~/',
-        kind: 'dir',
-        label: '~/',
-        nextText: replaceSlice(input, query.tokenStart, query.tokenEnd, `${openQuote}~/`),
-        continues: true,
-      });
-    } else if (prefix === '..') {
-      results.push({
-        id: 'path:../',
-        kind: 'dir',
-        label: '../',
-        nextText: replaceSlice(input, query.tokenStart, query.tokenEnd, `${openQuote}../`),
-        continues: true,
-      });
-    } else if (prefix === '.') {
-      results.push(
-        {
-          id: 'path:../',
-          kind: 'dir',
-          label: '../',
-          nextText: replaceSlice(input, query.tokenStart, query.tokenEnd, `${openQuote}../`),
-          continues: true,
-        },
-        {
-          id: 'path:./',
-          kind: 'dir',
-          label: './',
-          nextText: replaceSlice(input, query.tokenStart, query.tokenEnd, `${openQuote}./`),
-          continues: true,
-        },
-      );
-    }
+    const shortcut = (name: string) => results.push({
+      id: `path:${name}/`,
+      kind: 'dir',
+      label: `${name}/`,
+      nextText: complete(name, true),
+      continues: true,
+    });
+    if (prefix === '~') shortcut('~');
+    if (prefix === '..' || prefix === '.') shortcut('..');
+    if (prefix === '.') shortcut('.');
   }
 
   const scored: { entry: DirEntry; score: number }[] = [];
@@ -598,9 +600,7 @@ export function buildPathSuggestions(
   for (const { entry } of scored) {
     if (results.length >= limit) break;
     const escaped = escapeShellPath(entry.name, query.quote);
-    const suffix = entry.is_dir ? '/' : (query.quote ?? '');
-    const replacement = `${openQuote}${query.dirDisplayPrefix}${escaped}${suffix}`;
-    const nextText = replaceSlice(input, query.tokenStart, query.tokenEnd, replacement);
+    const nextText = complete(escaped, entry.is_dir);
     results.push({
       id: `path:${entry.path || entry.name}`,
       kind: entry.is_dir ? 'dir' : 'file',

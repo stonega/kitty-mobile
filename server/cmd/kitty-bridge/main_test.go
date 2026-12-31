@@ -331,12 +331,12 @@ func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 			origInspect := inspectServiceFn
 			origControl := controlServiceFn
 			origStopBridges := stopSetupBridgesFn
-			origRotate := rotateTokenFn
+			origGenerate := generateTokenFn
 			t.Cleanup(func() {
 				inspectServiceFn = origInspect
 				controlServiceFn = origControl
 				stopSetupBridgesFn = origStopBridges
-				rotateTokenFn = origRotate
+				generateTokenFn = origGenerate
 			})
 
 			var events []string
@@ -359,9 +359,9 @@ func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 				events = append(events, "stop-bridges:"+tok)
 				return nil
 			}
-			rotateTokenFn = func() (string, error) {
+			generateTokenFn = func() (string, error) {
 				events = append(events, "rotate")
-				return rotateToken()
+				return generateToken()
 			}
 
 			newTok, err := rotateAuthToken()
@@ -387,12 +387,12 @@ func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 			origInspect := inspectServiceFn
 			origControl := controlServiceFn
 			origStopBridges := stopSetupBridgesFn
-			origRotate := rotateTokenFn
+			origGenerate := generateTokenFn
 			t.Cleanup(func() {
 				inspectServiceFn = origInspect
 				controlServiceFn = origControl
 				stopSetupBridgesFn = origStopBridges
-				rotateTokenFn = origRotate
+				generateTokenFn = origGenerate
 			})
 
 			inspectServiceFn = func() service.State { return state }
@@ -401,7 +401,7 @@ func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 				return nil
 			}
 			stopSetupBridgesFn = func(string) error { return nil }
-			rotateTokenFn = rotateToken
+			generateTokenFn = generateToken
 
 			if tok, err := rotateAuthToken(); err != nil || tok == "" {
 				t.Fatalf("rotateAuthToken() = (%q, %v)", tok, err)
@@ -414,12 +414,12 @@ func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 		origInspect := inspectServiceFn
 		origControl := controlServiceFn
 		origStopBridges := stopSetupBridgesFn
-		origRotate := rotateTokenFn
+		origGenerate := generateTokenFn
 		t.Cleanup(func() {
 			inspectServiceFn = origInspect
 			controlServiceFn = origControl
 			stopSetupBridgesFn = origStopBridges
-			rotateTokenFn = origRotate
+			generateTokenFn = origGenerate
 		})
 
 		stopErr := errors.New("launchctl bootout failed")
@@ -429,8 +429,8 @@ func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 			t.Fatal("stopSetupBridges should not run when service stop fails")
 			return nil
 		}
-		rotateTokenFn = func() (string, error) {
-			t.Fatal("rotateToken should not run when service stop fails")
+		generateTokenFn = func() (string, error) {
+			t.Fatal("generateToken should not run when service stop fails")
 			return "", nil
 		}
 
@@ -438,4 +438,79 @@ func TestRotateAuthTokenServiceLifecycle(t *testing.T) {
 			t.Fatalf("rotateAuthToken() error = %v, want %v", err, stopErr)
 		}
 	})
+}
+
+func TestRotateAuthTokenRecovery(t *testing.T) {
+	origInspect, origControl := inspectServiceFn, controlServiceFn
+	origStop, origGenerate := stopSetupBridgesFn, generateTokenFn
+	t.Cleanup(func() {
+		inspectServiceFn, controlServiceFn = origInspect, origControl
+		stopSetupBridgesFn, generateTokenFn = origStop, origGenerate
+	})
+
+	for _, failure := range []string{"stop bridges", "generate", "migrate", "restart after failure"} {
+		t.Run(failure, func(t *testing.T) {
+			isolateTestHome(t)
+			tokenPath, err := tokenFilePath()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := saveToken(tokenPath, "old"); err != nil {
+				t.Fatal(err)
+			}
+			saved := []setupChoice{{Mode: lan, Port: "8787"}}
+			if err := saveConnections("old", saved); err != nil {
+				t.Fatal(err)
+			}
+			if failure == "migrate" {
+				// A directory at the destination prevents publishing the new setup.
+				reg, err := registryFor("new")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(reg.choicesPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			cause, restartErr := errors.New("rotation failed"), errors.New("restart failed")
+			var actions []string
+			inspectServiceFn = func() service.State { return service.Loaded }
+			controlServiceFn = func(action string) error {
+				actions = append(actions, action)
+				if action == startCommand {
+					got, err := savedConnections(existingToken(""))
+					if existingToken("") != "old" || err != nil || !reflect.DeepEqual(got, saved) {
+						t.Fatalf("inconsistent setup on restart: %+v, %v", got, err)
+					}
+					if failure == "restart after failure" {
+						return restartErr
+					}
+				}
+				return nil
+			}
+			stopSetupBridgesFn = func(string) error {
+				if failure == "stop bridges" || failure == "restart after failure" {
+					return cause
+				}
+				return nil
+			}
+			generateTokenFn = func() (string, error) {
+				if failure == "generate" {
+					return "", cause
+				}
+				return "new", nil
+			}
+			token, err := rotateAuthToken()
+			if token != "" || err == nil || (failure != "migrate" && !errors.Is(err, cause)) {
+				t.Fatalf("unexpected rotation result: %q, %v", token, err)
+			}
+			if !reflect.DeepEqual(actions, []string{stopCommand, startCommand}) {
+				t.Fatalf("service actions = %v", actions)
+			}
+			if failure == "restart after failure" && !errors.Is(err, restartErr) {
+				t.Fatalf("missing restart error: %v", err)
+			}
+		})
+	}
 }

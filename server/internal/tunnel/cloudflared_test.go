@@ -572,3 +572,90 @@ func TestInstallCloudflaredLinuxAndDarwin(t *testing.T) {
 		})
 	}
 }
+
+func TestEditNamedRouteProtectsSharedConfig(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir, err := CloudflaredDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.yml")
+	const shared = `tunnel: example
+ingress:
+  - hostname: web.example.test
+    service: http://localhost:3000
+  - hostname: old.example.test
+    service: http://127.0.0.1:8787
+  - service: http_status:404
+`
+	if err := os.WriteFile(path, []byte(shared), 0600); err != nil {
+		t.Fatal(err)
+	}
+	route := FindNamedRoute("8787")
+	if route.CanSwitchTunnel() {
+		t.Fatal("offered to switch a shared tunnel")
+	}
+	if _, err := route.Edit("8787", "8787", "web.example.test", CloudflaredTunnel{}); err == nil {
+		t.Fatal("accepted duplicate hostname")
+	}
+	if _, err := route.Edit("8787", "8787", "new.example.test", CloudflaredTunnel{ID: "other"}); err == nil {
+		t.Fatal("moved unrelated services to a different tunnel")
+	}
+	edit, err := route.Edit("8787", "8787", "new.example.test", CloudflaredTunnel{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(shared+"# external edit\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := edit.Apply(); err == nil {
+		t.Fatal("accepted config change since preview")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != shared+"# external edit\n" {
+		t.Fatal("lost an external change", err)
+	}
+	edit, err = route.Edit("8787", "8921", "new.example.test", CloudflaredTunnel{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := edit.Apply(); err != nil {
+		t.Fatal(err)
+	}
+	if FindNamedRoute("3000").Hostname != "web.example.test" || FindNamedRoute("8921").Hostname != "new.example.test" || FindNamedRoute("8787").Name != "" {
+		t.Fatal("expected only the selected ingress to change")
+	}
+}
+
+func TestCreateCloudflaredTunnelDefaultAndCollision(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", home)
+	if err := os.Mkdir(filepath.Join(home, ".cloudflared"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const id = "00000000-1111-2222-3333-444444444444"
+	const script = `#!/bin/sh
+[ "$3" = create ] || exit 99
+if [ ! -e "$HOME/name" ]; then
+  printf '%s' "$4" > "$HOME/name"
+  echo 'tunnel already exists' >&2
+  exit 1
+fi
+: > "$HOME/.cloudflared/` + id + `.json"
+echo "Created tunnel $4 with id ` + id + `"
+`
+	if err := os.WriteFile(filepath.Join(home, "cloudflared"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	got, err := CreateCloudflaredTunnel("", io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name, err := os.ReadFile(filepath.Join(home, "name"))
+	if err != nil || !strings.HasPrefix(string(name), "kitty-") || !strings.HasPrefix(got.Name, string(name)+"-") || got.ID != id {
+		t.Fatalf("expected a cat breed with a collision suffix, got %q -> %+v, %v", name, got, err)
+	}
+}
