@@ -747,15 +747,22 @@ export async function exportWindowTranscript(
   return res.text();
 }
 
-export function buildWindowWsUrl(cfg: ServerConfig, socket: string, windowId: number): string {
+export function buildWindowWsUrl(
+  cfg: ServerConfig,
+  socket: string,
+  windowId: number,
+  options?: { graphics?: boolean }
+): string {
   const base = normalizeBaseUrl(cfg.url);
   const wsBase = base.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
   const params = new URLSearchParams({
     socket,
     id: String(windowId),
     token: cfg.token,
-    graphics: '1',
   });
+  if (options?.graphics !== false) {
+    params.set('graphics', '1');
+  }
   return `${wsBase}/ws/window?${params.toString()}`;
 }
 

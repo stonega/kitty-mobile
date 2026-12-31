@@ -18,11 +18,30 @@ import (
 	"syscall"
 
 	"github.com/stonega/kitty-mobile/server/internal/api"
+	"github.com/stonega/kitty-mobile/server/internal/backend"
+	"github.com/stonega/kitty-mobile/server/internal/ghostty"
+	"github.com/stonega/kitty-mobile/server/internal/kitty"
 	"github.com/stonega/kitty-mobile/server/internal/service"
+	"github.com/stonega/kitty-mobile/server/internal/tmux"
 	"golang.org/x/term"
 )
 
-var version = "0.23.0"
+func buildBackend(mode, socketGlob string) (backend.Backend, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "auto":
+		return backend.NewMulti(kitty.NewBackend(socketGlob), ghostty.NewBackend(), tmux.NewBackend()), nil
+	case "kitty":
+		return backend.NewMulti(kitty.NewBackend(socketGlob)), nil
+	case "ghostty":
+		return backend.NewMulti(ghostty.NewBackend()), nil
+	case "tmux":
+		return backend.NewMulti(tmux.NewBackend()), nil
+	default:
+		return nil, fmt.Errorf("-backend must be auto, kitty, ghostty, or tmux (got %q)", mode)
+	}
+}
+
+var version = "0.23.2"
 
 type pairingPayload struct {
 	Version         int      `json:"v,omitempty"`
@@ -36,6 +55,12 @@ type pairingPayload struct {
 }
 
 func main() {
+	// Fast path for `kitty-bridge wrap`: skip flag parsing, config checks, and
+	// update prompts so Ghostty shell startup latency stays minimal.
+	if len(os.Args) > 1 && os.Args[1] == "wrap" {
+		os.Exit(ghostty.RunWrap(os.Args[2:]))
+	}
+
 	previewPolicy := flag.String("preview-policy", envOr("KITTY_PREVIEW_POLICY", "auto"), "Read-only previews: auto (default) or manual (requires -preview-root)")
 	var rootFlags []string
 	flag.Func("preview-root", "Limit read-only previews to this directory (repeatable)", func(value string) error {
@@ -56,6 +81,7 @@ func main() {
 	addr := flag.String("addr", envOr("KITTY_BRIDGE_ADDR", "127.0.0.1:8787"), "HTTP listen address")
 	token := flag.String("token", os.Getenv("KITTY_BRIDGE_TOKEN"), "Bearer auth token (persisted in ~/.config/kitty-mobile/token if omitted)")
 	socketGlob := flag.String("socket-glob", envOr("KITTY_SOCKET_GLOB", "/tmp/kitty-*"), "Glob pattern for Kitty Unix sockets")
+	backendMode := flag.String("backend", envOr("KITTY_BRIDGE_BACKEND", "auto"), "Terminal backend: auto (default, Kitty + Ghostty + tmux), kitty, ghostty, or tmux")
 	publicURL := flag.String("public-url", os.Getenv("KITTY_BRIDGE_PUBLIC_URL"), "Remote URL (e.g. https://kitty.example.com) for pairing QR code")
 	enableTunnel := flag.Bool("tunnel", envBool("KITTY_BRIDGE_TUNNEL", false), "Start a Cloudflare Tunnel (auto-detects ~/.cloudflared/config.yml or uses trycloudflare.com quick tunnel)")
 	enableTailscale := flag.Bool("tailscale", envBool("KITTY_BRIDGE_TAILSCALE", false), "Share a loopback bridge privately over HTTPS with Tailscale Serve")
@@ -80,7 +106,7 @@ func main() {
 	}
 	command := maintenance.action
 	if command == setupCommand && maintenance.dryRun {
-		fmt.Println(setupReport(usesChinese(), *socketGlob))
+		fmt.Println(setupReportForBackend(usesChinese(), *socketGlob, *backendMode))
 		return
 	}
 	switch command {
@@ -189,10 +215,14 @@ func main() {
 			networkExplicit = true
 		}
 	})
+	prov, err := buildBackend(*backendMode, *socketGlob)
+	if err != nil {
+		log.Fatal(err)
+	}
 	cfg := bridgeOptions{
 		api: api.Config{
 			PreviewRoots: previewRoots,
-			Token:        *token, SocketGlob: *socketGlob, Version: version,
+			Token:        *token, SocketGlob: *socketGlob, Backend: prov, Version: version,
 		},
 		addr:      resolveListenAddr(*addr, addrExplicit, *enableTunnel, *tunnelName),
 		tailscale: *enableTailscale, cloudflare: *enableTunnel, quick: *quick,
@@ -224,7 +254,7 @@ func main() {
 		// Normal terminal input keeps each answer in scrollback and lets
 		// the shell handle Ctrl+C while a prompt is waiting for a line.
 		stopSignals()
-		if err := runSetup(cfg.api, os.Stdin, os.Stdout, usesChinese()); err != nil {
+		if err := runSetupWithBackend(cfg.api, *backendMode, os.Stdin, os.Stdout, usesChinese()); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -243,7 +273,7 @@ func main() {
 			switch model.nextAction {
 			case actionRunSetup, actionEditConnections:
 				stopSignals()
-				if err := runSetupFlow(cfg.api, os.Stdin, os.Stdout, &zh, model.nextAction); err != nil {
+				if err := runSetupFlowWithBackend(cfg.api, *backendMode, os.Stdin, os.Stdout, &zh, model.nextAction); err != nil {
 					fmt.Fprintln(os.Stderr, model.clean(err.Error()))
 				}
 				ctx, stopSignals = signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
@@ -287,7 +317,7 @@ func main() {
 			return
 		}
 	}
-	err := runBridge(ctx, cfg, os.Stderr, func(info bridgeInfo) {
+	err = runBridge(ctx, cfg, os.Stderr, func(info bridgeInfo) {
 		if !*showQR {
 			return
 		}

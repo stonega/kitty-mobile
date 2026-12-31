@@ -36,6 +36,11 @@ import {
 } from '../lib/api';
 import { sendWindowFile } from '../lib/fileUpload';
 import {
+  getBackendShortBadge,
+  getInstanceCapabilities,
+  isNonKittyBackend,
+} from '../lib/backendCapabilities';
+import {
   getCachedEndpoint,
   invalidateCachedEndpoint,
   rememberVerifiedEndpoint,
@@ -240,12 +245,22 @@ export function TerminalScreen({
 
   const wsRef = useRef<WebSocket | null>(null);
   const wsCanSwitchRef = useRef(false);
+  const wsGraphicsEnabledRef = useRef(true);
   const wsHasLiveMetaRef = useRef(false);
   const wsTargetRef = useRef({
     socket: activeSelected.socket,
     id: activeSelected.window.id,
     sessionKey,
   });
+  const capabilities = useMemo(
+    () => getInstanceCapabilities(activeSelected),
+    [activeSelected]
+  );
+  const capabilitiesRef = useLatest(capabilities);
+  const nonKittyBackend = useMemo(
+    () => isNonKittyBackend(activeSelected),
+    [activeSelected]
+  );
   const cancelLanSwitch = useRef<(() => void) | null>(null);
   const reconnectTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const connectedRef = useRef(false);
@@ -519,13 +534,19 @@ export function TerminalScreen({
     setLinkSheet(null);
     setLiveAnsi(cached?.ansi ?? '');
     setHasScreenFrame(Boolean(cached));
-    setGraphics(cached?.graphics ?? null);
+    setGraphics(capabilitiesRef.current.graphics ? (cached?.graphics ?? null) : null);
     if (uploadToastTimerRef.current) {
       clearTimeout(uploadToastTimerRef.current);
       uploadToastTimerRef.current = null;
     }
     setUploadToast(null);
-    if (cached?.colors) setKittyColors(cached.colors);
+    setKittyColors(capabilitiesRef.current.colors ? (cached?.colors ?? null) : null);
+    if (!capabilitiesRef.current.scroll) {
+      setScrollControlsOpen(false);
+    }
+    if (!capabilitiesRef.current.window_title) {
+      setRenameOpen(false);
+    }
     setCols(cached?.cols ?? (window.columns || 120));
     setRows(cached?.rows ?? (window.lines || 40));
     setTitle(cached?.title || window.title || tabTitle);
@@ -672,10 +693,13 @@ export function TerminalScreen({
         sessionKey: currentSessionKey,
       };
 
+      const currentCaps = getInstanceCapabilities(currentSelected);
+      wsGraphicsEnabledRef.current = currentCaps.graphics;
       const wsUrl = buildWindowWsUrl(
         { ...cfg, url: targetUrl },
         currentSelected.socket,
-        currentSelected.window.id
+        currentSelected.window.id,
+        { graphics: currentCaps.graphics }
       );
       const ws = new WebSocket(wsUrl);
       const onOpen = () => {
@@ -734,7 +758,7 @@ export function TerminalScreen({
             }
             if (Array.isArray(msg.cmdline)) setCmdline(msg.cmdline);
             if (Array.isArray(msg.program_status)) setProgramStatus(msg.program_status);
-            if (msg.colors) {
+            if (msg.colors && capabilitiesRef.current.colors) {
               setKittyColors(msg.colors);
               onKittyColorsUpdateRef.current?.(msg.colors);
             }
@@ -770,9 +794,10 @@ export function TerminalScreen({
                 : {}),
               ...(Array.isArray(msg.cmdline) ? { cmdline: msg.cmdline } : {}),
               ...(Array.isArray(msg.program_status) ? { programStatus: msg.program_status } : {}),
-              ...(msg.colors ? { colors: msg.colors } : {}),
+              ...(msg.colors && capabilitiesRef.current.colors ? { colors: msg.colors } : {}),
             });
           } else if (msg.type === 'graphics') {
+            if (!capabilitiesRef.current.graphics) return;
             const nextImg = msg.image ?? null;
             setGraphics(nextImg);
             terminalFrameCache.set(target.sessionKey, { graphics: nextImg });
@@ -869,6 +894,7 @@ export function TerminalScreen({
       ws &&
       ws.readyState === WebSocket.OPEN &&
       wsCanSwitchRef.current &&
+      wsGraphicsEnabledRef.current === capabilities.graphics &&
       !cancelLanSwitch.current
     ) {
       ws.send(JSON.stringify({
@@ -881,10 +907,11 @@ export function TerminalScreen({
       return;
     }
     void connect(false);
-  }, [sessionKey, activeSelected.socket, activeSelected.window.id, connect]);
+  }, [sessionKey, activeSelected.socket, activeSelected.window.id, capabilities.graphics, connect]);
 
   const requestScrollback = useCallback(
     (trigger: ScrollbackTrigger, deltaY = 0) => {
+      if (!capabilitiesRef.current.scrollback) return;
       if (trigger === 'pull') {
         if (scrollbackLoadingRef.current || scrollbackModeRef.current) return;
         if (Date.now() - lastEmptyPullAtRef.current < SCROLLBACK_EMPTY_PULL_COOLDOWN_MS) return;
@@ -1103,12 +1130,14 @@ export function TerminalScreen({
   }, [scrollbackMode, requestScrollback, exitScrollback]);
 
   const handleToggleScrollControls = useCallback(() => {
+    if (!capabilitiesRef.current.scroll) return;
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
     setScrollControlsOpen((current) => !current);
-  }, []);
+  }, [capabilitiesRef]);
 
   const handleDesktopScroll = useCallback(
     async (amount: 'home' | 'page_up' | 'page_down' | 'end') => {
+      if (!capabilitiesRef.current.scroll) return;
       Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
       try {
         const base = (activeUrlRef.current || config.url).trim().replace(/\/+$/, '');
@@ -1526,6 +1555,7 @@ export function TerminalScreen({
   });
 
   const openRenameModal = () => {
+    if (!capabilitiesRef.current.window_title) return;
     setRenameValue(title || '');
     setRenameError(null);
     setRenameOpen(true);
@@ -1682,12 +1712,18 @@ export function TerminalScreen({
     { label: 'Templates', icon: 'flash-outline', onPress: () => setTemplatesOpen(true) },
     { label: 'History', icon: 'list-outline', onPress: () => setHistoryOpen(true) },
     { label: 'Reader', icon: 'document-text-outline', active: readerMode, onPress: () => setReaderMode(v => !v) },
-    { label: 'Scrollback', icon: 'time-outline', active: scrollbackMode, onPress: toggleScrollback },
+    ...(capabilities.scrollback
+      ? [{ label: 'Scrollback', icon: 'time-outline' as const, active: scrollbackMode, onPress: toggleScrollback }]
+      : []),
   ] as const;
+  const effectiveTerminalTheme =
+    theme === 'kitty-sync' && !capabilities.colors
+      ? (palette.isDark ? 'github-dark' : 'github-light')
+      : theme;
+  const effectiveCustomTheme =
+    theme === 'kitty-sync' && capabilities.colors ? kittyColors : null;
   const rootBackgroundColor =
-    theme === 'kitty-sync' && kittyColors?.background
-      ? kittyColors.background
-      : palette.bg;
+    effectiveCustomTheme?.background || palette.bg;
 
   return (
     <KeyboardAvoidingView
@@ -1715,10 +1751,11 @@ export function TerminalScreen({
           </TouchableOpacity>
 
           <TouchableOpacity
-            activeOpacity={0.7}
+            activeOpacity={capabilities.window_title ? 0.7 : 1}
+            disabled={!capabilities.window_title}
             onPress={openRenameModal}
             style={styles.titleBlock}
-            accessibilityLabel={t('sessions.renameTitle')}
+            accessibilityLabel={capabilities.window_title ? t('sessions.renameTitle') : displayTitle}
           >
             <View style={styles.titleRow}>
               <View
@@ -1739,7 +1776,9 @@ export function TerminalScreen({
               <Text style={[styles.title, { color: palette.text }]} numberOfLines={1}>
                 {title || `Window #${activeSelected.window.id}`}
               </Text>
-              <Ionicons name="pencil-outline" size={12} color={palette.textMuted} />
+              {capabilities.window_title && (
+                <Ionicons name="pencil-outline" size={12} color={palette.textMuted} />
+              )}
               <View style={styles.statusSpacer} />
               {(() => {
                 const statusColor = !connected
@@ -1786,6 +1825,21 @@ export function TerminalScreen({
             </View>
             {!isLandscape && (
               <View style={styles.subtitleRow}>
+                {nonKittyBackend && (
+                  <View
+                    style={[
+                      styles.backendPill,
+                      {
+                        backgroundColor: `${palette.accent}18`,
+                        borderColor: `${palette.accent}55`,
+                      },
+                    ]}
+                  >
+                    <Text style={[styles.backendPillText, { color: palette.accent }]}>
+                      {getBackendShortBadge(activeSelected)}
+                    </Text>
+                  </View>
+                )}
                 <Text style={[styles.subtitle, { color: palette.textMuted }]} numberOfLines={1} ellipsizeMode="middle">
                   {formatCwd(cwd)}
                 </Text>
@@ -1797,6 +1851,7 @@ export function TerminalScreen({
           </TouchableOpacity>
 
           <View style={styles.controls}>
+            {capabilities.tabs && (
             <TouchableOpacity
               onPress={() => void handleLaunchSameDirTab()}
               disabled={launchingTab || closingWindow}
@@ -1814,6 +1869,7 @@ export function TerminalScreen({
                 <Ionicons name="add" size={18} color={palette.accent} />
               )}
             </TouchableOpacity>
+            )}
             <TouchableOpacity
               onPress={() => setSwitcherOpen(true)}
               style={[
@@ -1879,6 +1935,7 @@ export function TerminalScreen({
             );
           })}
 
+          {capabilities.scroll && (
           <TouchableOpacity
             activeOpacity={0.75}
             onPress={handleToggleScrollControls}
@@ -1898,6 +1955,7 @@ export function TerminalScreen({
               color={scrollControlsOpen ? palette.accent : palette.text}
             />
           </TouchableOpacity>
+          )}
         </ScrollView>
       </View>
 
@@ -1949,7 +2007,7 @@ export function TerminalScreen({
             ansi={ansi}
             fontSize={fontSize}
             onClose={() => setReaderMode(false)}
-            onLoadFullScrollback={handleLoadFullScrollback}
+            onLoadFullScrollback={capabilities.scrollback ? handleLoadFullScrollback : undefined}
             onLinks={showTerminalLinks}
             listLinksRef={listLinksRef}
           />
@@ -1959,7 +2017,7 @@ export function TerminalScreen({
             <TerminalView
               sessionKey={sessionKey}
               ansi={ansi}
-              graphics={connected && !scrollbackMode ? graphics : null}
+              graphics={capabilities.graphics && connected && !scrollbackMode ? graphics : null}
               cols={cols}
               rows={rows}
               fontSize={fontSize}
@@ -1972,10 +2030,12 @@ export function TerminalScreen({
               scrollAnchor={scrollAnchor}
               scrollEpoch={scrollEpoch}
               pullDeltaY={pullDeltaY}
-              onRequestScrollback={handleRequestScrollback}
+              onRequestScrollback={capabilities.scrollback ? handleRequestScrollback : undefined}
               onScrollStateChange={handleScrollStateChange}
-              theme={theme}
-              customTheme={theme === 'kitty-sync' ? kittyColors : null}
+              theme={effectiveTerminalTheme}
+              customTheme={effectiveCustomTheme}
+              supportsThemeSync={capabilities.colors}
+              supportsGraphics={capabilities.graphics}
             />
             {scrollbackLoading && (
               <View
@@ -2103,7 +2163,7 @@ export function TerminalScreen({
                     alignItems: 'center',
                     justifyContent: 'center',
                     backgroundColor:
-                      (theme === 'kitty-sync' && kittyColors?.background) || palette.bg,
+                      effectiveCustomTheme?.background || palette.bg,
                   },
                 ]}
               >
@@ -2260,7 +2320,7 @@ export function TerminalScreen({
         </View>
       )}
 
-      {scrollControlsOpen && (
+      {scrollControlsOpen && capabilities.scroll && (
         <View
           style={[
             styles.scrollControlsBar,
@@ -2421,7 +2481,7 @@ export function TerminalScreen({
         );
       })()}
 
-      {renameOpen && (
+      {renameOpen && capabilities.window_title && (
       <Modal
         visible
         transparent
@@ -2611,6 +2671,18 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     fontVariant: ['tabular-nums'],
+  },
+  backendPill: {
+    borderWidth: 1,
+    borderRadius: 3,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+  },
+  backendPillText: {
+    fontFamily: MONO_FONT,
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 0.4,
   },
   statusPill: {
     flexDirection: 'row',

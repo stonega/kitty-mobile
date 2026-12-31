@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/stonega/kitty-mobile/server/internal/api"
-	"github.com/stonega/kitty-mobile/server/internal/kitty"
+	"github.com/stonega/kitty-mobile/server/internal/backend"
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 )
 
@@ -86,16 +86,30 @@ func runBridge(parent context.Context, cfg bridgeOptions, progress io.Writer, re
 	} else {
 		cfg.api.Connections = identity
 	}
+	if cfg.api.Backend == nil {
+		if prov, err := buildBackend(envOr("KITTY_BRIDGE_BACKEND", "auto"), cfg.api.SocketGlob); err == nil {
+			cfg.api.Backend = prov
+		}
+	}
 	server := api.NewServer(cfg.api)
 	httpServer := &http.Server{
 		Handler: server, ReadHeaderTimeout: 10 * time.Second,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	sockets, _ := kitty.DiscoverSockets(cfg.api.SocketGlob)
-	log.Printf("kitty-bridge v%s listening on http://%s", strings.TrimPrefix(cfg.api.Version, "v"), addr)
-	log.Printf("discovered %d kitty socket(s) matching %s", len(sockets), cfg.api.SocketGlob)
+	var sockets []string
+	var enabledBackends []string
+	if cfg.api.Backend != nil {
+		sockets, _ = cfg.api.Backend.Discover(ctx)
+		if ep, ok := cfg.api.Backend.(backend.EnabledBackendsProvider); ok {
+			enabledBackends = ep.EnabledNames()
+		} else {
+			enabledBackends = []string{cfg.api.Backend.Name()}
+		}
+	}
+	log.Printf("kitty-bridge v%s listening on http://%s (backends: %s)", strings.TrimPrefix(cfg.api.Version, "v"), addr, strings.Join(enabledBackends, ", "))
+	log.Printf("discovered %d terminal socket(s)", len(sockets))
 	if len(sockets) == 0 {
-		log.Print("No Kitty sessions yet. Check allow_remote_control and listen_on in kitty.conf, then open a new Kitty process and refresh the app.")
+		log.Print("No terminal sessions yet. For Kitty, check allow_remote_control and listen_on in kitty.conf; for Ghostty, run `kitty-bridge setup -backend ghostty` (or run tmux), then restart Ghostty and refresh the app.")
 	}
 	for _, socket := range sockets {
 		log.Printf("  - %s", socket)

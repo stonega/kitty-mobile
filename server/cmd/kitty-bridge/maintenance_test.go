@@ -90,9 +90,7 @@ func TestMaintenanceMenu(t *testing.T) {
 }
 
 func TestMaintenanceUnderSeparateHome(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+	home := isolateTestHome(t)
 	token, err := tokenFilePath()
 	if err != nil || !strings.HasPrefix(token, home+string(os.PathSeparator)) {
 		t.Fatalf("expected isolated token path, got %q, %v", token, err)

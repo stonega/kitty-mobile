@@ -1,4 +1,5 @@
 import type { KittyInstance, SelectedWindow } from '../types/kitty';
+import { formatInstanceDisplayName, isNonKittyBackend } from './backendCapabilities.ts';
 
 export const DEFAULT_SIBLING_TTL_MS = 15_000;
 export const DEFAULT_SWIPE_MIN_DX = 52;
@@ -34,9 +35,13 @@ export function flattenSessionWindows(
         for (const win of tab.windows || []) {
           flattened.push({
             socket: instance.socket,
-            instanceName: instance.name || instance.socket,
+            instanceName: isNonKittyBackend(instance)
+              ? formatInstanceDisplayName(instance.socket, instance.backend, instance.name)
+              : instance.name || instance.socket,
             tabTitle: tab.title || `Tab #${tab.id}`,
             window: win,
+            ...(instance.backend ? { backend: instance.backend } : {}),
+            ...(instance.capabilities ? { capabilities: instance.capabilities } : {}),
           });
         }
       }

@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/stonega/kitty-mobile/server/internal/kitty"
 	"github.com/stonega/kitty-mobile/server/internal/preview"
 )
 
@@ -30,7 +29,7 @@ func (s *Server) openPreviewFile(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	meta, err := kitty.GetWindowMeta(ctx, req.Socket, req.ID)
+	meta, err := s.backend.GetWindowMeta(ctx, req.Socket, req.ID)
 	if err != nil || meta.PID != req.PID {
 		fail(409, "window")
 		return
@@ -65,7 +64,7 @@ func (s *Server) listPreviewDir(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	meta, err := kitty.GetWindowMeta(ctx, req.Socket, req.ID)
+	meta, err := s.backend.GetWindowMeta(ctx, req.Socket, req.ID)
 	if err != nil || meta.PID != req.PID {
 		fail(409, "window")
 		return
@@ -109,7 +108,7 @@ func (s *Server) savePreviewFile(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	meta, err := kitty.GetWindowMeta(ctx, req.Socket, req.ID)
+	meta, err := s.backend.GetWindowMeta(ctx, req.Socket, req.ID)
 	if err != nil || meta.PID != req.PID {
 		fail(409, "window")
 		return
@@ -139,6 +138,6 @@ func (s *Server) savePreviewFile(w http.ResponseWriter, r *http.Request) {
 func (s *Server) previewSessionCurrent(ctx context.Context, session preview.Session, cwd string) bool {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	meta, err := kitty.GetWindowMeta(ctx, session.Socket, session.Window)
+	meta, err := s.backend.GetWindowMeta(ctx, session.Socket, session.Window)
 	return err == nil && meta.PID == session.PID && filepath.Clean(meta.Cwd) == cwd
 }

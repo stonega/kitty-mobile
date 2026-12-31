@@ -1,5 +1,6 @@
-import type { KittyInstance, KittyOSWindow, SelectedWindow } from '../types/kitty';
+import type { BackendCapabilities, KittyInstance, KittyOSWindow, SelectedWindow } from '../types/kitty';
 import type { LaunchWindowOptions } from './api';
+import { formatInstanceDisplayName, getInstanceCapabilities } from './backendCapabilities.ts';
 
 export type LaunchMode = 'tab' | 'window' | 'hsplit' | 'vsplit';
 export type LaunchNoticeKey =
@@ -21,6 +22,15 @@ export const LAUNCH_MODES: {
   { id: 'vsplit', label: 'Split V', type: 'window', location: 'vsplit', noticeKey: 'sessions.noticeVsplit' },
 ];
 
+export function getAvailableLaunchModes(capabilities?: Partial<BackendCapabilities> | null) {
+  const caps = getInstanceCapabilities(capabilities ? { capabilities } : null);
+  return LAUNCH_MODES.filter((mode) => {
+    if (mode.id === 'tab') return caps.tabs;
+    if (mode.id === 'hsplit' || mode.id === 'vsplit') return caps.splits;
+    return true;
+  });
+}
+
 function activeItem<T extends { is_focused: boolean; is_active: boolean }>(items: T[]): T | undefined {
   return items.find((item) => item.is_focused) ?? items.find((item) => item.is_active) ?? items[0];
 }
@@ -32,7 +42,9 @@ export function getLaunchTarget(instance: KittyInstance, selected?: KittyOSWindo
   const pane = tab && activeItem(tab.windows);
   return {
     socket: instance.socket,
-    name: instance.name,
+    name: formatInstanceDisplayName(instance.socket, instance.backend, instance.name),
+    backend: instance.backend,
+    capabilities: getInstanceCapabilities(instance),
     sourceWindowId: pane?.id,
     sourceWindowPid: pane?.pid,
     cwd: pane?.cwd ?? '',
@@ -49,7 +61,16 @@ export function findLaunchedWindow(
   for (const osWindow of instance.os_windows) {
     for (const tab of osWindow.tabs) {
       const window = tab.windows.find((pane) => pane.id === id);
-      if (window) return { socket, instanceName: instance.name, tabTitle: tab.title, window };
+      if (window) {
+        return {
+          socket,
+          instanceName: formatInstanceDisplayName(instance.socket, instance.backend, instance.name),
+          tabTitle: tab.title,
+          window,
+          ...(instance.backend ? { backend: instance.backend } : {}),
+          ...(instance.capabilities ? { capabilities: instance.capabilities } : {}),
+        };
+      }
     }
   }
   return null;

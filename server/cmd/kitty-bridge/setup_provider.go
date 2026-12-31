@@ -278,7 +278,8 @@ func (w *setupWizard) configureProvider(reconfigure bool) string {
 			}
 		case answer == "create-tunnel" || answer == "current-tunnel" || strings.HasPrefix(answer, "tunnel:"):
 			var selected tunnel.CloudflaredTunnel
-			if answer == "create-tunnel" {
+			createdNew := answer == "create-tunnel"
+			if createdNew {
 				created, err := tunnel.CreateCloudflaredTunnel(cfTunnelName, w.out)
 				if err != nil {
 					fmt.Fprintln(w.out, w.clean(err.Error()))
@@ -294,7 +295,7 @@ func (w *setupWizard) configureProvider(reconfigure bool) string {
 					}
 				}
 			}
-			result, err := w.finishTunnelConfig(current, currentPort, selected, cfHasCert)
+			result, err := w.finishTunnelConfig(current, currentPort, selected, cfHasCert, createdNew)
 			if err != nil {
 				fmt.Fprintln(w.out, w.clean(err.Error()))
 				continue
@@ -322,14 +323,40 @@ func newTunnelConfigPath() (string, error) {
 	return filepath.Join(dir, "config.yml"), nil
 }
 
-func (w *setupWizard) finishTunnelConfig(current tunnel.NamedRoute, currentPort string, tun tunnel.CloudflaredTunnel, hasCert bool) (string, error) {
+func suggestedTunnelHostname(currentHost, tunnelName string, createdNew bool) string {
+	currentHost = strings.ToLower(strings.TrimSpace(currentHost))
+	tunnelName = strings.ToLower(strings.TrimSpace(tunnelName))
+	if !createdNew || currentHost == "" || tunnelName == "" {
+		return currentHost
+	}
+	if dot := strings.IndexByte(currentHost, '.'); dot > 0 {
+		rest := currentHost[dot+1:]
+		candidate := tunnelName + "." + currentHost
+		if strings.Contains(rest, ".") {
+			candidate = tunnelName + "." + rest
+		}
+		if tunnel.ValidHostname(candidate) {
+			return candidate
+		}
+	}
+	return currentHost
+}
+
+func (w *setupWizard) finishTunnelConfig(current tunnel.NamedRoute, currentPort string, tun tunnel.CloudflaredTunnel, hasCert, createdNew bool) (string, error) {
 	t := w.t
 	if tun.ID != "" {
 		if info, err := os.Stat(tun.CredentialsPath); err != nil || !info.Mode().IsRegular() {
 			return "", errors.New(t("Tunnel credentials file not found in ~/.cloudflared.", "在 ~/.cloudflared 中找不到隧道凭据文件。"))
 		}
 	}
-	host := strings.ToLower(strings.TrimSpace(w.runPrompt(&setupPrompt{menu: hostnameMenu, hostnameValue: current.Hostname})))
+	prompt := &setupPrompt{
+		menu:          hostnameMenu,
+		hostnameValue: suggestedTunnelHostname(current.Hostname, tun.Name, createdNew),
+	}
+	if createdNew {
+		prompt.cfTunnelName = tun.Name
+	}
+	host := strings.ToLower(strings.TrimSpace(w.runPrompt(prompt)))
 	if host == "quit" {
 		return "quit", nil
 	}

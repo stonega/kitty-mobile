@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	lg "charm.land/lipgloss/v2"
+	"github.com/stonega/kitty-mobile/server/internal/ghostty"
 	"github.com/stonega/kitty-mobile/server/internal/tunnel"
 	"golang.org/x/term"
 )
@@ -70,6 +71,8 @@ const (
 	disableMenu
 	kittyMenu
 	confirmKittyMenu
+	ghosttyMenu
+	confirmGhosttyMenu
 )
 
 type setupOption struct {
@@ -83,6 +86,7 @@ type setupPrompt struct {
 	ui              *uiModel
 	plan            connectionPlan
 	kitty           setupPlan
+	ghostty         ghostty.ConfigPlan
 	review          []reviewEntry
 	providerInfo    []string
 	cfTunnels       []tunnel.CloudflaredTunnel
@@ -127,7 +131,7 @@ func (w *setupWizard) runPrompt(p *setupPrompt) string {
 			return raw
 		}
 		if p.menu == hostnameMenu {
-			raw := w.ask(p.ui.t("Public hostname (e.g. kitty.example.com)", "公网域名（如 kitty.example.com）"))
+			raw := w.ask(fmt.Sprintf(p.ui.t("Public hostname (e.g. %s)", "公网域名（如 %s）"), p.hostnameExample()))
 			if raw == "" {
 				return p.hostnameValue
 			}
@@ -140,14 +144,14 @@ func (w *setupWizard) runPrompt(p *setupPrompt) string {
 		_, options := p.options()
 		for {
 			key := w.ask("")
-			if key == "" && p.menu != kittyMenu {
+			if key == "" && p.menu != kittyMenu && p.menu != ghosttyMenu {
 				return options[p.selected].key
 			}
 			if key == "q" || key == "quit" {
 				return "quit"
 			}
 			if key == "l" || key == "lang" {
-				if p.menu == kittyMenu || p.menu == connectionMenu {
+				if p.menu == kittyMenu || p.menu == ghosttyMenu || p.menu == connectionMenu {
 					return "lang"
 				}
 			}
@@ -184,6 +188,16 @@ func (w *setupWizard) runPrompt(p *setupPrompt) string {
 		w.connectionCursor = p.selected
 	}
 	return p.answer
+}
+
+func (p *setupPrompt) hostnameExample() string {
+	if name := strings.ToLower(strings.TrimSpace(p.cfTunnelName)); name != "" {
+		candidate := name + ".example.com"
+		if tunnel.ValidHostname(candidate) {
+			return candidate
+		}
+	}
+	return "kitty.example.com"
 }
 
 func (p *setupPrompt) Init() tea.Cmd { return nil }
@@ -300,7 +314,7 @@ func (p *setupPrompt) updateHostname(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if tunnel.ValidHostname(host) {
 			return p.finish(host)
 		}
-		p.hostnameErr = p.ui.t("Enter a valid hostname (e.g. kitty.example.com) without https:// or paths.", "请输入有效域名（如 kitty.example.com），不要包含 https:// 或路径。")
+		p.hostnameErr = fmt.Sprintf(p.ui.t("Enter a valid hostname (e.g. %s) without https:// or paths.", "请输入有效域名（如 %s），不要包含 https:// 或路径。"), p.hostnameExample())
 	default:
 		for _, r := range msg.Text {
 			if ((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-') && len(p.hostnameValue) < 253 {
@@ -390,7 +404,7 @@ func (p *setupPrompt) toggleConnection(mode connection) tea.Cmd {
 
 func (p *setupPrompt) stepIndex() int {
 	switch p.menu {
-	case kittyMenu, confirmKittyMenu:
+	case kittyMenu, confirmKittyMenu, ghosttyMenu, confirmGhosttyMenu:
 		return 1
 	case connectionMenu, editMenu, portMenu, providerMenu, tailscaleInstallMenu, tailscaleMenu, tailscalePortMenu, headscaleServerMenu, cloudflareInstallMenu, cloudflareLoginMenu, cloudflareTunnelMenu, hostnameMenu, confirmTunnelConfigMenu, confirmOverwriteDNSMenu:
 		return 2
@@ -424,7 +438,49 @@ func (p *setupPrompt) options() (string, []setupOption) {
 		if p.kitty.overrides != "" {
 			detail = t("Review override before applying", "下一步确认是否覆盖现有设置")
 		}
-		return t("Kitty remote control", "Kitty 远程控制"), []setupOption{
+		opts := []setupOption{
+			{key: "allow", name: t("Allow and continue", "允许并继续"), detail: detail, color: accent},
+		}
+		if p.kitty.ghostty.hasGhostty {
+			opts = append(opts, setupOption{
+				key:    "setup-ghostty",
+				name:   t("Configure Ghostty (native)", "配置 Ghostty（原生支持）"),
+				detail: t("Configure `kitty-bridge wrap` in Ghostty without tmux", "配置 Ghostty 使用 `kitty-bridge wrap`（无需 tmux）"),
+				color:  blue,
+			})
+		}
+		if p.kitty.ghostty.hasTmux {
+			skipName := t("Continue with tmux", "仅使用 tmux 继续")
+			skipDetail := t("Skip Kitty setup and use tmux sessions", "跳过 Kitty 配置，直接连接 tmux 会话")
+			if p.kitty.ghostty.hasGhostty {
+				skipName = t("Continue with Ghostty + tmux", "使用 Ghostty + tmux 继续")
+				skipDetail = t("Skip Kitty setup and use Ghostty inside tmux", "跳过 Kitty 配置，连接 Ghostty 中的 tmux 会话")
+			}
+			opts = append(opts, setupOption{key: "skip-kitty", name: skipName, detail: skipDetail, color: blue})
+		}
+		opts = append(opts,
+			setupOption{key: "lang", name: t("Language", "语言"), detail: t("Switch to 中文", "切换为 English"), color: strong},
+			setupOption{key: "quit", name: t("Cancel setup", "取消设置"), detail: t("Exit without changes", "退出且不做更改"), color: dim},
+		)
+		return t("Kitty remote control", "Kitty 远程控制"), opts
+
+	case ghosttyMenu, confirmGhosttyMenu:
+		if p.ghostty.Err != nil {
+			return t("Ghostty setup", "Ghostty 设置"), []setupOption{
+				{key: "quit", name: t("Exit setup", "退出向导"), detail: t("Check Ghostty config, then run setup again", "检查 Ghostty 配置文件后重新运行向导"), color: dim},
+			}
+		}
+		if p.menu == confirmGhosttyMenu {
+			return t("Confirm Ghostty config update", "确认更新 Ghostty 配置"), []setupOption{
+				{key: "quit", name: t("Cancel setup", "取消设置"), detail: t("Exit without changes", "退出且不做更改"), color: dim},
+				{key: "allow", name: t("Confirm and update", "确认并更新"), detail: t("Back up Ghostty config and wrap existing command", "备份 Ghostty 配置并保留原启动命令"), color: warn, danger: true},
+			}
+		}
+		detail := t("Write `command = direct:... wrap` to Ghostty config (restart Ghostty afterward)", "写入 Ghostty 配置文件（完成后请重启 Ghostty）")
+		if p.ghostty.NeedsConfirm {
+			detail = t("Review existing `command` wrapping before applying", "下一步确认保留已有 `command` 的包装配置")
+		}
+		return t("Ghostty native setup", "Ghostty 原生配置"), []setupOption{
 			{key: "allow", name: t("Allow and continue", "允许并继续"), detail: detail, color: accent},
 			{key: "lang", name: t("Language", "语言"), detail: t("Switch to 中文", "切换为 English"), color: strong},
 			{key: "quit", name: t("Cancel setup", "取消设置"), detail: t("Exit without changes", "退出且不做更改"), color: dim},
@@ -835,6 +891,8 @@ func (p *setupPrompt) View() tea.View {
 	switch p.menu {
 	case kittyMenu, confirmKittyMenu:
 		lines = append(lines, "", p.ui.kittyDetails(p.kitty), "")
+	case ghosttyMenu, confirmGhosttyMenu:
+		lines = append(lines, "", p.ui.ghosttyDetails(p.ghostty), "")
 	case connectionMenu:
 		lines = append(lines, style(dim, t("Enabled connections run together. Phone tries LAN first, then remote.", "已启用的连接会同时运行。手机优先尝试局域网，再尝试远程连接。")), "")
 	case editMenu:
@@ -881,7 +939,7 @@ func (p *setupPrompt) View() tea.View {
 		return tea.NewView(lg.Wrap(strings.Join(lines, "\n"), w, ""))
 	case hostnameMenu:
 		lines = append(lines, "")
-		lines = append(lines, t("Enter the public hostname on your Cloudflare domain (e.g. kitty.example.com):", "请输入你在 Cloudflare 托管的公网域名（如 kitty.example.com）："))
+		lines = append(lines, fmt.Sprintf(t("Enter the public hostname on your Cloudflare domain (e.g. %s):", "请输入你在 Cloudflare 托管的公网域名（如 %s）："), p.hostnameExample()))
 		cursor := ""
 		if p.color {
 			cursor = style(accent, "█")
@@ -1004,7 +1062,7 @@ func (p *setupPrompt) View() tea.View {
 	switch p.menu {
 	case connectionMenu:
 		hint = t("↑/↓ Move   Enter Edit/Select   Space Toggle   Esc Cancel", "↑/↓ 移动   Enter 编辑/选择   空格 开关   Esc 取消")
-	case kittyMenu, confirmKittyMenu:
+	case kittyMenu, confirmKittyMenu, ghosttyMenu, confirmGhosttyMenu:
 		hint = t("↑/↓ Move   Enter Select   Esc Cancel", "↑/↓ 移动   Enter 选择   Esc 取消")
 	default:
 		hint = t("↑/↓ Move   Enter Select   Esc Back", "↑/↓ 移动   Enter 选择   Esc 返回")

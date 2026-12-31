@@ -185,3 +185,138 @@ ingress:
 		t.Fatal("lost unrelated ingress")
 	}
 }
+
+func TestSuggestedTunnelHostname(t *testing.T) {
+	cases := []struct {
+		name        string
+		currentHost string
+		tunnelName  string
+		createdNew  bool
+		want        string
+	}{
+		{
+			name:        "replaces subdomain for new tunnel",
+			currentHost: "kitty-mobile.stonegate.me",
+			tunnelName:  "kitty-ragdoll",
+			createdNew:  true,
+			want:        "kitty-ragdoll.stonegate.me",
+		},
+		{
+			name:        "replaces subdomain with unique-suffixed tunnel name",
+			currentHost: "kitty-mobile.stonegate.me",
+			tunnelName:  "kitty-ragdoll-a1b2",
+			createdNew:  true,
+			want:        "kitty-ragdoll-a1b2.stonegate.me",
+		},
+		{
+			name:        "prepends subdomain onto apex domain",
+			currentHost: "stonegate.me",
+			tunnelName:  "kitty-ragdoll",
+			createdNew:  true,
+			want:        "kitty-ragdoll.stonegate.me",
+		},
+		{
+			name:        "normalizes case and whitespace",
+			currentHost: " Kitty-Mobile.Stonegate.ME ",
+			tunnelName:  " Kitty-Ragdoll ",
+			createdNew:  true,
+			want:        "kitty-ragdoll.stonegate.me",
+		},
+		{
+			name:        "preserves existing hostname when not creating a new tunnel",
+			currentHost: "kitty-mobile.stonegate.me",
+			tunnelName:  "kitty-ragdoll",
+			createdNew:  false,
+			want:        "kitty-mobile.stonegate.me",
+		},
+		{
+			name:        "returns empty when current hostname is empty",
+			currentHost: "",
+			tunnelName:  "kitty-ragdoll",
+			createdNew:  true,
+			want:        "",
+		},
+		{
+			name:        "falls back to current hostname when tunnel name is invalid",
+			currentHost: "kitty-mobile.stonegate.me",
+			tunnelName:  "bad_name",
+			createdNew:  true,
+			want:        "kitty-mobile.stonegate.me",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := suggestedTunnelHostname(tc.currentHost, tc.tunnelName, tc.createdNew); got != tc.want {
+				t.Fatalf("suggestedTunnelHostname(%q, %q, %v) = %q, want %q", tc.currentHost, tc.tunnelName, tc.createdNew, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCreateTunnelSuggestsNewHostname(t *testing.T) {
+	m := testModel(t)
+	const newID = "11111111-2222-3333-4444-555555555555"
+	writeSetupTool(t, "cloudflared", `case "$3" in
+list) echo '[]' ;;
+create)
+  printf '%s' "$4" > "$HOME/created-name"
+  printf '{}' > "$HOME/.cloudflared/`+newID+`.json"
+  echo "Created tunnel $4 with id `+newID+`"
+  ;;
+route)
+  printf '%s' "$*" > "$HOME/route-args"
+  ;;
+*) exit 99 ;;
+esac`)
+	dir := filepath.Join(os.Getenv("HOME"), ".cloudflared")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const original = `tunnel: old-tunnel
+ingress:
+  - hostname: kitty-mobile.stonegate.me
+    service: http://127.0.0.1:8787
+  - service: http_status:404
+`
+	for name, data := range map[string]string{"config.yml": original, "cert.pem": "cert"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Keeping the current tunnel preserves the existing hostname and default example hint.
+	keepOut := editTranscript(t, m, "named\nreconfigure\ncurrent-tunnel\n\nnext\nquit\n")
+	if !strings.Contains(keepOut, "› kitty-mobile.stonegate.me") {
+		t.Fatalf("expected current-tunnel prompt to preserve existing hostname:\n%s", keepOut)
+	}
+	if !strings.Contains(keepOut, "kitty.example.com") {
+		t.Fatalf("expected current-tunnel prompt to keep default example hint:\n%s", keepOut)
+	}
+	if route := tunnel.FindNamedRoute("8787"); route.Hostname != "kitty-mobile.stonegate.me" || route.Name != "old-tunnel" {
+		t.Fatalf("current-tunnel unexpectedly changed route: %+v", route)
+	}
+
+	// Creating a new tunnel suggests <created.Name>.stonegate.me and updates the example hint.
+	createOut := editTranscript(t, m, "named\nreconfigure\ncreate-tunnel\n\nsave-config\nnext\nsave\n")
+	rawName, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "created-name"))
+	if err != nil {
+		t.Fatalf("cloudflared create did not run: %v\n%s", err, createOut)
+	}
+	createdName := strings.TrimSpace(string(rawName))
+	if !strings.HasPrefix(createdName, "kitty-") {
+		t.Fatalf("unexpected created tunnel name %q", createdName)
+	}
+	wantHost := createdName + ".stonegate.me"
+	if !strings.Contains(createOut, "› "+wantHost) {
+		t.Fatalf("expected create-tunnel prompt to pre-fill %q:\n%s", wantHost, createOut)
+	}
+	if !strings.Contains(createOut, createdName+".example.com") {
+		t.Fatalf("expected create-tunnel prompt to use %q in example hint:\n%s", createdName+".example.com", createOut)
+	}
+	if route := tunnel.FindNamedRoute("8787"); route.Hostname != wantHost || route.Name != newID {
+		t.Fatalf("saved route = %+v, want hostname %q and name %q", route, wantHost, newID)
+	}
+	if routeArgs, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "route-args")); err != nil || string(routeArgs) != "tunnel --no-autoupdate route dns "+newID+" "+wantHost {
+		t.Fatalf("unexpected DNS route args %q, err %v", routeArgs, err)
+	}
+}

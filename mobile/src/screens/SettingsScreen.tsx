@@ -24,6 +24,7 @@ import {
   resolveForPairing,
   type ResolvedEndpoint,
 } from '../lib/api';
+import { getBackendLabel } from '../lib/backendCapabilities';
 import { DeviceUnreachableError, refreshScannedLan } from '../lib/deviceRoutes';
 import {
   applyPairingQr,
@@ -738,6 +739,11 @@ export function SettingsScreen({
                 );
               })}
             </View>
+            {terminalTheme === 'kitty-sync' && (
+              <Text style={[styles.themeHint, { color: palette.textMuted }]}>
+                {t('settings.kittySyncFallbackHint')}
+              </Text>
+            )}
           </View>
 
           <View style={styles.prefGroup}>
@@ -1088,10 +1094,27 @@ export function SettingsScreen({
                     },
                   ]}
                 >
-                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>KITTY SOCKETS</Text>
+                  <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>
+                    {t('settings.diagSockets')}
+                  </Text>
                   <Text style={[styles.diagStatValue, { color: palette.text }]}>{metrics.discovered_sockets}</Text>
                   <SegmentedMeter value={metrics.discovered_sockets} max={8} segments={8} tone="accent" />
                 </View>
+                {Array.isArray(metrics.backends) && metrics.backends.length > 0 && (
+                  <View
+                    style={[
+                      styles.diagStatWide,
+                      { backgroundColor: palette.bg, borderColor: palette.border },
+                    ]}
+                  >
+                    <Text style={[styles.diagStatLabel, { color: palette.textMuted }]}>
+                      {t('settings.diagBackends')}
+                    </Text>
+                    <Text style={[styles.diagStatValue, { color: palette.text }]} numberOfLines={1}>
+                      {metrics.backends.map((name) => getBackendLabel(name)).join(' · ')}
+                    </Text>
+                  </View>
+                )}
               </View>
             ) : metricsLoading ? (
               <Text style={[styles.diagLoadingText, { color: palette.textMuted }]}>{t('settings.metricsLoading')}</Text>
@@ -2044,6 +2067,18 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     flexWrap: 'wrap',
     gap: 8,
+  },
+  themeHint: {
+    fontSize: 11,
+    lineHeight: 16,
+  },
+  diagStatWide: {
+    flexBasis: '100%',
+    borderWidth: 1,
+    borderRadius: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 4,
   },
   themeChip: {
     flexBasis: '48%',

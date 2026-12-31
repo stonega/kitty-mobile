@@ -75,6 +75,8 @@ interface TerminalViewProps {
   onScrollStateChange?: (state: TerminalScrollState) => void;
   theme?: string;
   customTheme?: TerminalThemeColors | null;
+  supportsThemeSync?: boolean;
+  supportsGraphics?: boolean;
 }
 
 interface SentRenderSnapshot {
@@ -106,6 +108,8 @@ export function TerminalView({
   onScrollStateChange,
   theme,
   customTheme,
+  supportsThemeSync = true,
+  supportsGraphics = true,
   onInputTap,
   onLinks,
   listLinksRef,
@@ -155,10 +159,13 @@ export function TerminalView({
     graphics: TerminalGraphics | null;
   } | null>(null);
 
+  const effectiveCustomTheme = supportsThemeSync ? customTheme : null;
+  const effectiveGraphics = supportsGraphics ? (graphics ?? null) : null;
+
   const latestPropsRef = useRef({
     sessionKey,
     ansi,
-    graphics: graphics ?? null,
+    graphics: effectiveGraphics,
     cols,
     rows,
     fontSize,
@@ -167,12 +174,12 @@ export function TerminalView({
     scrollEpoch,
     pullDeltaY,
     theme,
-    customTheme,
+    customTheme: effectiveCustomTheme,
   });
   latestPropsRef.current = {
     sessionKey,
     ansi,
-    graphics: graphics ?? null,
+    graphics: effectiveGraphics,
     cols,
     rows,
     fontSize,
@@ -181,7 +188,7 @@ export function TerminalView({
     scrollEpoch,
     pullDeltaY,
     theme,
-    customTheme,
+    customTheme: effectiveCustomTheme,
   };
 
   const latestCallbacksRef = useRef({
@@ -399,18 +406,23 @@ export function TerminalView({
     const token = `${webviewKey}:${readyGen}`;
     if (lastInitTokenRef.current !== token) return;
     const prev = lastSentThemeRef.current;
-    if (prev && prev.token === token && prev.theme === theme && prev.customTheme === customTheme) {
+    if (
+      prev &&
+      prev.token === token &&
+      prev.theme === theme &&
+      prev.customTheme === effectiveCustomTheme
+    ) {
       return;
     }
-    lastSentThemeRef.current = { token, theme, customTheme };
-    if (theme === 'kitty-sync' && customTheme) {
-      sendPayload({ type: 'customTheme', theme: customTheme });
+    lastSentThemeRef.current = { token, theme, customTheme: effectiveCustomTheme };
+    if (theme === 'kitty-sync' && effectiveCustomTheme) {
+      sendPayload({ type: 'customTheme', theme: effectiveCustomTheme });
     } else if (theme === 'kitty-sync') {
       sendPayload({ type: 'customTheme', theme: DEFAULT_DARK_THEME });
     } else if (theme && theme !== 'kitty-sync') {
       sendPayload({ type: 'theme', name: theme });
     }
-  }, [readyGen, webviewKey, theme, customTheme, sendPayload]);
+  }, [readyGen, webviewKey, theme, effectiveCustomTheme, sendPayload]);
 
   useEffect(() => {
     if (readyGen === 0) return;
@@ -472,17 +484,17 @@ export function TerminalView({
     if (readyGen === 0) return;
     const token = `${webviewKey}:${readyGen}`;
     if (lastInitTokenRef.current !== token) return;
-    const nextGraphics = graphics ?? null;
+    const nextGraphics = effectiveGraphics;
     const prev = lastSentGraphicsRef.current;
     if (prev && prev.token === token && prev.sessionKey === sessionKey && prev.graphics === nextGraphics) {
       return;
     }
     lastSentGraphicsRef.current = { token, sessionKey, graphics: nextGraphics };
     sendPayload({ type: 'graphics', image: nextGraphics });
-  }, [readyGen, webviewKey, sessionKey, graphics, sendPayload]);
+  }, [readyGen, webviewKey, sessionKey, effectiveGraphics, sendPayload]);
 
   const bgColor =
-    (theme === 'kitty-sync' && customTheme?.background) ||
+    (theme === 'kitty-sync' && effectiveCustomTheme?.background) ||
     (theme && THEME_BACKGROUNDS[theme]) ||
     '#0d1117';
 

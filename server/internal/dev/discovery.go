@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/stonega/kitty-mobile/server/internal/backend"
 	"github.com/stonega/kitty-mobile/server/internal/kitty"
 )
 
@@ -42,11 +43,19 @@ type Service struct {
 
 type Discovery struct {
 	SocketGlob string
+	Backend    backend.Backend
 	refreshMu  sync.Mutex
 	retryAt    map[string]time.Time
 	mu         sync.RWMutex
 	services   []Service
 	refreshed  time.Time
+}
+
+func (d *Discovery) provider() backend.Backend {
+	if d.Backend != nil {
+		return d.Backend
+	}
+	return kitty.NewBackend(d.SocketGlob)
 }
 
 func (l listener) addr() string { return net.JoinHostPort(l.host, strconv.Itoa(l.port)) }
@@ -80,7 +89,8 @@ func (d *Discovery) List(ctx context.Context) ([]Service, error) {
 	if time.Since(d.refreshed) < time.Second {
 		return d.services, nil
 	}
-	instances, err := kitty.ListInstances(ctx, d.SocketGlob)
+	b := d.provider()
+	instances, err := b.ListInstances(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -98,7 +108,7 @@ func (d *Discovery) List(ctx context.Context) ([]Service, error) {
 	return d.update(ctx, all, func(o owner) map[int]string {
 		c, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 		defer cancel()
-		screen, _ := kitty.GetText(c, o.socket, o.window, "screen", false, false)
+		screen, _ := b.GetText(c, o.socket, o.window, "screen", false, false)
 		return hints(screen)
 	})
 }
