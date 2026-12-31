@@ -128,7 +128,7 @@ For **LAN and a tunnel together**, enable the tunnel in `kitty-bridge setup`. LA
 <details>
 <summary><strong>Use a fixed hostname with a named tunnel</strong></summary>
 
-Use a domain you manage in Cloudflare. The wizard suggests a random cat breed for each new tunnel, such as `kitte-bengal`. To edit an existing route, choose **Set up again → Keep current tunnel** and enter the hostname. Press **Ctrl+U** to clear the field. You can also select another local tunnel or create one if the file has no other services. Saving backs up the existing file next to the original.
+Use a domain you manage in Cloudflare. The wizard suggests a random cat breed for each new tunnel, such as `kitty-bengal`. To edit an existing route, choose **Set up again → Keep current tunnel** and enter the hostname. Press **Ctrl+U** to clear the field. You can also select another local tunnel or create one if the file has no other services. Saving backs up the existing file next to the original.
 
 For manual setup, stop any foreground bridge with `Ctrl+C` first. These steps use a [locally managed tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/local-management/create-local-tunnel/). If you already have a tunnel, see the next section before changing anything.
 
@@ -137,7 +137,7 @@ For manual setup, stop any foreground bridge with `Ctrl+C` first. These steps us
    ```sh
    export PATH="$HOME/.local/bin:$PATH"
    cloudflared tunnel login
-   cloudflared tunnel create kitte-bengal
+   cloudflared tunnel create kitty-bengal
    ```
 
 2. Create `~/.cloudflared/config.yml`. Replace the UUID, credentials path and hostname with your own values. Keep the final catch-all rule.
@@ -155,7 +155,7 @@ For manual setup, stop any foreground bridge with `Ctrl+C` first. These steps us
 
    ```sh
    cloudflared tunnel ingress validate
-   cloudflared tunnel route dns kitte-bengal kitty.example.com
+   cloudflared tunnel route dns kitty-bengal kitty.example.com
    ~/.local/bin/kitty-bridge
    ```
 

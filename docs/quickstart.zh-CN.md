@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/stonega/kitty-mobile/main/scripts/i
 
 [临时隧道](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)使用空闲的本机端口，跳过已有的 Cloudflare 隧道配置。任何知道公网地址的人都能访问该服务，控制终端仍需令牌。请勿分享二维码。只用局域网时，也可把安装参数改成 `--lan`，跳过 cloudflared 的安装。
 
-固定域名模式会读取 `~/.cloudflared/config.yml` 或 `config.yaml`，查找指向本机桥接端口（默认 `8787`）的域名。选择「重新配置 → 保留当前隧道」可修改域名，按 **Ctrl+U** 清空输入框。保存时会先在原目录备份配置文件。若配置文件没有其他服务，还可切换到其他本地隧道或新建隧道。新隧道默认以猫的品种随机命名，例如 `kitte-bengal`。启动隧道后，所有转发规则都会生效。
+固定域名模式会读取 `~/.cloudflared/config.yml` 或 `config.yaml`，查找指向本机桥接端口（默认 `8787`）的域名。选择「重新配置 → 保留当前隧道」可修改域名，按 **Ctrl+U** 清空输入框。保存时会先在原目录备份配置文件。若配置文件没有其他服务，还可切换到其他本地隧道或新建隧道。新隧道默认以猫的品种随机命名，例如 `kitty-bengal`。启动隧道后，所有转发规则都会生效。
 
 已有后台桥接运行时，直接打开 `kitty-bridge` 即可查看包含所有可用连接的配对码。
 

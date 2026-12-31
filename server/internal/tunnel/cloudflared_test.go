@@ -655,7 +655,7 @@ echo "Created tunnel $4 with id ` + id + `"
 		t.Fatal(err)
 	}
 	name, err := os.ReadFile(filepath.Join(home, "name"))
-	if err != nil || !strings.HasPrefix(string(name), "kitte-") || !strings.HasPrefix(got.Name, string(name)+"-") || got.ID != id {
+	if err != nil || !strings.HasPrefix(string(name), "kitty-") || !strings.HasPrefix(got.Name, string(name)+"-") || got.ID != id {
 		t.Fatalf("expected a cat breed with a collision suffix, got %q -> %+v, %v", name, got, err)
 	}
 }

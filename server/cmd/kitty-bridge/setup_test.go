@@ -388,7 +388,7 @@ esac`)
 	// Clean ~/.cloudflared: login -> create-tunnel -> hostname -> save-config -> next -> save.
 	out := setupTranscript(t, m, "allow\nnamed\nenable\nlogin\ncreate-tunnel\nkitty.demo.test\nsave-config\nnext\nsave\n")
 	name, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "created-name"))
-	if err != nil || !strings.HasPrefix(string(name), "kitte-") || len(name) == len("kitte-") {
+	if err != nil || !strings.HasPrefix(string(name), "kitty-") || len(name) == len("kitty-") {
 		t.Fatalf("expected a cat breed in the generated name, got %q, %v", name, err)
 	}
 	for _, want := range []string{"Sign in to Cloudflare", "Create tunnel (" + string(name) + ")", "Create config & configure DNS", "kitty.demo.test", "Settings saved"} {

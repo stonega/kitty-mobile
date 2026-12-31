@@ -583,7 +583,7 @@ func DefaultTunnelName() string {
 		"abyssinian", "bengal", "birman", "bombay", "burmese", "chartreux", "korat", "maine-coon",
 		"manx", "persian", "ragdoll", "siamese", "siberian", "somali", "sphynx", "tonkinese",
 	}
-	return "kitte-" + breeds[mathrand.IntN(len(breeds))]
+	return "kitty-" + breeds[mathrand.IntN(len(breeds))]
 }
 
 // CreateCloudflaredTunnel runs `cloudflared tunnel create` and returns the new tunnel's UUID and credentials path.
