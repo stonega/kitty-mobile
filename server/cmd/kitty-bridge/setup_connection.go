@@ -131,7 +131,7 @@ func (w *setupWizard) runPrompt(p *setupPrompt) string {
 			return raw
 		}
 		if p.menu == hostnameMenu {
-			raw := w.ask(p.ui.t("Public hostname (e.g. kitty.example.com)", "公网域名（如 kitty.example.com）"))
+			raw := w.ask(fmt.Sprintf(p.ui.t("Public hostname (e.g. %s)", "公网域名（如 %s）"), p.hostnameExample()))
 			if raw == "" {
 				return p.hostnameValue
 			}
@@ -188,6 +188,16 @@ func (w *setupWizard) runPrompt(p *setupPrompt) string {
 		w.connectionCursor = p.selected
 	}
 	return p.answer
+}
+
+func (p *setupPrompt) hostnameExample() string {
+	if name := strings.ToLower(strings.TrimSpace(p.cfTunnelName)); name != "" {
+		candidate := name + ".example.com"
+		if tunnel.ValidHostname(candidate) {
+			return candidate
+		}
+	}
+	return "kitty.example.com"
 }
 
 func (p *setupPrompt) Init() tea.Cmd { return nil }
@@ -304,7 +314,7 @@ func (p *setupPrompt) updateHostname(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if tunnel.ValidHostname(host) {
 			return p.finish(host)
 		}
-		p.hostnameErr = p.ui.t("Enter a valid hostname (e.g. kitty.example.com) without https:// or paths.", "请输入有效域名（如 kitty.example.com），不要包含 https:// 或路径。")
+		p.hostnameErr = fmt.Sprintf(p.ui.t("Enter a valid hostname (e.g. %s) without https:// or paths.", "请输入有效域名（如 %s），不要包含 https:// 或路径。"), p.hostnameExample())
 	default:
 		for _, r := range msg.Text {
 			if ((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-') && len(p.hostnameValue) < 253 {
@@ -929,7 +939,7 @@ func (p *setupPrompt) View() tea.View {
 		return tea.NewView(lg.Wrap(strings.Join(lines, "\n"), w, ""))
 	case hostnameMenu:
 		lines = append(lines, "")
-		lines = append(lines, t("Enter the public hostname on your Cloudflare domain (e.g. kitty.example.com):", "请输入你在 Cloudflare 托管的公网域名（如 kitty.example.com）："))
+		lines = append(lines, fmt.Sprintf(t("Enter the public hostname on your Cloudflare domain (e.g. %s):", "请输入你在 Cloudflare 托管的公网域名（如 %s）："), p.hostnameExample()))
 		cursor := ""
 		if p.color {
 			cursor = style(accent, "█")
