@@ -36,16 +36,21 @@ func checkGhosttyUpgrade(bin, release, mode string, updating bool, out io.Writer
 }
 
 func installedBridge(bin string) bool {
+	// On macOS the same installation can be reached via /var and /private/var.
+	current, err := os.Stat(bin)
+	if err != nil || !current.Mode().IsRegular() {
+		return false
+	}
+	matches := func(path string) bool {
+		info, err := os.Stat(path)
+		return err == nil && os.SameFile(current, info)
+	}
 	home, err := os.UserHomeDir()
-	if err == nil && bin == filepath.Join(home, ".local", "bin", "kitty-bridge") {
+	if err == nil && matches(filepath.Join(home, ".local", "bin", "kitty-bridge")) {
 		return true
 	}
 	path, err := exec.LookPath("kitty-bridge")
-	if err != nil {
-		return false
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	return err == nil && resolved == bin
+	return err == nil && matches(path)
 }
 
 func migrateGhostty(bin, release string, updating, enabled bool, out io.Writer, zh bool) error {

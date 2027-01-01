@@ -35,6 +35,25 @@ func ghosttyUpgradeHome(t *testing.T, installed bool) (bin, config string) {
 	return bin, filepath.Join(home, ".config", "ghostty", "config.ghostty")
 }
 
+func TestGhosttyUpgradeRecognizesSymlinkedInstallDirectory(t *testing.T) {
+	bin, _ := ghosttyUpgradeHome(t, true)
+	dir := t.TempDir()
+	alias := filepath.Join(dir, "alias")
+	if err := os.Symlink(filepath.Dir(bin), alias); err != nil {
+		t.Fatal(err)
+	}
+	if !installedBridge(filepath.Join(alias, "kitty-bridge")) {
+		t.Fatal("failed to recognize the installed bridge through a directory symlink")
+	}
+	other := filepath.Join(dir, "kitty-bridge")
+	if err := os.WriteFile(other, []byte("another build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if installedBridge(other) {
+		t.Fatal("mistook another build for the installed bridge")
+	}
+}
+
 func TestGhosttyUpgradeLegacyService(t *testing.T) {
 	bin, config := ghosttyUpgradeHome(t, true)
 	token, err := tokenFilePath()
