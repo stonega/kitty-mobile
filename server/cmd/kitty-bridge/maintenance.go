@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/stonega/kitty-mobile/server/internal/ghostty"
 	"github.com/stonega/kitty-mobile/server/internal/service"
 	"golang.org/x/term"
 )
@@ -66,6 +67,10 @@ func parseMaintenance(fs *flag.FlagSet, args []string) (maintenanceOptions, erro
 		switch f.Name {
 		case setupCommand, startCommand, restartCommand, stopCommand, reinstall, serviceOnly, resetConfig, uninstall, purge, "install-dir", "yes", "dry-run":
 			maintenance = true
+		case "backend":
+			if fs.Lookup(setupCommand).Value.String() != "true" {
+				other = f.Name
+			}
 		default:
 			other = f.Name
 		}
@@ -211,6 +216,9 @@ func (opt maintenanceOptions) run(zh bool) error {
 		}
 	}
 	if opt.action == uninstall || opt.action == purge {
+		if err := ghostty.RemoveUpgradeConfig(bin); err != nil {
+			return fmt.Errorf("kept %q because Ghostty still needs it: %w", bin, err)
+		}
 		if err := os.Remove(bin); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}

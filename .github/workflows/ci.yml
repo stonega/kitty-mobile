@@ -31,6 +31,22 @@ jobs:
       - name: Run go test with race detector
         run: go test -race -v ./...
 
+  ghostty-macos:
+    name: Ghostty (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server/go.mod
+          cache-dependency-path: server/go.sum
+      - name: Test Ghostty and backend dispatch
+        working-directory: server
+        run: go test -race -v ./internal/backend ./internal/ghostty
+      - name: Test Ghostty upgrade and setup
+        working-directory: server
+        run: go test -race -v ./cmd/kitty-bridge -run 'Ghostty'
+
   scripts:
     name: Shell Scripts (POSIX sh -n)
     runs-on: ubuntu-latest

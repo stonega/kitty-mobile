@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"runtime"
 	"testing"
 )
 
@@ -146,8 +147,11 @@ func TestMultiBackendDispatchAndCapabilities(t *testing.T) {
 		t.Fatal("expected Kitty target to have colors and graphics")
 	}
 	ghCaps := mb.CapabilitiesFor("ghostty:local")
-	if !ghCaps.ANSICapture || !ghCaps.Scrollback || !ghCaps.Colors || !ghCaps.Graphics || !ghCaps.Splits {
+	if !ghCaps.ANSICapture || !ghCaps.Scrollback || !ghCaps.Colors || !ghCaps.Graphics {
 		t.Fatalf("unexpected ghostty capabilities: %+v", ghCaps)
+	}
+	if want := runtime.GOOS == "darwin"; ghCaps.Splits != want || ghCaps.Tabs != want || ghCaps.Scroll != want {
+		t.Fatalf("Ghostty on %s: want splits, tabs and scroll = %t, got %+v", runtime.GOOS, want, ghCaps)
 	}
 	tmuxCaps := mb.CapabilitiesFor("tmux:/tmp/tmux-501/default")
 	if !tmuxCaps.ANSICapture || !tmuxCaps.Scrollback || tmuxCaps.Colors || tmuxCaps.Graphics {

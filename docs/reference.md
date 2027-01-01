@@ -25,6 +25,14 @@ Starting with v0.16.0, each release includes standalone `kitty-bridge_<os>_<arch
 
 Quick start requires terminal output for pairing. For an install-only script, use `--configure-kitty` with optional `--with-cloudflared`. Developers can build and install from a checkout separately with `make install-local`.
 
+### Ghostty on upgrade
+
+When the desktop bridge detects Ghostty during an upgrade, it can set the default Ghostty command to `kitty-bridge wrap`. **Paired devices can then view and control new Ghostty shells.** Reload the Ghostty configuration or restart Ghostty, then open a new tab or window. Existing shells keep running unchanged.
+
+The built-in updater, the verified installer and `make install-local` check for Ghostty when replacing the bridge. For users upgrading from an older updater, the installed bridge also checks on first launch with an existing pairing. Fresh installs use the setup wizard. Set `KITTY_BRIDGE_GHOSTTY_AUTO_CONFIG=0` in the environment of the updater or starting service to opt out. The `kitty` and `tmux` backend modes also skip automatic setup.
+
+The bridge backs up an existing file before adding a marked command. It leaves existing launch commands, included configuration files and disabled macOS AppleScript settings alone. To review settings manually, run `kitty-bridge setup -backend ghostty --dry-run`, then omit `--dry-run` to open setup. To stop sharing new shells, remove the marked command and reload Ghostty. Subsequent upgrades respect its removal. Uninstalling the bridge removes its unchanged automatic command and preserves later edits.
+
 ### Uninstall
 
 Run `kitty-bridge uninstall --dry-run` to see the affected paths, then `kitty-bridge uninstall` to remove the installed program and its user service. This keeps the pairing token, device key and environment file. To also remove the current configuration directory, run `kitty-bridge uninstall --purge-config` and type `PURGE`. Previous backups remain private and separate.

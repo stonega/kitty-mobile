@@ -12,7 +12,8 @@ unset KITTY_BRIDGE_TUNNEL KITTY_BRIDGE_TUNNEL_NAME KITTY_BRIDGE_PUBLIC_URL KITTY
 unset SSH_CONNECTION SSH_TTY
 export DISPLAY=:1
 mkdir -p "$work/tools" "$INSTALL_DIR" "$(dirname "$KITTY_CONF")"
-printf '%s\n' '#!/bin/sh' 'if [ "$1" = -help ]; then echo "  -tailscale"; echo "  -setup"; exit; fi' \
+printf '%s\n' '#!/bin/sh' 'if [ "$1" = -help ]; then echo "  -tailscale"; echo "  -setup"; echo "  -ghostty-integration string"; exit; fi' \
+  'case "$1" in -ghostty-integration=*) echo "$1" >> "$HOME/ghostty-actions"; exit ;; esac' \
   'if [ "$1" = setup ]; then [ -t 0 ] && [ "$(command -v cloudflared)" = "$INSTALL_DIR/cloudflared" ] || exit 1; fi' \
   'echo "launched $*"' > "$HOME/kitty-bridge"
 chmod +x "$HOME/kitty-bridge"
@@ -75,6 +76,11 @@ expect_path_reminder
 grep -Fxq "https://github.com/example/kitty-mobile/releases/latest/download/$asset" "$HOME/requests"
 cmp "$HOME/kitty-bridge" "$INSTALL_DIR/kitty-bridge"
 test -x "$INSTALL_DIR/kitty-bridge"
+test ! -e "$HOME/ghostty-actions"
+printf '# previous build\n' >> "$INSTALL_DIR/kitty-bridge"
+sh scripts/install.sh > "$work/log" 2>&1
+sh scripts/install.sh > "$work/log" 2>&1
+test "$(cat "$HOME/ghostty-actions")" = "-ghostty-integration=upgrade"
 run_installer --version v0.16.0
 grep -Fxq "https://github.com/example/kitty-mobile/releases/download/v0.16.0/$asset" "$HOME/requests"
 run_installer --version v0.15.0
@@ -95,6 +101,7 @@ mv "$work/before" "$HOME/kitty-bridge"
 if sh scripts/install.sh > "$work/log" 2>&1; then exit 1; fi
 expect 'Missing SHA256 checksum'
 cmp "$HOME/kitty-bridge" "$INSTALL_DIR/kitty-bridge"
+test "$(cat "$HOME/ghostty-actions")" = "-ghostty-integration=upgrade"
 
 printf 'font_size 13\n' > "$KITTY_CONF"
 run_installer --lan

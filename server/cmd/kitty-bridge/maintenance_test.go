@@ -17,12 +17,14 @@ func TestMaintenanceFlags(t *testing.T) {
 		fs.SetOutput(io.Discard)
 		fs.Bool("version", false, "")
 		fs.String("addr", "", "")
+		fs.String("backend", "auto", "")
 		return parseMaintenance(fs, strings.Fields(args))
 	}
 	for args, want := range map[string]maintenanceOptions{
 		"":                                    {},
 		"-addr 127.0.0.1:8787":                {},
 		"setup":                               {action: setupCommand},
+		"setup -backend ghostty --dry-run":    {action: setupCommand, dryRun: true},
 		"start":                               {action: startCommand},
 		"restart":                             {action: restartCommand},
 		"stop":                                {action: stopCommand},
@@ -43,6 +45,7 @@ func TestMaintenanceFlags(t *testing.T) {
 	for _, args := range []string{"uninstal", "qrcode", "-qrcode", "--yes", "-dry-run", "-purge-config", "-reinstall -purge-config",
 		"status", "--status", "start --stop", "restart --yes", "stop --dry-run", "start --addr :8000", "status --dry-run", "status --addr :8888",
 		"-tui", "setup --yes", "setup --addr 127.0.0.1:0", "setup --uninstall", "setup --install-dir dir",
+		"uninstall -backend ghostty", "setup -backend ghostty -addr :8080",
 		"uninstall --reinstall", "reset-config -version", "uninstall -addr 127.0.0.1:0", "-uninstall extra",
 		"-uninstall-service --purge-config", "-reset-config --install-dir dir", "uninstall --yes=false extra"} {
 		if _, err := parse(args); err == nil {

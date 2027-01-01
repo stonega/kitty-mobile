@@ -56,26 +56,31 @@ var SystemAppPaths = []string{"/Applications/Ghostty.app"}
 func DetectInstalled() (installed bool, activeConfig string) {
 	for _, p := range ConfigPaths() {
 		if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-			installed = true
 			activeConfig = p
 		}
 	}
+	return activeConfig != "" || AppInstalled(), activeConfig
+}
+
+// AppInstalled requires the application itself. A leftover config is useful
+// during manual setup but isn't a reason to change it on upgrade.
+func AppInstalled() bool {
 	if _, err := exec.LookPath("ghostty"); err == nil {
-		installed = true
+		return true
 	}
 	if runtime.GOOS == "darwin" {
 		for _, appPath := range SystemAppPaths {
 			if info, err := os.Stat(appPath); err == nil && info.IsDir() {
-				installed = true
+				return true
 			}
 		}
 		if home, err := os.UserHomeDir(); err == nil && home != "" {
 			if info, err := os.Stat(filepath.Join(home, "Applications", "Ghostty.app")); err == nil && info.IsDir() {
-				installed = true
+				return true
 			}
 		}
 	}
-	return installed, activeConfig
+	return false
 }
 
 // ConfigPlan captures the inspected state of Ghostty's configuration files and
@@ -88,6 +93,7 @@ type ConfigPlan struct {
 	ExistingCommand     string
 	ExistingCommandFile string
 	AppleScriptDisabled bool
+	ManualSetupOnly     bool // command overrides and includes need user review on upgrade
 	ProposedLines       string
 	NeedsConfirm        bool
 	Err                 error
@@ -195,7 +201,7 @@ func isWrapCommand(val string) bool {
 	return (base == "kitty-bridge" || strings.HasPrefix(base, "kitty-bridge.")) && subcmd == "wrap"
 }
 
-func parseGhosttyConfigKV(raw string) (commandVal string, sawCommand bool, appleScriptDisabled bool, sawAppleScript bool) {
+func (p *ConfigPlan) inspectSettings(raw, path, goos string) {
 	for line := range strings.SplitSeq(raw, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
@@ -209,14 +215,20 @@ func parseGhosttyConfigKV(raw string) (commandVal string, sawCommand bool, apple
 		val = strings.TrimSpace(val)
 		switch key {
 		case "command":
-			commandVal = val
-			sawCommand = true
+			p.ManualSetupOnly = true
+			p.ExistingCommand = val
+			p.ExistingCommandFile = ""
+			if val != "" {
+				p.ExistingCommandFile = path
+			}
+		case "initial-command", "config-file":
+			p.ManualSetupOnly = true
 		case "macos-applescript":
-			appleScriptDisabled = strings.EqualFold(val, "false")
-			sawAppleScript = true
+			if goos == "darwin" {
+				p.AppleScriptDisabled = strings.EqualFold(val, "false")
+			}
 		}
 	}
-	return commandVal, sawCommand, appleScriptDisabled, sawAppleScript
 }
 
 // InspectConfig scans all Ghostty config files in precedence order and builds
@@ -229,12 +241,6 @@ func inspectConfigForOS(bridgeBin, goos string) ConfigPlan {
 	paths := configPathsForOS(goos)
 	var plan ConfigPlan
 
-	var (
-		highestExisting string
-		lastCmd         string
-		lastCmdFile     string
-		asDisabled      bool
-	)
 	for _, p := range paths {
 		f, err := os.OpenFile(p, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 		if err != nil {
@@ -264,26 +270,13 @@ func inspectConfigForOS(bridgeBin, goos string) ConfigPlan {
 			return plan
 		}
 
-		highestExisting = p
+		plan.TargetPath = p
 		plan.Exists = true
 		plan.Original = data
-		cmd, sawCmd, disabled, sawAS := parseGhosttyConfigKV(string(data))
-		if sawCmd {
-			lastCmd = cmd
-			if cmd != "" {
-				lastCmdFile = p
-			} else {
-				lastCmdFile = ""
-			}
-		}
-		if sawAS && goos == "darwin" {
-			asDisabled = disabled
-		}
+		plan.inspectSettings(string(data), p, goos)
 	}
 
-	if highestExisting != "" {
-		plan.TargetPath = highestExisting
-	} else {
+	if !plan.Exists {
 		// Default to XDG config.ghostty when no config exists yet.
 		if len(paths) >= 2 {
 			plan.TargetPath = paths[1]
@@ -295,29 +288,23 @@ func inspectConfigForOS(bridgeBin, goos string) ConfigPlan {
 		}
 	}
 
-	if goos != "darwin" {
-		asDisabled = false
-	}
-	plan.AppleScriptDisabled = asDisabled
-	if lastCmd != "" && isWrapCommand(lastCmd) {
+	if isWrapCommand(plan.ExistingCommand) {
+		plan.ExistingCommand = ""
+		plan.ExistingCommandFile = ""
 		plan.AlreadyConfigured = true
-		if asDisabled {
+		if plan.AppleScriptDisabled {
 			plan.ProposedLines = "macos-applescript = true\n"
 			plan.NeedsConfirm = true
 		}
 		return plan
 	}
 
-	if lastCmd != "" {
-		plan.ExistingCommand = lastCmd
-		plan.ExistingCommandFile = lastCmdFile
-		plan.NeedsConfirm = true
-	}
+	plan.NeedsConfirm = plan.ExistingCommand != ""
 
 	var lines strings.Builder
-	lines.WriteString(FormatWrapCommand(bridgeBin, lastCmd))
+	lines.WriteString(FormatWrapCommand(bridgeBin, plan.ExistingCommand))
 	lines.WriteByte('\n')
-	if asDisabled {
+	if plan.AppleScriptDisabled {
 		lines.WriteString("macos-applescript = true\n")
 	}
 	plan.ProposedLines = lines.String()
@@ -327,6 +314,21 @@ func inspectConfigForOS(bridgeBin, goos string) ConfigPlan {
 // Apply writes the planned Ghostty config additions safely, creating a private
 // backup at <target>.kitty-bridge.bak before modifying an existing file.
 func (p ConfigPlan) Apply() (backupPath string, err error) {
+	return p.apply("# Added by kitty-mobile\n")
+}
+
+const upgradeHeader = "# Added by kitty-mobile on upgrade\n"
+
+// ApplyUpgrade never replaces a user's launch command or changes AppleScript
+// permissions. Mark just this block so uninstall can undo it independently.
+func (p ConfigPlan) ApplyUpgrade() (string, error) {
+	if p.ManualSetupOnly || p.NeedsConfirm || p.AppleScriptDisabled || p.AlreadyConfigured {
+		return "", p.Err
+	}
+	return p.apply(upgradeHeader)
+}
+
+func (p ConfigPlan) apply(header string) (backupPath string, err error) {
 	if p.Err != nil {
 		return "", p.Err
 	}
@@ -363,12 +365,26 @@ func (p ConfigPlan) Apply() (backupPath string, err error) {
 			return "", errors.New("Ghostty config file changed since review")
 		}
 		backupPath = p.TargetPath + ".kitty-bridge.bak"
-		if err := os.WriteFile(backupPath, current, 0o600); err != nil {
+		// A previous backup (or symlink) must never be overwritten.
+		backup, err := os.OpenFile(backupPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if errors.Is(err, os.ErrExist) {
+			backup, err = os.CreateTemp(filepath.Dir(p.TargetPath), filepath.Base(backupPath)+".*")
+		}
+		if err != nil {
 			return "", err
+		}
+		backupPath = backup.Name()
+		_, err = backup.Write(current)
+		closeErr := backup.Close()
+		if err != nil {
+			return "", err
+		}
+		if closeErr != nil {
+			return "", closeErr
 		}
 	}
 
-	block := "# Added by kitty-mobile\n" + p.ProposedLines
+	block := header + p.ProposedLines
 	if len(p.Original) > 0 && p.Original[len(p.Original)-1] != '\n' {
 		block = "\n" + block
 	}
@@ -376,4 +392,57 @@ func (p ConfigPlan) Apply() (backupPath string, err error) {
 		return backupPath, err
 	}
 	return backupPath, f.Sync()
+}
+
+// RemoveUpgradeConfig only removes our unedited block for this installation.
+// Restoring the entire backup would discard unrelated edits made since upgrade.
+func RemoveUpgradeConfig(bin string) error {
+	block := []byte(upgradeHeader + FormatWrapCommand(bin, "") + "\n")
+	for _, path := range ConfigPaths() {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		at := bytes.Index(data, block)
+		if at < 0 || (at > 0 && data[at-1] != '\n') {
+			continue
+		}
+		if err := removeUpgradeBlock(path, data, at, len(block), info.Mode().Perm()); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func removeUpgradeBlock(path string, data []byte, at, size int, perm os.FileMode) error {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".kitty-bridge-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.Write(bytes.Join([][]byte{data[:at], data[at+size:]}, nil))
+	if err == nil {
+		err = tmp.Chmod(perm)
+	}
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(data, current) {
+		return errors.New("Ghostty configuration changed during uninstall")
+	}
+	return os.Rename(tmp.Name(), path)
 }

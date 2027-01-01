@@ -164,7 +164,7 @@ func confirmUpdate(in io.Reader, out io.Writer, candidate updateCandidate, zh bo
 	return answer == "" || answer == "y" || answer == "yes", nil
 }
 
-func maybeUpdate(ctx context.Context, current string, in io.Reader, out io.Writer, zh bool) (bool, error) {
+func maybeUpdate(ctx context.Context, current, mode string, in io.Reader, out io.Writer, zh bool) (bool, error) {
 	if _, err := updateTargetFn(); err != nil {
 		return false, nil
 	}
@@ -181,7 +181,7 @@ func maybeUpdate(ctx context.Context, current string, in io.Reader, out io.Write
 	} else {
 		fmt.Fprintln(out, "Downloading and verifying the update...")
 	}
-	if err := applyUpdate(ctx, candidate); err != nil {
+	if err := applyUpdate(ctx, candidate, mode, out, zh); err != nil {
 		return false, err
 	}
 	if zh {
@@ -192,7 +192,7 @@ func maybeUpdate(ctx context.Context, current string, in io.Reader, out io.Write
 	return true, nil
 }
 
-func applyUpdate(ctx context.Context, candidate updateCandidate) error {
+func applyUpdate(ctx context.Context, candidate updateCandidate, mode string, out io.Writer, zh bool) error {
 	executable, err := updateTargetFn()
 	if err != nil {
 		return err
@@ -225,6 +225,7 @@ func applyUpdate(ctx context.Context, candidate updateCandidate) error {
 	if err := installCopy(assetPath, executable); err != nil {
 		return fmt.Errorf("replace current executable: %w", err)
 	}
+	checkGhosttyUpgrade(executable, candidate.tag, mode, true, out, zh)
 	if err := restartUpdatedService(); err != nil {
 		return fmt.Errorf("installed %q but could not restart the user service: %w", executable, err)
 	}

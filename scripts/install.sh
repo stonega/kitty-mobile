@@ -608,11 +608,20 @@ main() {
   mkdir -p "$INSTALL_DIR"
   INSTALL_DIR="$(CDPATH= cd -- "$INSTALL_DIR" && pwd)"
   TARGET_BIN="${INSTALL_DIR}/kitty-bridge"
+  UPGRADE=0
+  if [ -x "$TARGET_BIN" ] && [ "$VERIFY_CHECKSUM" -eq 1 ] && ! cmp -s "$RELEASE_BIN" "$TARGET_BIN"; then
+    UPGRADE=1
+  fi
   cp "$RELEASE_BIN" "${TARGET_BIN}.tmp"
   chmod 0755 "${TARGET_BIN}.tmp"
   mv "${TARGET_BIN}.tmp" "$TARGET_BIN"
   log "Installed kitty-bridge to ${TARGET_BIN}"
   trap 'cleanup; print_install_summary' EXIT
+
+  # Older pinned releases do not know this installer action.
+  if [ "$UPGRADE" -eq 1 ] && "$TARGET_BIN" -help 2>&1 | grep -q '^[[:space:]]*-ghostty-integration '; then
+    "$TARGET_BIN" -ghostty-integration=upgrade || warn "Could not check Ghostty settings. Run kitty-bridge setup -backend ghostty."
+  fi
 
   if [ "$WITH_CLOUDFLARED" -eq 1 ]; then
     install_cloudflared

@@ -75,6 +75,13 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 		}
 	}()
 
+	// When /bin/sh is Bash, Readline would re-enable bracketed paste at each
+	// prompt. Let the test's explicit DECSET and DECRST control the PTY mode.
+	inputrc := filepath.Join(t.TempDir(), "inputrc")
+	if err := os.WriteFile(inputrc, []byte("set enable-bracketed-paste off\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	sess, err := StartWrapSession(WrapOptions{
 		Command:   "/bin/sh",
 		IsCustom:  true,
@@ -84,7 +91,7 @@ func TestWrapSessionLivePTYEndToEnd(t *testing.T) {
 		Cols:      80,
 		Rows:      24,
 		Cwd:       workDir,
-		Env:       []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=en_US.UTF-8", "LC_CTYPE=UTF-8", "PS1=$ ", "KITTY_BRIDGE_LAUNCH_ID=e2e-launch-123"},
+		Env:       []string{"PATH=/usr/bin:/bin", "TERM=xterm-256color", "LANG=en_US.UTF-8", "LC_CTYPE=UTF-8", "PS1=$ ", "INPUTRC=" + inputrc, "KITTY_BRIDGE_LAUNCH_ID=e2e-launch-123"},
 		NoRawMode: true,
 	})
 	if err != nil {

@@ -80,6 +80,9 @@ fi
 # 3. Remove binary
 TARGET_BIN="${INSTALL_DIR}/kitty-bridge"
 if [ -f "$TARGET_BIN" ]; then
+  if [ -x "$TARGET_BIN" ] && "$TARGET_BIN" -help 2>&1 | grep -q '^[[:space:]]*-ghostty-integration '; then
+    "$TARGET_BIN" -ghostty-integration=remove
+  fi
   rm -f "$TARGET_BIN"
   log "Removed binary: ${TARGET_BIN}"
 else

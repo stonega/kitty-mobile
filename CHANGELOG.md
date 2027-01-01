@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Desktop bridge upgrades can configure Ghostty automatically on Linux and macOS. Reload Ghostty and open a new tab to access it from a paired phone. Custom startup commands and explicit AppleScript restrictions are preserved.
+
+### Fixed
+
+- Ghostty tests now check platform-specific capabilities on Linux and exercise AppleScript on macOS.
+
 ## [0.23.1] - 2026-12-29
 
 ### Added

@@ -82,6 +82,7 @@ func main() {
 	token := flag.String("token", os.Getenv("KITTY_BRIDGE_TOKEN"), "Bearer auth token (persisted in ~/.config/kitty-mobile/token if omitted)")
 	socketGlob := flag.String("socket-glob", envOr("KITTY_SOCKET_GLOB", "/tmp/kitty-*"), "Glob pattern for Kitty Unix sockets")
 	backendMode := flag.String("backend", envOr("KITTY_BRIDGE_BACKEND", "auto"), "Terminal backend: auto (default, Kitty + Ghostty + tmux), kitty, ghostty, or tmux")
+	ghosttyIntegration := flag.String("ghostty-integration", "", "Installer action for the managed Ghostty command: upgrade or remove")
 	publicURL := flag.String("public-url", os.Getenv("KITTY_BRIDGE_PUBLIC_URL"), "Remote URL (e.g. https://kitty.example.com) for pairing QR code")
 	enableTunnel := flag.Bool("tunnel", envBool("KITTY_BRIDGE_TUNNEL", false), "Start a Cloudflare Tunnel (auto-detects ~/.cloudflared/config.yml or uses trycloudflare.com quick tunnel)")
 	enableTailscale := flag.Bool("tailscale", envBool("KITTY_BRIDGE_TAILSCALE", false), "Share a loopback bridge privately over HTTPS with Tailscale Serve")
@@ -126,6 +127,20 @@ func main() {
 	displayVersion := "v" + strings.TrimPrefix(version, "v")
 	if *showVersion {
 		fmt.Printf("kitty-bridge %s\n", displayVersion)
+		return
+	}
+	if *ghosttyIntegration != "" {
+		bin := currentBridgeBinary()
+		switch *ghosttyIntegration {
+		case "upgrade":
+			checkGhosttyUpgrade(bin, version, *backendMode, true, os.Stderr, usesChinese())
+		case "remove":
+			if err := ghostty.RemoveUpgradeConfig(bin); err != nil {
+				log.Fatal(err)
+			}
+		default:
+			log.Fatal("expected -ghostty-integration=upgrade or remove")
+		}
 		return
 	}
 
@@ -238,13 +253,16 @@ func main() {
 	interactive := term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())) &&
 		term.IsTerminal(int(os.Stderr.Fd())) && os.Getenv("TERM") != "dumb"
 	if interactive && *showQR && !*useSaved && !*noUpdateCheck && (command == "" || command == setupCommand) {
-		updated, err := maybeUpdate(ctx, version, os.Stdin, os.Stdout, usesChinese())
+		updated, err := maybeUpdate(ctx, version, *backendMode, os.Stdin, os.Stdout, usesChinese())
 		if err != nil {
 			log.Fatal(err)
 		}
 		if updated {
 			return
 		}
+	}
+	if command == "" || (interactive && command == setupCommand && existingToken("") == "") {
+		checkGhosttyUpgrade(currentBridgeBinary(), version, *backendMode, false, os.Stderr, usesChinese())
 	}
 	configured := networkExplicit || addrExplicit || cfg.tailscale || cfg.cloudflare || cfg.quick || cfg.tunnelName != "" || cfg.publicURL != ""
 	if command == setupCommand {

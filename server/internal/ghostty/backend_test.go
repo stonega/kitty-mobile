@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +25,15 @@ func shortTempSockDir(t *testing.T) string {
 	return dir
 }
 
+func requireGhosttyAppleScript(t *testing.T) {
+	t.Helper()
+	if runtime.GOOS != "darwin" {
+		t.Skip("requires the macOS Ghostty AppleScript backend")
+	}
+}
+
 func TestGhosttyBackendAppleScript14JoinAndMutations(t *testing.T) {
+	requireGhosttyAppleScript(t)
 	sockDir := shortTempSockDir(t)
 
 	// Start two lightweight mock wrapper sockets.
@@ -205,6 +214,7 @@ func TestGhosttyBackendAppleScript14JoinAndMutations(t *testing.T) {
 }
 
 func TestGhosttyBackend13LaunchIDBindingAndWrapCommand(t *testing.T) {
+	requireGhosttyAppleScript(t)
 	sockDir := shortTempSockDir(t)
 
 	// Existing wrapper in /Users/dev/same with title "zsh".
@@ -510,6 +520,7 @@ func TestGhosttyCloseWindowAndTabOrder(t *testing.T) {
 
 	// Subcase 2: Ghostty terminal stays open (e.g. wait-after-command) -> rpcClose FIRST, then closeTerminalAS fallback.
 	t.Run("rpcClose_then_closeTerminalAS_fallback", func(t *testing.T) {
+		requireGhosttyAppleScript(t)
 		sockDir := shortTempSockDir(t)
 		var (
 			mu     sync.Mutex
@@ -647,6 +658,7 @@ func startRecordingMockWrapper(t *testing.T, dir, name string, meta wrapperMeta,
 }
 
 func TestGhosttyBackend13AndTCCFallback(t *testing.T) {
+	requireGhosttyAppleScript(t)
 	sockDir := shortTempSockDir(t)
 	startMockWrapper(t, sockDir, "w1", wrapperMeta{
 		ID:        "wrap-13",

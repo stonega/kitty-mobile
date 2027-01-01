@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -117,7 +118,7 @@ func TestApplyUpdateReplacesBinaryAndRestartsService(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	target := filepath.Join(t.TempDir(), "kitty-bridge")
+	target, config := ghosttyUpgradeHome(t, true)
 	if err := os.WriteFile(target, []byte("old-binary"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -143,6 +144,9 @@ func TestApplyUpdateReplacesBinaryAndRestartsService(t *testing.T) {
 		if string(got) != string(newBinary) {
 			t.Fatalf("restart called before binary was replaced: got %q", got)
 		}
+		if data, err := os.ReadFile(config); err != nil || !strings.Contains(string(data), target) {
+			t.Errorf("missing Ghostty upgrade before restart: %q, %v", data, err)
+		}
 		restarted = true
 		return nil
 	}
@@ -153,7 +157,15 @@ func TestApplyUpdateReplacesBinaryAndRestartsService(t *testing.T) {
 		assetURL:     srv.URL + "/bin",
 		checksumsURL: srv.URL + "/checksums.txt",
 	}
-	if err := applyUpdate(context.Background(), candidate); err != nil {
+	invalid := candidate
+	invalid.assetName = "missing-checksum"
+	if err := applyUpdate(t.Context(), invalid, "auto", io.Discard, false); err == nil {
+		t.Fatal("accepted an unverified update")
+	}
+	if _, err := os.Stat(config); !os.IsNotExist(err) || restarted {
+		t.Fatal("failed update must not modify Ghostty or restart the service")
+	}
+	if err := applyUpdate(t.Context(), candidate, "auto", io.Discard, false); err != nil {
 		t.Fatalf("applyUpdate() error = %v", err)
 	}
 	if !restarted {
@@ -162,7 +174,7 @@ func TestApplyUpdateReplacesBinaryAndRestartsService(t *testing.T) {
 
 	restartErr := errors.New("systemctl failed")
 	restartUpdatedService = func() error { return restartErr }
-	err := applyUpdate(context.Background(), candidate)
+	err := applyUpdate(t.Context(), candidate, "auto", io.Discard, false)
 	if !errors.Is(err, restartErr) {
 		t.Fatalf("applyUpdate() restart error = %v, want %v", err, restartErr)
 	}

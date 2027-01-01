@@ -26,7 +26,10 @@ test-server:
 
 install-local: build-server
 	mkdir -p "$(INSTALL_DIR)"
-	install -m 0755 server/bin/kitty-bridge "$(INSTALL_DIR)/kitty-bridge"
+	@set -e; target="$(INSTALL_DIR)/kitty-bridge"; upgrade=0; \
+	if [ -x "$$target" ] && ! cmp -s server/bin/kitty-bridge "$$target"; then upgrade=1; fi; \
+	install -m 0755 server/bin/kitty-bridge "$$target"; \
+	if [ "$$upgrade" = 1 ]; then "$$target" -ghostty-integration=upgrade; fi
 
 uninstall-local:
 	INSTALL_DIR="$(INSTALL_DIR)" sh scripts/uninstall.sh

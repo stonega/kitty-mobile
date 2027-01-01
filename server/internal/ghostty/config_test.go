@@ -83,9 +83,9 @@ func TestInspectPreservesExistingCommandAndBacksUp(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plan := InspectConfig("/usr/local/bin/kitty-bridge")
+	plan := inspectConfigForOS("/usr/local/bin/kitty-bridge", "darwin")
 	if plan.Err != nil {
-		t.Fatalf("InspectConfig: %v", plan.Err)
+		t.Fatalf("inspectConfigForOS(darwin): %v", plan.Err)
 	}
 	if !plan.Exists || !plan.NeedsConfirm || !plan.AppleScriptDisabled {
 		t.Fatalf("expected Exists+NeedsConfirm+AppleScriptDisabled, got %+v", plan)
@@ -176,9 +176,9 @@ func TestInspectConfigPrecedenceCommentsAndCommandReset(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	plan := InspectConfig("/usr/local/bin/kitty-bridge")
+	plan := inspectConfigForOS("/usr/local/bin/kitty-bridge", "darwin")
 	if plan.Err != nil {
-		t.Fatalf("InspectConfig: %v", plan.Err)
+		t.Fatalf("inspectConfigForOS(darwin): %v", plan.Err)
 	}
 	if !plan.AppleScriptDisabled {
 		t.Fatal("comment mentioning macos-applescript in higher-precedence file must not clear AppleScriptDisabled")
@@ -253,5 +253,33 @@ func TestInspectConfigLinuxSkipsAppleScriptAndUsesXDG(t *testing.T) {
 	plan2 := inspectConfigForOS("/usr/local/bin/kitty-bridge", "linux")
 	if !plan2.AlreadyConfigured || plan2.AppleScriptDisabled || plan2.NeedsConfirm || plan2.ProposedLines != "" {
 		t.Fatalf("expected clean AlreadyConfigured on linux, got %+v", plan2)
+	}
+}
+
+func TestUpgradePreservesDisabledAppleScriptAcrossConfigFiles(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	paths := configPathsForOS("darwin")
+	for path, original := range map[string]string{
+		paths[0]: "macos-applescript = false\n",
+		paths[3]: "font-size = 12\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan := inspectConfigForOS("/usr/local/bin/kitty-bridge", "darwin")
+	if !plan.AppleScriptDisabled || plan.TargetPath != paths[3] {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	if backup, err := plan.ApplyUpgrade(); err != nil || backup != "" {
+		t.Fatalf("unexpected backup %q or error %v", backup, err)
+	}
+	if got, err := os.ReadFile(paths[3]); err != nil || string(got) != "font-size = 12\n" {
+		t.Fatalf("user settings changed: %q, %v", got, err)
 	}
 }
