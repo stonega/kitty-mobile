@@ -4,7 +4,7 @@
     "slug": "kitty-mobile",
     "owner": "stonegate",
     "scheme": "kitty-mobile",
-    "version": "0.23.1",
+    "version": "0.23.2",
     "orientation": "default",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
@@ -17,7 +17,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.stone.kittymobile",
-      "buildNumber": "24",
+      "buildNumber": "25",
       "icon": {
         "light": "./assets/icon.png",
         "dark": "./assets/icon-dark.png",
@@ -34,7 +34,7 @@
     },
     "android": {
       "package": "com.stone.kittymobile",
-      "versionCode": 26,
+      "versionCode": 27,
       "adaptiveIcon": {
         "backgroundColor": "#0d1117",
         "foregroundImage": "./assets/android-icon-foreground.png",

@@ -7,12 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.2] - 2027-01-01
+
 ### Added
 
+- Open Ghostty and tmux sessions alongside Kitty on mobile. The app shows the controls available for each backend.
 - Desktop bridge upgrades can configure Ghostty automatically on Linux and macOS. Reload Ghostty and open a new tab to access it from a paired phone. Custom startup commands and explicit AppleScript restrictions are preserved.
+- Edit saved bridge connections from the desktop menu and use the suggested Cloudflare tunnel names.
+
+### Changed
+
+- The session launcher defaults to the selected pane's working directory. Mobile alerts and confirmations now follow the app theme.
+- Added dark and tinted iOS app icons and a link to rate Kitty Mobile in Settings.
 
 ### Fixed
 
+- Improved quoted folder completion, multi-word slash command searches and approval menu detection.
+- Restored the running bridge when token rotation fails and fixed Ghostty upgrade detection through symlinked directories.
 - Ghostty tests now check platform-specific capabilities on Linux and exercise AppleScript on macOS.
 
 ## [0.23.1] - 2026-12-29
